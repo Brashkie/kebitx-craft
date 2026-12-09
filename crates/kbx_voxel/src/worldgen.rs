@@ -196,6 +196,40 @@ impl WorldGen {
                 if r % 1000 >= chance {
                     continue;
                 }
+                // Conifers: all tundra trees and half of the forest ones.
+                let pine = biome == Biome::Tundra || (biome == Biome::Forest && (r >> 16) & 1 == 0);
+                if pine {
+                    let trunk = 6 + (r >> 10) as i32 % 3;
+                    let top = h + trunk;
+                    if top + 2 >= CHUNK_H as i32 {
+                        continue;
+                    }
+                    // Layers from the tip down: narrow, wide, narrow, wide...
+                    const RADII: [i32; 7] = [0, 1, 1, 2, 1, 2, 2];
+                    for (k, &radius) in RADII.iter().enumerate() {
+                        let ly = top + 1 - k as i32;
+                        if ly <= h + 2 {
+                            break;
+                        }
+                        for dz in -radius..=radius {
+                            for dx in -radius..=radius {
+                                if dx.abs() + dz.abs() > radius + radius / 2 {
+                                    continue; // rounded layers
+                                }
+                                let (lx, lz) = ((x as i32 + dx) as usize, (z as i32 + dz) as usize);
+                                if col.get(lx, ly as usize, lz) == AIR {
+                                    col.set(lx, ly as usize, lz, LEAVES);
+                                }
+                            }
+                        }
+                    }
+                    for y in h + 1..=top {
+                        col.set(x, y as usize, z, LOG);
+                    }
+                    col.set(x, h as usize, z, DIRT);
+                    continue;
+                }
+
                 let trunk = 4 + (r >> 10) as i32 % 3;
                 let top = h + trunk;
                 if top + 3 >= CHUNK_H as i32 {

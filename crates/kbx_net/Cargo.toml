@@ -1,0 +1,12 @@
+[package]
+name = "kbx_net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+kbx_voxel = { path = "../kbx_voxel" }
+kbx_life = { path = "../kbx_life" }
+kbx_math = { path = "../kbx_math" }

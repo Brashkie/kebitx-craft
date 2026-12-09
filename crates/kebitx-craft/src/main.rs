@@ -1,12 +1,16 @@
 //! Kebitx Craft — native voxel sandbox with a CPU-only renderer.
 
+mod creature;
 mod daycycle;
 mod entity;
 mod hud;
 mod inventory;
+mod menu;
+mod netplay;
 mod player;
 mod png;
 mod save;
+mod sound;
 mod stats;
 
 use std::path::PathBuf;
@@ -45,6 +49,12 @@ struct Config {
     time: f32,
     no_simd: bool,
     no_mips: bool,
+    no_clouds: bool,
+    no_grading: bool,
+    mute: bool,
+    sound_test: Option<String>,
+    /// `--dist` was given (it then overrides the saved setting).
+    dist_set: bool,
     /// Chunks beyond which columns use half-resolution meshes (0 = off).
     lod: Option<i32>,
     /// World name; `None` = the default "world" (benchmarks then do not save).
@@ -53,6 +63,12 @@ struct Config {
     creative: bool,
     /// Showcase scene: "world" (water + dropped items) or "ui" (crafting).
     demo: Option<String>,
+    /// Run a dedicated server instead of the game.
+    server: bool,
+    port: u16,
+    /// Join a server: `host` or `host:port`.
+    connect: Option<String>,
+    name: String,
 }
 
 fn parse_args() -> Config {
@@ -68,19 +84,30 @@ fn parse_args() -> Config {
         time: 0.18,
         no_simd: false,
         no_mips: false,
+        no_clouds: false,
+        no_grading: false,
+        mute: false,
+        sound_test: None,
+        dist_set: false,
         lod: None,
         world: None,
         no_save: false,
         creative: false,
         demo: None,
+        server: false,
+        port: kbx_net::DEFAULT_PORT,
+        connect: None,
+        name: "Player".into(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let usage = || -> ! {
         eprintln!(
-            "usage: kebitx [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
-             \x20             [--threads N] [--time T] [--no-simd] [--no-mips]\n\
-             \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui]\n\
+            "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
+             \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
+             \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
+             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--mute]\n\
+             \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
         std::process::exit(2);
@@ -90,8 +117,12 @@ fn parse_args() -> Config {
         let flag = match args[i].as_str() {
             "--no-simd" => Some(&mut c.no_simd),
             "--no-mips" => Some(&mut c.no_mips),
+            "--no-clouds" => Some(&mut c.no_clouds),
+            "--no-grading" => Some(&mut c.no_grading),
+            "--mute" => Some(&mut c.mute),
             "--no-save" => Some(&mut c.no_save),
             "--creative" => Some(&mut c.creative),
+            "--server" => Some(&mut c.server),
             _ => None,
         };
         if let Some(f) = flag {
@@ -102,7 +133,10 @@ fn parse_args() -> Config {
         let val = args.get(i + 1).cloned().unwrap_or_default();
         match args[i].as_str() {
             "--world" => c.world = Some(val),
-            "--demo" if val == "world" || val == "ui" => c.demo = Some(val),
+            "--connect" => c.connect = Some(val),
+            "--name" => c.name = val,
+            "--port" => c.port = val.parse().unwrap_or_else(|_| usage()),
+            "--demo" if ["world", "ui", "chat", "menu", "creatures"].contains(&val.as_str()) => c.demo = Some(val),
             "--time" => c.time = val.parse().unwrap_or_else(|_| usage()),
             "--lod" => c.lod = Some(val.parse().unwrap_or_else(|_| usage())),
             "--res" => {
@@ -110,11 +144,15 @@ fn parse_args() -> Config {
                 c.width = w.parse().unwrap_or_else(|_| usage());
                 c.height = h.parse().unwrap_or_else(|_| usage());
             }
-            "--dist" => c.distance = val.parse().unwrap_or_else(|_| usage()),
+            "--dist" => {
+                c.distance = val.parse().unwrap_or_else(|_| usage());
+                c.dist_set = true;
+            }
             "--seed" => c.seed = val.parse().unwrap_or_else(|_| usage()),
             "--threads" => c.threads = val.parse().unwrap_or_else(|_| usage()),
             "--bench" => c.bench_frames = Some(val.parse().unwrap_or_else(|_| usage())),
             "--shot" => c.shot = Some(val),
+            "--sound-test" => c.sound_test = Some(val),
             "--view" => {
                 let v: Vec<f32> = val.split(',').filter_map(|p| p.trim().parse().ok()).collect();
                 if v.len() != 5 {
@@ -130,6 +168,10 @@ fn parse_args() -> Config {
         eprintln!("--world: use a plain name (letters, digits, - and _)");
         std::process::exit(2);
     }
+    if c.connect.is_some() && !kbx_net::protocol::valid_name(&c.name) {
+        eprintln!("--name: 1-16 letters, digits, _ or -");
+        std::process::exit(2);
+    }
     c.distance = c.distance.clamp(2, 32);
     c
 }
@@ -138,6 +180,9 @@ fn parse_args() -> Config {
 struct Keys {
     prev: [bool; 256],
     cur: [bool; 256],
+    /// While typing in the chat the game sees no keys. Edges still track
+    /// the real state, so a key held while the chat closes does not fire.
+    masked: bool,
 }
 
 impl Keys {
@@ -148,12 +193,23 @@ impl Keys {
         }
     }
     fn down(&self, vk: i32) -> bool {
-        self.cur[vk as usize]
+        !self.masked && self.cur[vk as usize]
     }
     fn pressed(&self, vk: i32) -> bool {
-        self.cur[vk as usize] && !self.prev[vk as usize]
+        !self.masked && self.cur[vk as usize] && !self.prev[vk as usize]
     }
 }
+
+/// One line of the chat log.
+struct ChatLine {
+    text: String,
+    color: u32,
+    /// Seconds since it arrived (lines fade out after `CHAT_SHOW`).
+    age: f32,
+}
+
+const CHAT_SHOW: f32 = 10.0;
+const CHAT_KEEP: usize = 50;
 
 /// Inventory / crafting screen state and on-screen messages.
 struct Ui {
@@ -161,6 +217,10 @@ struct Ui {
     recipe: usize,
     message: String,
     message_time: f32,
+    chat: Vec<ChatLine>,
+    /// The line being typed, while the chat input is open.
+    typing: Option<String>,
+    blink: f32,
 }
 
 impl Ui {
@@ -168,19 +228,82 @@ impl Ui {
         self.message = s.into();
         self.message_time = 2.5;
     }
+
+    fn log(&mut self, text: impl Into<String>, color: u32) {
+        self.chat.push(ChatLine { text: text.into(), color, age: 0.0 });
+        if self.chat.len() > CHAT_KEEP {
+            self.chat.remove(0);
+        }
+    }
+}
+
+/// Local chat commands (never sent to the server).
+fn chat_command(cmd: &str, ui: &mut Ui, seed: u32, pos: Vec3, time: f32) {
+    let line = match cmd.split_whitespace().next().unwrap_or("") {
+        "/help" => "commands: /help /seed /pos /time".to_string(),
+        "/seed" => format!("seed: {seed}"),
+        "/pos" => format!("position: {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z),
+        "/time" => format!("time: {}", daycycle::clock(time)),
+        other => format!("unknown command {other} (try /help)"),
+    };
+    ui.log(line, netplay::CHAT_EVENT);
 }
 
 fn main() {
-    let cfg = parse_args();
+    let mut cfg = parse_args();
     let bench = cfg.bench_frames.is_some();
+    if let Some(path) = &cfg.sound_test {
+        match sound::write_sound_test(path) {
+            Ok(n) => println!("sound test: {n} sounds x 2 variants written to {path}"),
+            Err(e) => eprintln!("error: cannot write {path}: {e}"),
+        }
+        return;
+    }
     let pool = if cfg.threads > 0 { JobPool::new(cfg.threads - 1) } else { JobPool::with_available_parallelism() };
 
-    // Persistence: off on request, and in benchmarks unless a world is named
-    // explicitly (benchmarks must be reproducible).
-    let save_dir = (!cfg.no_save && (!bench || cfg.world.is_some()))
+    if cfg.server {
+        netplay::run_server(netplay::ServerConfig {
+            world: cfg.world.clone().unwrap_or_else(|| "server".into()),
+            no_save: cfg.no_save,
+            seed: cfg.seed,
+            port: cfg.port,
+            threads: (pool.threads() / 2).max(2),
+            day_seconds: daycycle::DAY_SECONDS,
+        });
+        return;
+    }
+
+    // Player settings (kebitx-craft.cfg); command-line options win, and
+    // benchmarks ignore the file so they stay reproducible.
+    let mut settings = if bench { menu::Settings::default() } else { menu::Settings::load() };
+    if bench || cfg.dist_set {
+        settings.distance = cfg.distance;
+    }
+    settings.clouds &= !cfg.no_clouds;
+    settings.grading &= !cfg.no_grading;
+    cfg.distance = settings.distance;
+
+    // Online: the server owns the world (seed, edits, saving).
+    let mut online = match &cfg.connect {
+        Some(addr) => match netplay::Online::connect(addr, &cfg.name, cfg.distance) {
+            Ok(o) => {
+                println!("connected to {addr} as {} (seed {})", cfg.name, o.seed());
+                Some(o)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+
+    // Persistence: off on request, online, and in benchmarks unless a world
+    // is named explicitly (benchmarks must be reproducible).
+    let save_dir = (!cfg.no_save && online.is_none() && (!bench || cfg.world.is_some()))
         .then(|| PathBuf::from("saves").join(cfg.world.as_deref().unwrap_or("world")));
     let level = save_dir.as_deref().and_then(Level::load);
-    let seed = level.as_ref().map_or(cfg.seed, |l| l.seed);
+    let seed = online.as_ref().map(|o| o.seed()).unwrap_or(level.as_ref().map_or(cfg.seed, |l| l.seed));
 
     println!(
         "Kebitx Craft v{} | render {}x{} | distance {} chunks | seed {} | {} threads",
@@ -211,13 +334,7 @@ fn main() {
     let stream_threads = (pool.threads() / 3).max(2);
     let mut world = World::new(seed, stream_threads, save_dir.as_ref().map(|d| d.join("columns")));
     // Default: full detail for the nearest ~2/3 of the view distance.
-    world.lod_start = match cfg.lod.unwrap_or((cfg.distance * 2 / 3).max(4)) {
-        0 => 10_000,
-        n => n,
-    };
     let mut renderer = Renderer::new(cfg.width, cfg.height);
-    renderer.fog_end = (cfg.distance * CHUNK_W as i32) as f32 - 6.0;
-    renderer.fog_start = renderer.fog_end * 0.55;
     renderer.set_simd(!cfg.no_simd);
     renderer.mipmaps = !cfg.no_mips;
     println!(
@@ -225,12 +342,22 @@ fn main() {
         if renderer.simd() { "AVX2 (8 px/iteration)" } else { "scalar" },
         if renderer.mipmaps { "on" } else { "off" }
     );
+    // Benchmarks stay silent (and free of audio-thread noise).
+    let mut sfx = sound::Sfx::new(!cfg.mute && !bench);
+    println!("audio: {}", sfx.describe());
+    apply_settings(&settings, cfg.lod, seed, &mut world, &mut renderer, &sfx);
+    let mut menu = menu::Menu::default();
+    menu.open = cfg.demo.as_deref() == Some("menu");
+    // Creatures live offline only (a server does not simulate them yet).
+    let mut herd = kbx_life::mossling::Herd::new(seed ^ 0x00C0_FFEE);
+    let mut was_captured = false;
 
     // Initial world load around the spawn point.
     let load_start = Instant::now();
-    let (sx, sz) = match (&cfg.view, &level) {
-        (Some(v), _) => (v[0], v[2]),
-        (None, Some(l)) => (l.pos[0], l.pos[2]),
+    let (sx, sz) = match (&cfg.view, &level, &online) {
+        (Some(v), _, _) => (v[0], v[2]),
+        (None, _, Some(o)) => (o.spawn()[0], o.spawn()[2]),
+        (None, Some(l), None) => (l.pos[0], l.pos[2]),
         _ => (8.5, 8.5),
     };
     let (scx, scz) = ((sx.floor() as i32).div_euclid(CHUNK_W as i32), (sz.floor() as i32).div_euclid(CHUNK_W as i32));
@@ -264,6 +391,11 @@ fn main() {
         time_of_day = l.time;
     }
     inv.creative |= cfg.creative;
+    if let Some(o) = &online {
+        let s = o.spawn();
+        player.pos = Vec3::new(s[0], s[1], s[2]);
+        time_of_day = o.time();
+    }
     if let Some(v) = cfg.view {
         player.pos = Vec3::new(v[0], v[1] - player::EYE, v[2]);
         player.flying = true;
@@ -276,12 +408,22 @@ fn main() {
 
     let mut entities = Entities::default();
     let mut free_quads: Vec<FreeQuad> = Vec::new();
-    let mut ui = Ui { open: false, recipe: 0, message: String::new(), message_time: 0.0 };
+    let mut ui = Ui { open: false, recipe: 0, message: String::new(), message_time: 0.0, chat: Vec::new(), typing: None, blink: 0.0 };
     if let Some(demo) = &cfg.demo {
         cam.pos = player.eye();
         setup_demo(demo, &mut world, &cam, &mut inv, &mut entities, &mut ui);
     }
-    let mut keys = Keys { prev: [false; 256], cur: [false; 256] };
+    if cfg.demo.as_deref() == Some("creatures") {
+        // A herd on the grass in front of the camera.
+        let f = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
+        let r = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
+        for (a, b) in [(5.0, -1.5), (6.0, 1.0), (7.5, -0.5), (8.0, 2.5), (9.5, 0.5), (6.5, 3.5)] {
+            let p = cam.pos + f * a + r * b;
+            herd.spawn_at(&world, p.x.floor() as i32, p.z.floor() as i32);
+        }
+        println!("demo: {} mosslings", herd.mobs.len());
+    }
+    let mut keys = Keys { prev: [false; 256], cur: [false; 256], masked: false };
     let mut stats = FrameStats::new(2000);
     let mut bench_stats = FrameStats::new(cfg.bench_frames.unwrap_or(1).max(1));
     let mut cooldown = 0.0f32;
@@ -291,7 +433,6 @@ fn main() {
     let mut frame = 0usize;
     let mut phase = [0.0f64; 7];
     let mut last = Instant::now();
-    const SENSITIVITY: f32 = 0.0025;
 
     let save_everything = |world: &mut World, player: &Player, cam: &Camera, inv: &Inventory, time: f32| {
         let Some(dir) = save_dir.as_deref() else { return };
@@ -320,23 +461,112 @@ fn main() {
 
         // ---- Input -------------------------------------------------------
         keys.update(&window);
-        if keys.pressed(keys::key(b'E')) && !bench {
+        // Chat: Enter opens the input line; while it is open the typed text
+        // goes there and the game ignores the keyboard.
+        let typed = window.take_chars();
+        let was_typing = ui.typing.is_some();
+        if let Some(mut line) = ui.typing.take() {
+            let mut open = true;
+            for ch in typed {
+                match ch {
+                    '\r' => {
+                        open = false;
+                        if let Some(text) = kbx_net::protocol::clean_chat(&line) {
+                            if text.starts_with('/') {
+                                chat_command(&text, &mut ui, seed, player.pos, time_of_day);
+                            } else if let Some(o) = &mut online {
+                                o.chat(&text);
+                            } else {
+                                ui.log(format!("<{}> {text}", cfg.name), netplay::CHAT_TEXT);
+                                sfx.play(kbx_audio::Sound::Chat, 0.6);
+                            }
+                        }
+                        break;
+                    }
+                    '\u{1b}' => {
+                        open = false;
+                        break;
+                    }
+                    '\u{8}' => {
+                        line.pop();
+                    }
+                    c if !c.is_control() && line.chars().count() < kbx_net::protocol::MAX_CHAT => line.push(c),
+                    _ => {}
+                }
+            }
+            if open {
+                ui.typing = Some(line);
+            }
+        } else if keys.pressed(keys::ENTER) && !ui.open && !menu.open && !bench {
+            ui.typing = Some(String::new());
+            ui.blink = 0.0;
+        }
+        keys.masked = was_typing || ui.typing.is_some();
+        if keys.pressed(keys::key(b'E')) && !bench && !menu.open {
             ui.open = !ui.open;
+            sfx.play(kbx_audio::Sound::Click, 0.6);
             window.set_mouse_captured(!ui.open);
         }
-        if keys.pressed(keys::ESCAPE) {
+        // Esc: closes the inventory, else opens / closes the pause menu.
+        // Losing the focus while playing opens the menu too.
+        let lost_focus = was_captured && !window.mouse_captured() && !ui.open && ui.typing.is_none();
+        if (keys.pressed(keys::ESCAPE) || lost_focus) && !bench {
             if ui.open {
                 ui.open = false;
+                window.set_mouse_captured(true);
+            } else {
+                menu.open = !menu.open || lost_focus;
+                window.set_mouse_captured(!menu.open);
+                sfx.play(kbx_audio::Sound::Click, 0.6);
+                if !menu.open {
+                    cooldown = 0.25;
+                }
             }
-            window.set_mouse_captured(false);
         }
-        if !ui.open && !window.mouse_captured() && keys.pressed(keys::LBUTTON) && window.is_focused() && !bench {
+        let mut quit = false;
+        if menu.open {
+            let (cw, ch) = window.client_size();
+            let (mx, my) = window.cursor_pos();
+            let inp = menu::MenuInput {
+                up: keys.pressed(keys::UP),
+                down: keys.pressed(keys::DOWN),
+                left: keys.pressed(keys::LEFT),
+                right: keys.pressed(keys::RIGHT),
+                enter: keys.pressed(keys::ENTER),
+                cursor: (cw > 0 && ch > 0).then(|| (mx * cfg.width as i32 / cw, my * cfg.height as i32 / ch)),
+                click: keys.pressed(keys::LBUTTON),
+                right_click: keys.pressed(keys::RBUTTON),
+            };
+            match menu.handle(&inp, &mut settings, (cfg.width as i32, cfg.height as i32)) {
+                menu::MenuAction::Resume => {
+                    menu.open = false;
+                    window.set_mouse_captured(true);
+                    cooldown = 0.25;
+                }
+                menu::MenuAction::Quit => quit = true,
+                menu::MenuAction::Changed => {
+                    cfg.distance = settings.distance;
+                    apply_settings(&settings, cfg.lod, seed, &mut world, &mut renderer, &sfx);
+                    settings.save();
+                    sfx.play(kbx_audio::Sound::Click, 0.6);
+                }
+                menu::MenuAction::None => {}
+            }
+        }
+        if quit {
+            break;
+        }
+        if !ui.open && !menu.open && !window.mouse_captured() && keys.pressed(keys::LBUTTON) && window.is_focused() && !bench {
             window.set_mouse_captured(true);
             cooldown = 0.25; // the capturing click must not break a block
         }
+        was_captured = window.mouse_captured();
         let (mdx, mdy) = window.mouse_delta();
-        cam.yaw += mdx as f32 * SENSITIVITY;
-        cam.pitch = (cam.pitch - mdy as f32 * SENSITIVITY).clamp(-1.55, 1.55);
+        let look = settings.mouse_scale();
+        cam.yaw += mdx as f32 * look;
+        cam.pitch = (cam.pitch - mdy as f32 * look).clamp(-1.55, 1.55);
+        // The pause menu stops the world (offline only: a server never waits).
+        let dt = if menu.open && online.is_none() { 0.0 } else { dt };
         for (n, c) in (b'1'..=b'9').enumerate() {
             if keys.pressed(keys::key(c)) {
                 inv.selected = n;
@@ -351,6 +581,10 @@ fn main() {
         }
         if keys.pressed(keys::key(b'M')) {
             renderer.mipmaps = !renderer.mipmaps;
+        }
+        if keys.pressed(keys::key(b'G')) {
+            renderer.grading = !renderer.grading;
+            ui.say(if renderer.grading { "COLOR GRADING ON" } else { "COLOR GRADING OFF" });
         }
         if keys.pressed(keys::key(b'V')) {
             let on = !renderer.simd();
@@ -367,6 +601,7 @@ fn main() {
                 let r = &RECIPES[ui.recipe];
                 if inv.craft(r) {
                     ui.say(format!("CRAFTED {} {}", r.output.1, block::name(r.output.0)));
+                    sfx.play(kbx_audio::Sound::Place(kbx_audio::Material::Wood), 0.8);
                 } else if !inv.can_craft(r) {
                     ui.say("MISSING INGREDIENTS");
                 } else {
@@ -374,7 +609,19 @@ fn main() {
                 }
             }
         }
-        // Time passes (frozen in bench mode); hold T to fast-forward.
+        // Online: apply what the server sent (edits, columns, players, time).
+        if let Some(o) = &mut online {
+            for (line, color) in o.update(&mut world, &mut time_of_day, dt) {
+                ui.log(line, color);
+                sfx.play(kbx_audio::Sound::Chat, 0.6);
+            }
+            if o.is_closed() {
+                eprintln!("disconnected from the server");
+                break;
+            }
+        }
+        // Time passes (frozen in bench mode); hold T to fast-forward. Online,
+        // the server's clock wins (it is re-sent every few seconds).
         if !bench {
             let speed = if keys.down(keys::key(b'T')) { 60.0 } else { 1.0 };
             time_of_day = (time_of_day + dt * speed / daycycle::DAY_SECONDS).rem_euclid(1.0);
@@ -394,7 +641,7 @@ fn main() {
             descend: keys.down(keys::SHIFT),
             sprint: keys.down(keys::CONTROL),
         };
-        if ui.open || (bench && cfg.view.is_some()) {
+        if ui.open || menu.open || (bench && cfg.view.is_some()) {
             input = MoveInput::NONE;
         } else if bench {
             cam.yaw = frame as f32 * 0.004;
@@ -405,17 +652,52 @@ fn main() {
         // ---- Simulation --------------------------------------------------
         player.update(&world, &input, dt);
         cam.pos = player.eye();
+        let below = world.get_block(
+            player.pos.x.floor() as i32,
+            (player.pos.y - 0.05).floor() as i32,
+            player.pos.z.floor() as i32,
+        );
+        sfx.player(&player, below, dt);
+        // Creatures: simulated here offline, by the server online.
+        let calls: Vec<Vec3> = match &mut online {
+            None => {
+                let daylight = kbx_life::mossling::daylight(time_of_day);
+                let ids = herd.update(&world, &[player.pos], daylight, dt);
+                ids.iter().filter_map(|&id| herd.get(id)).map(|m| m.pos).collect()
+            }
+            Some(o) => o.take_mob_calls(),
+        };
+        for p in calls {
+            sfx.play_at(kbx_audio::Sound::Critter, p, player.eye(), cam.yaw);
+        }
 
         cooldown -= dt;
         if window.mouse_captured() && !ui.open && cooldown <= 0.0 {
             let breaking = keys.down(keys::LBUTTON);
             let placing = keys.down(keys::RBUTTON);
             if breaking || placing {
-                if let Some(hit) = world.raycast(cam.pos, cam.forward(), 6.0) {
+                // A creature in front of the targeted block takes the hit.
+                let block_hit = world.raycast(cam.pos, cam.forward(), 6.0);
+                let reach = block_hit.as_ref().map_or(4.5, |h| {
+                    let c = Vec3::new(h.block[0] as f32 + 0.5, h.block[1] as f32 + 0.5, h.block[2] as f32 + 0.5);
+                    ((c - cam.pos).length() - 0.5).min(4.5)
+                });
+                let mob_hit = breaking
+                    && match &mut online {
+                        None => herd.pick(cam.pos, cam.forward(), reach).is_some_and(|(id, _)| herd.knock(id, cam.forward(), cam.pos)),
+                        Some(o) => o.hit_mob(cam.pos, cam.forward(), reach),
+                    };
+                if mob_hit {
+                    sfx.play(kbx_audio::Sound::Critter, 1.0); // knocked back; no block broken this click
+                } else if let Some(hit) = block_hit {
                     let [x, y, z] = hit.block;
                     let target = world.get_block(x, y, z);
                     if breaking && target != BEDROCK {
                         world.set_block(x, y, z, block::AIR);
+                        sfx.broke(target);
+                        if let Some(o) = &mut online {
+                            o.edit([x, y, z], block::AIR);
+                        }
                         if !inv.creative {
                             if let Some(d) = drop_of(target) {
                                 entities.drop_item(d, x, y, z, frame as u32);
@@ -426,6 +708,10 @@ fn main() {
                         if let Some(b) = inv.held() {
                             if !player.overlaps_block(px, py, pz) && world.set_block(px, py, pz, b) {
                                 inv.consume_held();
+                                sfx.placed(b);
+                                if let Some(o) = &mut online {
+                                    o.edit([px, py, pz], b);
+                                }
                             }
                         }
                     }
@@ -434,15 +720,26 @@ fn main() {
             }
         }
 
+        if let Some(o) = &mut online {
+            o.send_state(player.pos, cam.yaw, cam.pitch, dt);
+        }
+        // Water: simulated by the server when online (its changes arrive as edits).
         fluid_timer += dt;
-        while fluid_timer >= FLUID_TICK {
+        while online.is_none() && fluid_timer >= FLUID_TICK {
             fluid_timer -= FLUID_TICK;
             world.tick_fluids(FLUID_MAX_UPDATES);
         }
-        if entities.update(&world, player.centre(), &mut inv, dt) > 0 && ui.message_time <= 0.0 {
-            ui.say("");
+        if entities.update(&world, player.centre(), &mut inv, dt) > 0 {
+            sfx.play(kbx_audio::Sound::Pickup, 0.7);
+            if ui.message_time <= 0.0 {
+                ui.say("");
+            }
         }
         ui.message_time -= dt;
+        ui.blink += dt;
+        for l in &mut ui.chat {
+            l.age += dt;
+        }
 
         let pcx = (player.pos.x.floor() as i32).div_euclid(CHUNK_W as i32);
         let pcz = (player.pos.z.floor() as i32).div_euclid(CHUNK_W as i32);
@@ -459,11 +756,26 @@ fn main() {
         // ---- Render ------------------------------------------------------
         let t_render = Instant::now();
         let sky = daycycle::sky_at(time_of_day);
-        renderer.daylight = sky.daylight;
+        renderer.light = sky.light;
+        renderer.face_shade = sky.face_shade;
+        if let Some(cl) = &mut renderer.clouds {
+            cl.color = sky.cloud;
+            cl.opacity = sky.cloud_opacity;
+            // Wind: the layer drifts slowly along +x.
+            cl.offset[0] += dt * 1.6;
+            cl.offset[1] += dt * 0.4;
+        }
         renderer.sky_zenith = sky.zenith;
         renderer.sky_horizon = sky.horizon;
         free_quads.clear();
-        entities.quads(&world, sky.daylight, &mut free_quads);
+        entities.quads(&world, &mut free_quads);
+        match &online {
+            None => creature::herd_quads(&herd, &world, &mut free_quads),
+            Some(o) => o.mob_quads(&world, &mut free_quads),
+        }
+        if let Some(o) = &online {
+            o.quads(&world, &mut free_quads);
+        }
         {
             let frustum = renderer.frustum(&cam);
             let visible = world.visible_sections(cam.pos, cfg.distance, |min, max| frustum.aabb_visible(min, max));
@@ -494,6 +806,25 @@ fn main() {
             let (w, h) = (renderer.width, renderer.height);
             let mut canvas = Canvas { px: &mut renderer.color, w, h };
             draw_hud(&mut canvas, &textures, &inv, &ui);
+            if menu.open {
+                menu.draw(&mut canvas, &settings, online.is_some());
+            }
+        }
+        if let Some(o) = &online {
+            // Name tags over other players (within 48 blocks, in front of the camera).
+            let tags: Vec<(f32, f32, String)> = o
+                .name_tags()
+                .into_iter()
+                .filter(|(p, _)| (*p - cam.pos).length() < 48.0)
+                .filter_map(|(p, n)| renderer.project_point(&cam, p).map(|(x, y)| (x, y, n.to_uppercase())))
+                .collect();
+            let (w, h) = (renderer.width, renderer.height);
+            let mut canvas = Canvas { px: &mut renderer.color, w, h };
+            for (x, y, name) in tags {
+                let tw = text_width(&name, 1);
+                canvas.shade(x as i32 - tw / 2 - 2, y as i32 - 2, tw + 5, 11, 120);
+                canvas.text(x as i32 - tw / 2, y as i32, 1, 0xFFFFFF, &name);
+            }
         }
         let render_s = t_render.elapsed().as_secs_f64();
         let t_present = Instant::now();
@@ -509,7 +840,7 @@ fn main() {
             let rs = renderer.stats;
             let ram = kbx_platform::process_memory().map_or(0.0, |m| m.working_set as f64 / 1048576.0);
             window.set_title(&format!(
-                "Kebitx Craft | {:.0} FPS | 1% low {:.0} | {:.2} ms | {} tris | chunks {} | RAM {:.0} MB | {:.1} {:.1} {:.1} | {} | {}{}{}",
+                "Kebitx Craft | {:.0} FPS | 1% low {:.0} | {:.2} ms | {} tris | chunks {} | RAM {:.0} MB | {:.1} {:.1} {:.1} | {} | {}{}{}{}",
                 s.avg_fps,
                 s.low1_fps,
                 s.avg_ms,
@@ -523,6 +854,7 @@ fn main() {
                 if renderer.simd() { "AVX2" } else { "scalar" },
                 if player.flying { " | FLY" } else { "" },
                 if inv.creative { " | CREATIVE" } else { "" },
+                online.as_ref().map_or(String::new(), |o| format!(" | ONLINE: {} players", o.players_online())),
             ));
         }
 
@@ -553,6 +885,9 @@ fn main() {
     }
 
     save_everything(&mut world, &player, &cam, &inv, time_of_day);
+    if let Some(o) = &mut online {
+        o.disconnect();
+    }
 }
 
 /// Showcase scenes for screenshots / visual checks.
@@ -564,6 +899,18 @@ fn setup_demo(demo: &str, world: &mut World, cam: &Camera, inv: &mut Inventory, 
     if demo == "ui" {
         ui.open = true;
         ui.recipe = 4;
+        return;
+    }
+    if demo == "chat" {
+        ui.log("Beto joined the game", netplay::CHAT_EVENT);
+        ui.log("<Beto> ¡Hola! ¿Dónde está la base?", netplay::CHAT_TEXT);
+        ui.log("<Ana> Al norte, junto al lago. Traje 64 de ladrillo y 12 lámparas para el muelle; síganme", netplay::CHAT_TEXT);
+        ui.log("[server] Guardado automático en 10 s", netplay::CHAT_SERVER);
+        ui.log("<Carla> 100% de acuerdo :)", netplay::CHAT_TEXT);
+        ui.typing = Some("voy en camino, mañana seguimos con la torre".into());
+        return;
+    }
+    if demo != "world" {
         return;
     }
     // A stone pillar topped with a water source where the camera looks, and
@@ -620,6 +967,83 @@ fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 7
     }
 }
 
+/// Applies the player settings to the world, the renderer and the sound.
+fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut World, r: &mut Renderer, sfx: &sound::Sfx) {
+    // Full detail for the nearest ~2/3 of the view distance.
+    world.lod_start = match lod.unwrap_or((st.distance * 2 / 3).max(4)) {
+        0 => 10_000,
+        n => n,
+    };
+    r.fog_end = (st.distance * CHUNK_W as i32) as f32 - 6.0;
+    r.fog_start = r.fog_end * 0.55;
+    if st.clouds != r.clouds.is_some() {
+        r.clouds = st.clouds.then(|| daycycle::cloud_layer(seed));
+    }
+    r.grading = st.grading;
+    sfx.set_volume(st.volume as f32 / 10.0);
+}
+
+/// Chat log (recent lines, or the whole tail while typing) and the input
+/// line, bottom left, above `bottom`.
+fn draw_chat(c: &mut Canvas, ui: &Ui, s: i32, bottom: i32) {
+    let typing = ui.typing.is_some();
+    let line_h = 9 * s;
+    let max_w = (c.w as i32 * 3 / 5).max(200);
+    let per_line = ((max_w - 8) / (hud::GLYPH_ADVANCE as i32 * s)).max(8) as usize;
+    let mut y = bottom;
+    if let Some(input) = &ui.typing {
+        // Show the end of the input if it is longer than the box.
+        let cursor = if (ui.blink * 2.0) as i32 % 2 == 0 { "_" } else { " " };
+        let full = format!("> {input}{cursor}");
+        let n = full.chars().count();
+        let shown: String = full.chars().skip(n.saturating_sub(per_line)).collect();
+        y -= line_h + 4;
+        c.shade(4, y - 2, max_w, line_h + 3, 170);
+        c.text(8, y, s, 0xFFFFFF, &shown);
+        y -= 4;
+    }
+    // Newest last; wrap long lines, then draw upwards.
+    let mut rows: Vec<(String, u32)> = Vec::new();
+    for l in ui.chat.iter().rev().take(10) {
+        if !typing && l.age > CHAT_SHOW {
+            break;
+        }
+        let mut parts = wrap_words(&l.text, per_line);
+        while let Some(part) = parts.pop() {
+            rows.push((part, l.color));
+        }
+    }
+    for (text, color) in rows.iter().take(if typing { 14 } else { 8 }) {
+        y -= line_h;
+        c.shade(4, y - 1, max_w, line_h, 110);
+        c.text(8, y, s, *color, text);
+    }
+}
+
+/// Splits text into lines of at most `width` characters, breaking at
+/// spaces where possible (a word longer than a line is cut).
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        let mut word: Vec<char> = word.chars().collect();
+        let len = cur.chars().count();
+        if len > 0 && len + 1 + word.len() <= width {
+            cur.push(' ');
+        } else if len > 0 {
+            lines.push(std::mem::take(&mut cur));
+        }
+        while word.len() > width {
+            let rest = word.split_off(width);
+            lines.push(word.into_iter().collect());
+            word = rest;
+        }
+        cur.extend(word);
+    }
+    lines.push(cur);
+    lines
+}
+
 /// Crosshair, hotbar, messages and the inventory / crafting screen.
 fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
     let (w, h) = (c.w as i32, c.h as i32);
@@ -663,6 +1087,8 @@ fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
         let tw = text_width(&ui.message, s);
         c.text((w - tw) / 2, h / 2 + 24 * s, s, 0xFFFFFF, &ui.message);
     }
+
+    draw_chat(c, ui, s, y0 - 18);
 
     if !ui.open {
         return;
@@ -724,4 +1150,20 @@ fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
     }
     let hint = "UP/DOWN: CHOOSE  ENTER: CRAFT  E: CLOSE  C: CREATIVE";
     c.text(px + 10, py + ph - 9 * s - 6, 1.max(s - 1), 0xB0B0B0, hint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_words;
+
+    #[test]
+    fn chat_wraps_at_spaces() {
+        assert_eq!(wrap_words("hola a todos", 20), ["hola a todos"]);
+        assert_eq!(wrap_words("traje 64 de ladrillo", 10), ["traje 64", "de", "ladrillo"]);
+        assert_eq!(wrap_words("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap_words("", 4), [""]);
+        for line in wrap_words("una frase bastante larga con palabras cortas y largas", 9) {
+            assert!(line.chars().count() <= 9, "{line:?}");
+        }
+    }
 }

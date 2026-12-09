@@ -10,19 +10,23 @@
 
 <br>
 
+[![CI](https://github.com/Brashkie/kebitx-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/Brashkie/kebitx-craft/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Brashkie/kebitx-craft?label=release&color=1F6FEB)](https://github.com/Brashkie/kebitx-craft/releases/latest)
+
 ![Rust](https://img.shields.io/badge/Rust-2024-B7410E?style=for-the-badge&logo=rust&logoColor=white)
 ![Zig](https://img.shields.io/badge/Zig-0.14-F7A41D?style=for-the-badge&logo=zig&logoColor=white)
 ![C](https://img.shields.io/badge/C-C11-00599C?style=for-the-badge&logo=c&logoColor=white)
+![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-0.7.1-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.2.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
 
 <img src="docs/images/hero.png" alt="Paisaje de Kebitx Craft renderizado solo con la CPU" width="100%">
 
-<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~180 FPS en un i5-10400.</sub>
+<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~165 FPS en un i5-10400.</sub>
 
 </div>
 
@@ -30,17 +34,83 @@
 
 ## ✨ Qué es Kebitx Craft
 
-Kebitx Craft es un **motor de juego de vóxeles escrito desde cero**: mundo procedural infinito, cuevas, biomas, iluminación, agua que fluye, ciclo de día y noche, inventario, crafteo y guardado del mundo.
+Kebitx Craft es un **motor de juego de vóxeles escrito desde cero**: mundo procedural infinito, cuevas, biomas, luz de color, agua translúcida que fluye, nubes, ciclo de día y noche, **criaturas propias**, **sonido sintetizado**, inventario, crafteo, menú de ajustes, guardado del mundo y **multijugador con chat** sobre un servidor dedicado.
 
 No es una versión "mejorada" de otro juego. Es una **arquitectura propia** pensada para exprimir el hardware y funcionar en cualquier ordenador, **incluso sin tarjeta gráfica**: cada píxel se calcula en la CPU, en todos los núcleos, con instrucciones SIMD.
 
 <table>
 <tr>
 <td align="center" width="33%"><h3>0</h3>crates externos<br><sub>solo <code>std</code> + FFI propia al SO</sub></td>
-<td align="center" width="33%"><h3>~440 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~210</sub></td>
-<td align="center" width="33%"><h3>48 MB</h3>RAM del proceso<br><sub>quads de 16 bytes</sub></td>
+<td align="center" width="33%"><h3>~390 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~200</sub></td>
+<td align="center" width="33%"><h3>51 MB</h3>RAM del proceso<br><sub>quads de 16 bytes</sub></td>
 </tr>
 </table>
+
+---
+
+## 🎨 Identidad visual propia
+
+Desde la v0.9, Kebitx Craft tiene un estilo visual propio, pensado para no parecerse a ningún otro juego de bloques y calculado entero en la CPU:
+
+- **Luz de color:** el sol es cálido, las sombras toman el azul del cielo y las lámparas dan una luz ámbar. Al atardecer todo vira a naranja; de noche, a azul luna.
+- **Sombreado por dirección del sol:** las caras se iluminan según dónde está el sol en cada momento, no con un sombreado fijo por eje.
+- **Agua translúcida:** se dibuja en una segunda pasada con mezcla alfa, sin escribir profundidad, así que se ve el fondo y lo que hay detrás.
+- **Nubes pintadas:** una capa de nubes suaves a 118 bloques de altura que se mueve con el viento y toma el color del cielo: blancas a mediodía y rosadas al atardecer.
+- **Gradación de color y viñeta:** curva de tono con luces cálidas y sombras frías, como en un etalonaje de cine (tecla **G** para compararlo).
+- **Texturas rediseñadas:** piedra en capas, pradera con flores, arena con ondas, agua con cáusticas, ladrillo de terracota, lámparas de cristal ámbar. Todas generadas por código y repetibles sin costuras.
+- **Pinos cónicos** en la tundra y en parte de los bosques.
+
+Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de punto fijo y se saltan el cielo despejado, y la gradación procesa los canales rojo y azul en una sola multiplicación. Un test comprueba que el resultado es idéntico a la fórmula canal por canal.
+
+---
+
+## 🌿 Vida y sonido
+
+<img src="docs/images/creatures.png" alt="Una manada de musguitos paseando por la pradera" width="100%">
+
+**Los musguitos (*mosslings*)** son criaturas originales de Kebitx: redondos, con el lomo de musgo, la barriga crema, ojos grandes y un brote de hoja en la cabeza.
+- Aparecen en grupos sobre la hierba durante el día y desaparecen lejos del jugador.
+- Pasean, suben escalones de un salto y no se meten en el agua ni se tiran por precipicios.
+- Si te acercas, te miran. Si les pegas, saltan hacia atrás y huyen piando.
+- Usan la misma física de colisiones que el jugador y se dibujan con cajas animadas, como los avatares.
+- **En el multijugador las simula el servidor** para todos: cada jugador recibe las que tiene cerca 10 veces por segundo, suavizadas entre actualizaciones. Los golpes se validan por alcance en el servidor.
+
+**El sonido se sintetiza entero por código al arrancar**: no hay ni un solo archivo de audio en el proyecto.
+- Cada material (piedra, tierra, arena, madera, cristal, hojas y nieve) tiene su sonido al romper, al colocar y al pisarlo. Hay además chapoteo, recoger objetos, clic, aviso de chat y el canto de los musguitos.
+- Se combinan ruido filtrado, envolventes y osciladores, con 3 variantes por sonido para que no se repitan.
+- Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola sobre `winmm.dll` (FFI propia). Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
+- `--sound-test sonidos.wav` escribe todos los sonidos a un WAV para escucharlos sin jugar.
+
+<img src="docs/images/menu.png" alt="Menú de pausa con los ajustes" width="100%">
+
+**Menú de pausa (Esc)** con ratón o teclado: distancia de visión, nubes, gradación de color, volumen y sensibilidad del ratón.
+- Los cambios se aplican al momento y se guardan en `kebitx-craft.cfg`.
+- En un mundo local el juego se detiene; en línea sigue, porque el servidor no espera.
+- Si la ventana pierde el foco, el menú se abre solo.
+
+---
+
+## 🌐 Multijugador
+
+<img src="docs/images/multiplayer.png" alt="Otro jugador visto en línea, con su nombre encima" width="100%">
+
+```sh
+# En el PC que hace de servidor (puerto 25599 por defecto)
+cargo run --release -- --server --world mi_mundo
+
+# Cada jugador
+cargo run --release -- --connect 192.168.1.50 --name Brashkie
+```
+
+- **Protocolo binario propio sobre TCP:** solo `std::net`, mensajes con longitud prefijada, *handshake* con versión de protocolo, y decodificación que rechaza cualquier entrada mal formada sin caerse (probado con entradas hostiles).
+- **Servidor dedicado y autoritativo, sin ventana:**
+  - Valida cada edición (alcance, bloque permitido, objetivo). Si una no es válida, corrige al cliente.
+  - Simula el agua para todos.
+  - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `save` y `stop`).
+- **Solo viaja lo necesario:** el terreno es determinista a partir de la semilla, así que el servidor envía **únicamente las columnas modificadas**, comprimidas con el formato `.kbxc` (~1–3 KB cada una). Todo lo demás lo genera cada cliente.
+- **Jugadores visibles:** avatar con cabeza, cuerpo, brazos y piernas que se balancean al caminar, movimiento interpolado, nombre flotante y hora del día sincronizada.
+- **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos` y `/time`.
+- **Probado de punta a punta:** un test arranca un servidor real y tres clientes sobre TCP local y comprueba entradas y salidas, nombres duplicados, ediciones compartidas, correcciones, posiciones, chat, el límite de spam y la entrega de columnas modificadas a quien entra tarde.
 
 ---
 
@@ -48,15 +118,15 @@ No es una versión "mejorada" de otro juego. Es una **arquitectura propia** pens
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/sunset.png" alt="Atardecer"><br><sub><b>Día y noche</b>: cielo en degradado, sol, luna y atardecer, sin remallar nada.</sub></td>
+<td width="50%"><img src="docs/images/sunset.png" alt="Atardecer"><br><sub><b>Atardecer</b>: luz naranja, nubes rosadas y bruma; la hora cambia sin remallar nada.</sub></td>
 <td width="50%"><img src="docs/images/cave.png" alt="Cueva"><br><sub><b>Cuevas e iluminación</b>: la luz entra por la boca y se apaga hacia dentro; AO por vértice.</sub></td>
 </tr>
 <tr>
 <td><img src="docs/images/desert.png" alt="Desierto"><br><sub><b>Biomas</b>: desierto con cactus, con bordes orgánicos y mezclados.</sub></td>
-<td><img src="docs/images/tundra.png" alt="Tundra"><br><sub><b>Tundra</b>: nieve, árboles dispersos y mipmapping (sin parpadeo a distancia).</sub></td>
+<td><img src="docs/images/tundra.png" alt="Tundra"><br><sub><b>Tundra</b>: nieve, pinos cónicos y mipmapping (sin parpadeo a distancia).</sub></td>
 </tr>
 <tr>
-<td><img src="docs/images/water.png" alt="Agua dinámica"><br><sub><b>Agua dinámica y entidades</b>: cascada desde un pilar y objetos que flotan.</sub></td>
+<td><img src="docs/images/water.png" alt="Agua dinámica"><br><sub><b>Agua translúcida y dinámica</b>: cascada desde un pilar que se ve a través del agua, y objetos que flotan.</sub></td>
 <td><img src="docs/images/crafting.png" alt="Inventario y crafteo"><br><sub><b>Inventario y crafteo</b>: interfaz y fuente bitmap dibujadas desde cero.</sub></td>
 </tr>
 </table>
@@ -85,7 +155,11 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
 | Shader de píxeles (AVX2) | 🦀 **Rust** | ×1,54 sobre ASM escrito a mano |
-| Greedy meshing | 🦀 **Rust** | empate con C → se queda el titular |
+| **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
+| Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
+| Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
+| Compresión RLE | 🦀 **Rust** | empate con C, Zig y ASM AVX2; ×4,3 sobre la versión anterior |
+| Greedy meshing | 🦀 **Rust** | empate con C; luego binary meshing ×2,4 en el propio Rust |
 
 📄 Reglas, metodología y todas las mediciones en **[docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md)**.
 
@@ -99,16 +173,17 @@ flowchart LR
         direction TB
         GEN["Generación<br/>⚡ Zig: ruido 2D + cuevas"] --> LIGHT["Luz 3×3 columnas<br/>🔧 C: BFS"]
         LIGHT --> LOD["Reducción a LOD<br/>⚡ Zig"]
-        LIGHT --> MESH["Greedy meshing + AO<br/>🦀 Rust"]
+        LIGHT --> MESH["Binary greedy meshing + AO<br/>🦀 Rust"]
         LOD --> MESH
-        DISK[("💾 .kbxc<br/>RLE propio")] <--> GEN
+        DISK[("💾 .kbxc<br/>RLE propio · CRC ⚙️ ASM")] <--> GEN
     end
 
     subgraph Frame["🖥️ Cada frame (todos los núcleos)"]
         direction TB
         VIS["Cave culling<br/>BFS de secciones"] --> GEO["Geometría<br/>culling · clip · binning"]
-        GEO --> RAS["Rasterizado por franjas<br/>🦀 AVX2 · mipmaps · niebla"]
-        RAS --> WIN["Ventana Win32<br/>FFI propia"]
+        GEO --> RAS["Rasterizado por franjas<br/>🦀 AVX2 · luz de color · mipmaps · niebla"]
+        RAS --> POST["Agua translúcida · nubes<br/>gradación 🔧 C y viñeta"]
+        POST --> WIN["Ventana Win32<br/>FFI propia"]
     end
 
     MESH -- "quads de 16 bytes" --> VIS
@@ -116,10 +191,13 @@ flowchart LR
 
 | Crate | Responsabilidad |
 |---|---|
-| `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, entidades, inventario, crafteo, HUD, día y noche, guardado |
+| `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD) y **C** (luz), compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD), **C** (luz, gradación) y **ASM** (CRC-32), todos compilados con el toolchain de Zig |
+| `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
+| `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
+| `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo y FFI a `winmm` |
 | `kbx_platform` | Ventana, entrada y memoria con FFI Win32 propia |
 | `kbx_jobs` | Pool de hilos persistente |
 | `kbx_math` | Vectores |
@@ -140,7 +218,7 @@ flowchart LR
 - Como la luz llega como mucho a 15 bloques, se calcula **exacta** sobre una región de 3×3 columnas al mallar, sin estado global.
 
 **Mallado**
-- Greedy meshing con luz suave y AO por vértice.
+- **Binary greedy meshing:** la visibilidad de las caras de cada fila de 16 celdas se calcula con operaciones de bits sobre máscaras por clase (aire, agua, cristal, hojas). Una prueba en tiempo de compilación sobre los 65.536 pares de bloques garantiza que equivale a la regla normal.
 - **LOD** a media resolución para chunks lejanos, sin huecos en las fronteras.
 - Quads comprimidos a **16 bytes**.
 
@@ -153,6 +231,8 @@ flowchart LR
 - **Binning** por franjas de pantalla y **span exacto** por fila.
 - **Shader AVX2** de 8 píxeles por iteración, con *gather* de texels.
 - **Mipmapping** por píxel.
+- **Luz de color:** cada vértice lleva su luz de cielo y de bloque por separado, y el color final se mezcla por píxel con los colores del sol, del cielo y de las lámparas de esa hora.
+- Por franja: opacos → agua con mezcla alfa → nubes sobre los píxeles de cielo → gradación de color.
 
 **Agua**
 - Autómata celular con niveles 1–8.
@@ -173,8 +253,10 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 | Configuración | FPS medio | 1% low | 0.1% low | RAM | Carga inicial |
 |---|---:|---:|---:|---:|---:|
-| 960×540 · 8 chunks | **~440** | ~210 | ~190 | 50 MB | 113 ms |
-| 1280×720 · 16 chunks | **~180** | ~105 | ~100 | 92 MB | 368 ms |
+| 960×540 · 8 chunks | **~390** | ~200 | ~175 | 51 MB | 86 ms |
+| 1280×720 · 16 chunks | **~165** | ~110 | ~105 | 96 MB | 292 ms |
+
+<sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds --no-grading</code> se recupera el ~10% que cuesta la identidad visual (~430 FPS a 960×540).</sub>
 
 <details>
 <summary><b>📈 Evolución por versión</b></summary>
@@ -190,6 +272,11 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 0.6 | 415 / 184 | 160 / 97 | Entidades, agua y crafteo |
 | 0.7 | 442 / 208 | 185 / 111 | Ruido en Zig y luz en C |
 | 0.7.1 | 432 / 211 | 179 / 105 | Carga ×1,2 más rápida (LOD en Zig, luz ×2,1); FPS igual dentro del ±5% |
+| 0.8 | 445 / 210 | 180 / 115 | Binary meshing ×2,4 y multijugador |
+| 0.9 | 395 / 211 | 165 / 110 | Identidad visual: luz de color, agua translúcida, nubes, gradación |
+| 1.0 | 387 / 200 | 165 / 112 | Criaturas, sonido sintetizado, menú de ajustes (sin coste medible) |
+| 1.1 | 386 / 200 | 163 / 110 | Ronda 5 (CRC en ASM ×50, gradación en C), criaturas en línea, estéreo |
+| 1.2 | = 1.1 | = 1.1 | Ronda 6 (RLE ×4,3 en Rust), CI y releases automáticas |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -199,6 +286,10 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 ## 🚀 Empezar
 
+**Descargar:** la última versión para Windows está en [Releases → Latest](https://github.com/Brashkie/kebitx-craft/releases/latest). Es un `.zip` con `kebitx-craft.exe` y su suma SHA-256; no hay que instalar nada.
+
+**Compilar desde el código:**
+
 **Requisitos (Windows)**
 - [Rust](https://rustup.rs) estable ≥ 1.85.
 - [Zig 0.14](https://ziglang.org/download/) en el `PATH`. Compila las partes en Zig y en C; no hace falta Visual C++ ni MinGW para eso.
@@ -207,7 +298,9 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 cargo run --release                       # juega (el mundo se guarda en saves/world)
 cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
-cargo test --release                      # 18 tests, con huellas golden
+cargo run --release -- --server           # servidor dedicado (puerto 25599)
+cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
+cargo test --release                      # 36 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -222,7 +315,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | **Espacio** | Saltar / nadar / subir | **F** | Volar |
 | **Shift / Ctrl** | Bajar / correr | **T** (mantener) | Adelantar el tiempo ×60 |
 | **1 – 9** | Barra rápida | **V / M** | AVX2 o escalar / mipmaps |
-| **Esc** | Soltar ratón / cerrar | | |
+| **Enter** | Chat (Enter envía, Esc cancela) | **G** | Gradación de color sí / no |
+| **Esc** | Menú de pausa y ajustes / cerrar inventario | | |
 
 <details>
 <summary><b>⚙️ Opciones de línea de comandos</b></summary>
@@ -231,7 +325,11 @@ cargo run --release -- --bench 600        # benchmark reproducible
 
 | Opción | Descripción |
 |---|---|
-| `--world NAME` | Mundo a cargar o crear en `saves/NAME` (por defecto `world`) |
+| `--world NAME` | Mundo a cargar o crear en `saves/NAME` (por defecto `world`; en servidor, `server`) |
+| `--server` | Servidor dedicado, sin ventana (consola: `list`, `say <texto>`, `save`, `stop`) |
+| `--port N` | Puerto del servidor (por defecto 25599) |
+| `--connect HOST[:PUERTO]` | Unirse a un servidor |
+| `--name NOMBRE` | Nombre en línea (1–16 letras, dígitos, `_` o `-`) |
 | `--no-save` | No leer ni escribir nada en disco |
 | `--creative` | Empezar en modo creativo |
 | `--seed N` | Semilla para mundos nuevos (por defecto 1337) |
@@ -241,10 +339,13 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--threads N` | Hilos de render |
 | `--time T` | Hora inicial: 0 amanecer · 0.25 mediodía · 0.5 atardecer · 0.75 medianoche |
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
+| `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
+| `--mute` | Sin sonido |
+| `--sound-test FILE.wav` | Escribe todos los sonidos sintetizados en un WAV y sale |
 | `--bench N` | Benchmark reproducible de N frames (no guarda, salvo que se pase `--world`) |
 | `--shot FILE.png` | Con `--bench`, captura del último frame |
 | `--view X,Y,Z,YAW,PITCH` | Cámara fija |
-| `--demo world\|ui` | Escena de muestra: agua y objetos, o pantalla de crafteo |
+| `--demo world\|ui\|chat\|menu\|creatures` | Escena de muestra: agua y objetos, crafteo, chat, menú o una manada de musguitos |
 
 </details>
 
@@ -259,17 +360,25 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **0.5**: Persistencia con formato y compresión propios
 - [x] **0.6**: Entidades, inventario, crafteo, agua dinámica, natación
 - [x] **0.7**: Competición de lenguajes: Zig y C en las rutas críticas
-- [ ] **0.8**: Multijugador con protocolo cliente-servidor propio
-- [ ] **0.9**: Linux (X11/Wayland directo), criaturas, agua translúcida, API de extensiones
-- [ ] **1.0**: Primera versión estable
+- [x] **0.8**: Multijugador: protocolo propio, servidor dedicado autoritativo, avatares
+- [x] **0.9**: Identidad visual propia (luz de color, agua translúcida, nubes, gradación, texturas nuevas, pinos) y chat
+- [x] **1.0**: Primera versión estable: criaturas originales, sonido sintetizado propio, menú de pausa y ajustes
+- [x] **1.1**: Ronda 5 de la competición (CRC-32 en ASM, gradación en C), criaturas en el multijugador simuladas por el servidor, sonido estéreo con panorama
+- [x] **1.2**: Ronda 6 (compresión RLE), CI en Windows y Linux, releases automáticas por tag
+- [ ] **1.3**: Linux (X11 directo, sin bibliotecas intermedias); el CI ya compila y prueba en Linux las partes portables
+- [ ] **1.4**: API de extensiones
+- [ ] **Más adelante**: más fauna; ronda 7 (luz por vértice del mesher, shader de spans sin *gathers*)
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
-- **Agua:** es opaca y ocupa el bloque entero; el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
-- **Entidades:** solo hay objetos; aún no hay criaturas.
+- **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
 - **Plataforma:** de momento solo Windows.
+- **Multijugador:**
+  - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
+  - El inventario y los objetos caídos son de cada jugador.
+  - El chat no tiene moderación más allá del límite de spam.
 
 ---
 

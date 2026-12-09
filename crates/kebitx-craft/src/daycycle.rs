@@ -1,28 +1,43 @@
-//! Day/night cycle: sun position, sky light level and sky colours.
+//! Day/night cycle: sun position, light colours, sky and cloud colours.
 //!
 //! `time` is in days, fraction 0..1: 0.0 sunrise, 0.25 noon, 0.5 sunset,
 //! 0.75 midnight.
+//!
+//! The Kebitx look comes from coloured light: warm sunlight on lit
+//! surfaces, cool skylight in shadows and corners, orange at sunset, blue
+//! moonlight at night, and warm amber lamps.
 
 use kbx_math::Vec3;
-use kbx_render::lerp_rgb;
+use kbx_render::{Clouds, LightColors, lerp_rgb};
 
 /// Real seconds per in-game day.
 pub const DAY_SECONDS: f32 = 600.0;
 
 pub struct Sky {
-    /// Multiplier for sky light, 0..=1.
-    pub daylight: f32,
+    pub light: LightColors,
     pub zenith: u32,
     pub horizon: u32,
+    pub cloud: u32,
+    pub cloud_opacity: f32,
     /// Unit vector towards the sun (the moon is opposite).
     pub sun_dir: Vec3,
     /// Sun height above the horizon, -1..=1.
     pub sun_height: f32,
+    /// Directional shade per face for the renderer.
+    pub face_shade: [u16; 6],
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+}
+
+fn to_light(c: [f32; 3]) -> [u32; 3] {
+    c.map(|v| v.clamp(0.0, 256.0) as u32)
 }
 
 pub fn sky_at(time: f32) -> Sky {
@@ -32,18 +47,67 @@ pub fn sky_at(time: f32) -> Sky {
     let h = sun_dir.y;
 
     let day = smoothstep(-0.18, 0.25, h);
-    // Moonlight keeps nights playable.
-    let daylight = 0.14 + 0.86 * day;
-
-    let zenith = lerp_rgb(0x03050C, 0x4A84D4, day);
-    let mut horizon = lerp_rgb(0x0B0F1A, 0xA8C8EC, day);
     // Warm glow while the sun is close to the horizon (peaks just above it).
     let glow = (1.0 - (h - 0.03).abs() / 0.3).clamp(0.0, 1.0);
     let glow = glow * glow * (3.0 - 2.0 * glow);
+
+    // Light colours (per channel, 256 = 1.0). Full light = sun + sky.
+    let sun_noon = [205.0, 178.0, 132.0];
+    let sun_dusk = [250.0, 140.0, 80.0];
+    let moon = [34.0, 44.0, 78.0];
+    let sky_noon = [46.0, 64.0, 102.0];
+    let sky_dusk = [80.0, 62.0, 96.0];
+    let sky_night = [14.0, 20.0, 40.0];
+    let sun = mix3(moon, mix3(sun_noon, sun_dusk, glow), day);
+    let skyl = mix3(sky_night, mix3(sky_noon, sky_dusk, glow), day);
+    let light = LightColors { sun: to_light(sun), sky: to_light(skyl), lamp: [256, 168, 86] };
+
+    let zenith = lerp_rgb(0x03050C, 0x3E7CD0, day);
+    let mut horizon = lerp_rgb(0x0B0F1A, 0xA6C9EE, day);
     horizon = lerp_rgb(horizon, 0xF07A3C, glow * 0.85);
     let zenith = lerp_rgb(zenith, 0x3A4C8C, glow * 0.35);
 
-    Sky { daylight, zenith, horizon, sun_dir, sun_height: h }
+    let mut cloud = lerp_rgb(0x2A3040, 0xF6F8FC, day);
+    cloud = lerp_rgb(cloud, 0xF8A878, glow * 0.8);
+    let cloud_opacity = 0.55 + 0.35 * day;
+
+    // Faces turned towards the light source (sun by day, moon by night)
+    // are brighter; the shading turns with the sun over the day.
+    let l = if h > -0.05 { sun_dir } else { -sun_dir };
+    let normals = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    ];
+    let face_shade = normals.map(|n| {
+        let lambert = n.dot(l).max(0.0);
+        // Top faces keep most of the skylight even with a low sun.
+        let sky = if n.y > 0.5 { 0.25 } else { 0.0 };
+        (150.0 + 106.0 * (lambert + sky).min(1.0)) as u16
+    });
+
+    Sky { light, zenith, horizon, cloud, cloud_opacity, sun_dir, sun_height: h, face_shade }
+}
+
+/// A tiling cloud layer generated from the Zig fBm kernel.
+pub fn cloud_layer(seed: u32) -> Clouds {
+    const SIZE: usize = 256;
+    let xs: Vec<f32> = (0..SIZE * SIZE).map(|i| (i % SIZE) as f32 / 22.0).collect();
+    let zs: Vec<f32> = (0..SIZE * SIZE).map(|i| (i / SIZE) as f32 / 22.0).collect();
+    let mut v = vec![0.0f32; SIZE * SIZE];
+    kbx_native::noise::fbm2(&xs, &zs, seed ^ 0xC10D, 4, &mut v);
+    // Density -> coverage: clear below 0.48, opaque from 0.70 (soft edge between).
+    let coverage = v
+        .iter()
+        .map(|&d| {
+            let density = (d * 0.9 + 0.5).clamp(0.0, 1.0);
+            (((density - 0.48) / 0.22).clamp(0.0, 1.0) * 255.0) as u8
+        })
+        .collect();
+    Clouds { coverage, size: SIZE, height: 118.0, texel: 5.0, offset: [0.0, 0.0], color: 0xFFFFFF, opacity: 0.8 }
 }
 
 /// "HH:MM" for a time of day (sunrise = 06:00).

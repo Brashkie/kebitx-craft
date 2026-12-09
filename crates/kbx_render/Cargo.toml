@@ -10,3 +10,4 @@ repository.workspace = true
 kbx_math = { path = "../kbx_math" }
 kbx_jobs = { path = "../kbx_jobs" }
 kbx_voxel = { path = "../kbx_voxel" }
+kbx_native = { path = "../kbx_native" }

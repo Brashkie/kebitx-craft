@@ -20,7 +20,9 @@ pub mod keys {
     pub const ENTER: i32 = 0x0D;
     pub const ESCAPE: i32 = 0x1B;
     pub const SPACE: i32 = 0x20;
+    pub const LEFT: i32 = 0x25;
     pub const UP: i32 = 0x26;
+    pub const RIGHT: i32 = 0x27;
     pub const DOWN: i32 = 0x28;
     pub const F3: i32 = 0x72;
 

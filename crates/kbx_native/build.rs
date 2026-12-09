@@ -33,7 +33,15 @@ fn main() {
     let (zig_cpu, cc_arch) = if native { ("native", "-march=native") } else { ("baseline", "-mcpu=baseline") };
 
     let src = |p: &str| manifest.join(p);
-    for p in ["zig/kbx.zig", "zig/noise.zig", "zig/lod.zig", "c/light.c"] {
+    for p in [
+        "zig/kbx.zig",
+        "zig/noise.zig",
+        "zig/lod.zig",
+        "c/light.c",
+        "c/post.c",
+        "asm/abi.h",
+        "asm/crc32.S",
+    ] {
         println!("cargo:rerun-if-changed={}", src(p).display());
     }
     let zig = || {
@@ -53,7 +61,7 @@ fn main() {
 
     // C -> objects -> one archive. `-ffp-contract=off`: clang would otherwise
     // fuse a*b+c into FMA and round differently from the Rust reference.
-    let c_sources = ["light"];
+    let c_sources = ["light", "post"];
     for name in c_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-O3", cc_arch, "-ffp-contract=off", "-fno-stack-protector", "-c"])
@@ -65,7 +73,22 @@ fn main() {
     let _ = std::fs::remove_file(&archive);
     run(zig().args(["ar", "rcs"]).arg(&archive).args(c_sources.map(|n| obj(&format!("{n}.o")))));
 
+    // Assembly (.S, preprocessed for the Win64 / System V prologues) -> archive.
+    let asm_sources = ["crc32"];
+    for name in asm_sources {
+        run(zig()
+            .args(["cc", "-target", zig_target, "-c", "-I"])
+            .arg(src("asm"))
+            .arg(src(&format!("asm/{name}.S")))
+            .arg("-o")
+            .arg(obj(&format!("{name}_asm.o"))));
+    }
+    let archive = out.join(lib_name("kbx_asm", zig_target));
+    let _ = std::fs::remove_file(&archive);
+    run(zig().args(["ar", "rcs"]).arg(&archive).args(asm_sources.map(|n| obj(&format!("{n}_asm.o")))));
+
     println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=kbx_asm");
     println!("cargo:rustc-link-lib=static=kbx_zig");
     println!("cargo:rustc-link-lib=static=kbx_c");
 }

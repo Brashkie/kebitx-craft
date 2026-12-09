@@ -4,8 +4,10 @@
 //! on the CPU across all cores, into a framebuffer the platform layer blits.
 
 pub mod raster;
+pub mod post;
 pub mod span;
 pub mod texture;
 
-pub use raster::{Camera, DrawItem, FreeQuad, Frustum, RenderStats, Renderer, lerp_rgb};
+pub use raster::{Camera, Clouds, DrawItem, FreeQuad, Frustum, RenderStats, Renderer, lerp_rgb};
+pub use span::LightColors;
 pub use texture::Textures;

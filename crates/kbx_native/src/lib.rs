@@ -1,4 +1,4 @@
-//! Kebitx native code: the parts written in Zig and C, with safe Rust
+//! Kebitx native code: the parts written in Zig, C and assembly, with safe Rust
 //! wrappers. Each lives here because it beat the Rust version clearly in a
 //! head-to-head benchmark with bit-identical output (see README, "Language
 //! competition"); the losing implementations were deleted.
@@ -118,5 +118,53 @@ pub mod light {
                 emission.as_ptr(),
             )
         }
+    }
+}
+
+/// Colour grading of one row (C, round 5 winner).
+pub mod post {
+    unsafe extern "C" {
+        fn kbx_c_grade_row(row: *mut u32, n: usize, lut: *const u32, vig_x: *const u16, vy: u32);
+    }
+
+    /// Tone curve (three pre-shifted channel tables) and vignette over one
+    /// row: per channel `(lut[c] * v) >> 8` with `v = vig_x[x] * vy >> 8`.
+    pub fn grade_row(row: &mut [u32], lut: &[[u32; 256]; 3], vig_x: &[u16], vy: u32) {
+        let n = row.len().min(vig_x.len());
+        // SAFETY: `row` and `vig_x` hold `n` elements, `lut` 768 contiguous u32.
+        unsafe { kbx_c_grade_row(row.as_mut_ptr(), n, lut.as_ptr().cast(), vig_x.as_ptr(), vy) }
+    }
+}
+
+/// CRC-32 by carry-less multiplication folding (x86-64 assembly, round 5
+/// winner: x50 over the byte-table Rust version, x11.6 over C slicing-by-8).
+pub mod crc {
+    unsafe extern "C" {
+        fn kbx_asm_crc32_fold(state: u32, p: *const u8, n: usize) -> u32;
+    }
+
+    /// Whether this CPU can run it (PCLMULQDQ + AVX; every x86-64 CPU
+    /// since about 2011). Detected once, then cached.
+    pub fn available() -> bool {
+        use std::sync::OnceLock;
+        static OK: OnceLock<bool> = OnceLock::new();
+        *OK.get_or_init(|| std::arch::is_x86_feature_detected!("pclmulqdq") && std::arch::is_x86_feature_detected!("avx"))
+    }
+
+    /// Standard CRC-32 (IEEE, init / final inversion). The 16-byte multiple
+    /// of inputs of 64+ bytes is folded in assembly; the remaining bytes go
+    /// through `tail(state, bytes)` (the raw register update). Panics if
+    /// `available()` is false.
+    pub fn crc32(data: &[u8], tail: impl Fn(u32, &[u8]) -> u32) -> u32 {
+        assert!(available(), "CRC-32 folding needs PCLMULQDQ + AVX");
+        let mut state = !0u32;
+        let mut rest = data;
+        if data.len() >= 64 {
+            let n = data.len() & !15;
+            // SAFETY: `data` holds at least `n` bytes; n >= 64, a multiple of 16.
+            state = unsafe { kbx_asm_crc32_fold(state, data.as_ptr(), n) };
+            rest = &data[n..];
+        }
+        !tail(state, rest)
     }
 }

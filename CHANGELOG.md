@@ -6,6 +6,216 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.2.0] - 2026-12-09
+
+Ronda 6 de la competición, CI en Windows y Linux, y releases automáticas.
+
+### Competición de lenguajes, ronda 6: compresión RLE de `.kbxc`
+- Primero se mejoró el algoritmo del titular (regla 3): Rust busca el final de cada racha comparando 8 bytes a la vez. Pasa de 19–26 µs a **4,4–4,8 µs por columna (×4,3)**.
+- Después compitieron C (AVX2), Zig (`@Vector(32, u8)`) y ASM (AVX2 `vpcmpeqb`/`vpmovmskb`/`tzcnt`) con salida idéntica bit a bit. Los tres quedaron en 4,6–4,8 µs.
+- **Empate → se queda Rust** y los retadores se borran. El 53% de las rachas mide menos de 8 bytes, así que vectores más anchos no ayudan.
+- Corregida una medición injusta: el envoltorio de los retadores rellenaba con ceros 64 KB por llamada.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Añadido
+- **`.github/workflows/ci.yml`:** en cada push a `main` y en cada pull request.
+  - **Windows:** compila todo con los warnings como errores, ejecuta todos los tests y el perfilador.
+  - **Linux:** prueba los crates portables, incluidas las partes en Zig, C y ASM con la convención System V.
+  - Zig se descarga de ziglang.org y se verifica su SHA-256; no se usan *actions* de terceros.
+- **`.github/workflows/release.yml`:** al subir un tag `vX.Y.Z`:
+  - Comprueba que coincide con `Cargo.toml` y pasa los tests.
+  - Compila un `.exe` portable (x86-64-v2; AVX2 y PCLMULQDQ se eligen al ejecutar).
+  - Publica la release marcada como **Latest**, con el `.zip`, su SHA-256 y las notas de esa versión sacadas de este CHANGELOG.
+- **README:** insignias de CI y de la última release, y un enlace de descarga.
+- **Test:** la búsqueda de rachas de 8 bytes da lo mismo que la de byte a byte (300 entradas aleatorias y casos límite).
+
+### Notas
+- **Binario de la release:** es ~11% más lento que uno compilado con `target-cpu=native` (343 frente a 386 FPS a 960×540), a cambio de funcionar en cualquier CPU x86-64-v2.
+- **Linux pasa a la 1.3.**
+
+---
+
+## [1.1.0] - 2026-12-09
+
+Ronda 5 de la competición de lenguajes, criaturas en el multijugador y sonido estéreo.
+
+### Competición de lenguajes, ronda 5
+Retadores en C, Zig y ASM para las rutas nuevas de la 0.9 y la 1.0, verificados bit a bit contra Rust. Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+- **CRC-32 → ASM** (`asm/crc32.S`): plegado con `vpclmulqdq`, 64 bytes por iteración.
+  - 1,30 µs por columna, frente a 64,6 µs en Rust (**×50**) y 15,1 µs en C *slicing-by-8* (×11,6).
+  - Lo usan el guardado, la carga y el envío de columnas por red.
+  - Una sola fuente para Windows y Linux; la tabla de Rust queda para los bytes finales y para CPUs sin PCLMULQDQ.
+- **Gradación de color → C** (`c/post.c`): ×1,55 sobre Rust. La versión ASM con `vpgatherdd` empató con Rust, frenada por el microcódigo contra *Downfall* de esta CPU.
+- **Nubes:** se queda Rust (C y Zig mejoraban menos de un 5%).
+- **Mezclador:** se queda Rust (ningún retador ganó de forma estable).
+- **Borrados:** Rust de la gradación, ASM de la gradación, C y Zig de las nubes, Zig y ASM del mezclador y el CRC en C.
+- **`build.rs`:** ensambla `.S` con el toolchain de Zig (`asm/abi.h` adapta las convenciones de llamada Win64 y System V).
+
+### Añadido
+- **Crate `kbx_life`**: la física de cajas y la simulación de los musguitos, compartidas por el juego y el servidor.
+- **Criaturas en el multijugador:**
+  - El servidor las simula alrededor de todos los jugadores (máximo 10 por jugador) y envía a cada uno las que tiene a menos de 96 bloques, a 10 Hz.
+  - El cliente las interpola y las dibuja.
+  - Los golpes viajan como `Hit` y el servidor los acepta a menos de 6 bloques de los ojos.
+  - El canto de cada criatura se marca en la actualización y suena en todos los clientes.
+- **Sonido estéreo:**
+  - Salida de 2 canales.
+  - Cada voz tiene ganancia izquierda y derecha: el oído lejano baja al 30% con el panorama completo.
+  - Los sonidos del mundo suenan hacia el lado de donde vienen.
+- **Tests:** CRC en ASM contra la tabla en todas las longitudes críticas; la prueba de red incluye ver una criatura, golpearla y que el servidor lo confirme; el mezclador con panorama.
+
+### Cambiado
+- **Protocolo de red versión 3** (`Mobs`, `Hit`): no es compatible con clientes 1.0.
+- `kbx_bench` volvía a compilar: no compilaba desde la 0.9 por el cambio de interfaz del sombreado, porque no entra en el build por defecto. Ahora mide también la gradación, las nubes, el mezclador y el CRC.
+
+### Rendimiento
+- FPS iguales a la 1.0 dentro del ruido: 960×540 · 8 chunks **386 / 200**; 1280×720 · 16 chunks **163 / 110**. La gradación ya pesaba poco repartida entre 12 hilos.
+- La ganancia de esta versión está en guardar, cargar y enviar columnas: el CRC pasa de 65 µs a 1,3 µs por columna.
+
+---
+
+## [1.0.0] - 2026-12-09
+
+Primera versión estable: criaturas, sonido y menú de ajustes.
+
+### Añadido
+- **Musguitos (*mosslings*)**, criaturas originales de Kebitx:
+  - Aparecen en grupos sobre la hierba de día (hasta 10 cerca del jugador) y desaparecen a más de 72 bloques.
+  - Pasean, suben escalones de un salto y evitan el agua y las caídas de más de 2 bloques.
+  - Miran al jugador cuando se acerca y huyen piando si les pega (rayo contra su caja, delante del bloque apuntado).
+  - Usan la física de colisiones del jugador; modelo de cajas animado con texturas propias.
+- **Crate `kbx_audio`:**
+  - Sintetizador: 26 sonidos generados por código con ruido filtrado, envolventes y osciladores, 3 variantes cada uno.
+  - Mezclador de 32 voces con saturación.
+  - Salida por `winmm.dll` con FFI propia: anillo de 5 búferes de 256 muestras (~29 ms) y temporizador a 1 ms.
+- **Sonidos en el juego:**
+  - Romper, colocar y pisar según el material.
+  - Chapoteo al caer al agua, recoger objetos, crafteo, clic de menú, aviso de chat y canto de los musguitos, que baja con la distancia.
+- **Menú de pausa (Esc)**, con teclado o ratón:
+  - Distancia de visión (4–24 chunks), nubes, gradación, volumen y sensibilidad del ratón.
+  - Los cambios se aplican al momento y se guardan en `kebitx-craft.cfg`; las opciones de línea de comandos tienen prioridad.
+  - En un mundo local el juego se detiene; en línea, no.
+  - Se abre solo si la ventana pierde el foco.
+- **Ventana:** posición del cursor (`cursor_pos`) y teclas ← →.
+- **Opciones:** `--mute`, `--sound-test FILE.wav` y `--demo menu|creatures`.
+- **Tests (36 en total):** sonidos audibles, acotados, deterministas y sin clic final; mezclador; atenuación por distancia; ajustes que soportan archivos rotos; navegación del menú con teclas y ratón; rayo contra caja; un material para cada bloque.
+
+### Cambiado
+- **Esc:** con el inventario abierto lo cierra y vuelve al juego; si no, abre o cierra el menú.
+- Las demos que no son de mundo ya no construyen el pilar de agua.
+- `.gitignore` excluye `kebitx-craft.cfg`.
+
+### Rendimiento
+- Sin coste medible: 960×540 · 8 chunks **387 / 200**; 1280×720 · 16 chunks **165 / 112**.
+- En modo benchmark el audio está desactivado y los ajustes guardados se ignoran, para que siga siendo reproducible.
+
+### Limitaciones
+- **Criaturas:** solo en mundos locales.
+- **Sonido:** mono.
+
+---
+
+## [0.9.0] - 2026-12-09
+
+Identidad visual propia y chat.
+
+### Añadido
+- **Luz de color:**
+  - Cada píxel mezcla la luz del sol (cálida), la del cielo (fría, en las sombras) y la de las lámparas (ámbar), con colores que cambian con la hora: naranja al atardecer y azul luna de noche.
+  - La luz de cielo y la de bloque viajan por separado en cada vértice.
+- **Sombreado por dirección del sol:** cada cara se ilumina según la posición del sol, en lugar de un valor fijo por eje.
+- **Agua translúcida:** segunda pasada con mezcla alfa y sin escribir profundidad.
+- **Nubes:** capa a 118 bloques generada con el ruido fBm de Zig. Se mueven con el viento y toman el color del cielo.
+- **Gradación de color y viñeta:** curva de tono con luces cálidas y sombras frías (tecla **G**).
+- **Texturas rediseñadas** con un estilo propio, todas repetibles sin costuras:
+  - piedra en capas, pradera con flores y musgo, arena con ondas;
+  - agua con cáusticas, tablones con veta, adoquín por celdas;
+  - ladrillo de terracota, lámpara de cristal ámbar facetado.
+- **Pinos cónicos** en la tundra y en parte de los bosques.
+- **Chat en el multijugador:**
+  - **Enter** para escribir; Enter envía y Esc cancela. Mientras se escribe, el juego no recibe teclas.
+  - Mensajes con colores según el tipo (jugadores, avisos, servidor), ajustados por palabras y que se desvanecen a los 10 s.
+  - El servidor limpia cada línea (sin caracteres de control, máximo 120) y limita el spam a 5 líneas seguidas y luego 1 por segundo.
+  - Comando `say` en la consola del servidor.
+  - Comandos locales: `/help`, `/seed`, `/pos` y `/time`.
+- **Entrada de texto:** `kbx_platform` recoge `WM_CHAR`, así que respeta la distribución del teclado y las teclas muertas (tildes).
+- **Fuente:** signos `! ? ¡ ¿ ' " _ < * # % @ ;` y `Ñ`; las vocales con tilde se dibujan con su letra base.
+- **Opciones** `--no-clouds`, `--no-grading` y `--demo chat`.
+- **Tests (28 en total):**
+  - el sombreado AVX2 y el escalar son idénticos, también con luz de color;
+  - las sombras son frías y la luz del sol cálida;
+  - el agua mezcla sin escribir profundidad;
+  - la gradación empaquetada es exacta;
+  - chat: codificación, limpieza, límite de spam y entrega por TCP real;
+  - ajuste de líneas y glifos.
+
+### Cambiado
+- **Protocolo de red versión 2:** los clientes 0.8 no pueden conectarse a un servidor 0.9, ni al revés.
+- La luz que reciben avatares y objetos es la luz de cielo sin aplicar; el renderizador aplica la hora del día.
+
+### Rendimiento
+- **Coste de la identidad visual:** de ~0,7 ms a **~0,25 ms** por frame tras optimizar.
+  - Nubes en punto fijo 16.16, con la cobertura precalculada y saltando el cielo despejado.
+  - Gradación con tablas ya desplazadas y la viñeta aplicada a rojo y azul en una sola multiplicación.
+- 960×540 · 8 chunks: **395 / 211** (v0.8: 445 / 210).
+- 1280×720 · 16 chunks: **165 / 110** (v0.8: 180 / 115).
+- Los 1% low no cambian. Con `--no-clouds --no-grading` vuelve a ~430 FPS.
+
+---
+
+## [0.8.0] - 2026-12-09
+
+Multijugador.
+
+### Añadido
+- **Crate `kbx_net`** con protocolo binario propio sobre TCP (`std::net`, cero crates):
+  - Frames con longitud prefijada y *handshake* con versión de protocolo.
+  - Decodificación que rechaza sin caerse cualquier entrada mal formada: longitudes absurdas, datos truncados o sobrantes, NaN, UTF-8 inválido, contadores imposibles.
+  - Conexión no bloqueante con búferes, que nunca detiene el juego ni el servidor.
+- **Servidor dedicado** (`--server`, `--port`), sin ventana y autoritativo:
+  - Valida cada edición (alcance de 8 bloques, bloque permitido, objetivo correcto) y corrige al cliente si la rechaza.
+  - Simula el agua y difunde los cambios.
+  - Carga el mundo alrededor de todos los jugadores a la vez y lo guarda (autoguardado; consola `list`, `save` y `stop`).
+- **Transmisión mínima del mundo:** solo las columnas que difieren de la semilla, en formato `.kbxc`. Cada cliente genera el resto.
+- **Cliente** (`--connect HOST[:PUERTO]`, `--name`): edición optimista confirmada o corregida por el servidor, hora del día sincronizada y avisos de entrada y salida.
+- **Avatares** de los demás jugadores (cabeza con cara, cuerpo, brazos y piernas animados al caminar), movimiento interpolado y nombre flotante. Texturas de avatar generadas por código.
+- **Mundo:**
+  - Streaming alrededor de varios centros a la vez (`stream_around`).
+  - Modo sin mallas para el servidor (`headless`).
+  - Diario de cambios (`record_changes`).
+  - Marca `custom` por columna.
+  - `apply_column` para instalar columnas recibidas.
+- **Tests (23 en total):** codificación de todos los mensajes, frames parciales y múltiples, entradas hostiles, y una **prueba de integración sobre TCP real** con un servidor y tres clientes.
+
+### Notas
+- **Sin autenticación ni cifrado:** pensado para red local o gente de confianza.
+- **Inventario y objetos caídos:** siguen siendo locales de cada jugador; el chat queda para más adelante.
+
+---
+
+## [0.7.2] - 2026-12-09
+
+Ronda 4 de la competición: el greedy meshing, que era el mayor coste del streaming.
+
+### Rendimiento
+- **Binary greedy meshing ×2,4** (mallar una columna: 1.735 → ~720 µs con luz incluida; LOD: 529 → 416 µs), con quads idénticos (huella golden).
+  - Antes se consultaban el bloque y su vecino en las 4.096 celdas de una sección para cada una de las 6 direcciones (24.576 pares, con comprobaciones de límites).
+  - Ahora cada fila de 16 celdas se convierte en máscaras de bits por clase (aire, agua, cristal, hojas), y la visibilidad de una fila entera son unas pocas operaciones de bits.
+  - La luz y la AO solo se calculan para las caras visibles, y las capas sin caras visibles se saltan.
+- **Carga inicial:** 113 → 86 ms (8 chunks) y 368 → 292 ms (16 chunks).
+- FPS: 440–452 / 1% low 206–219 (960×540, 8 chunks), en 3 ejecuciones.
+
+### Añadido
+- **Prueba en tiempo de compilación** sobre los 65.536 pares (bloque, vecino): la regla de bits equivale exactamente a `face_visible`. Si cambian las reglas de bloques, el build falla.
+
+### Cambiado
+- `face_visible` pasa a ser `const fn`.
+
+### Notas de la competición
+- **Sin retador SIMD en Zig esta vez:** tras el binary meshing, el coste restante es la luz por vértice de cada cara visible, un trabajo irregular por cara donde SIMD no aporta una ventaja estructural. Volverá a competir si la medición lo justifica.
+
+---
+
 ## [0.7.1] - 2026-12-08
 
 Ronda 3 de la competición de lenguajes: optimizar a los ganadores no-Rust y una competición nueva.

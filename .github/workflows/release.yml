@@ -1,0 +1,84 @@
+# Kebitx Craft release: pushing a tag `vX.Y.Z` tests the code, builds a
+# portable Windows binary and publishes a GitHub release marked "Latest",
+# with the notes of that version taken from CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.14.1"
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        shell: pwsh
+        run: |
+          $name = "zig-x86_64-windows-$env:ZIG_VERSION"
+          Invoke-WebRequest -Uri "https://ziglang.org/download/$env:ZIG_VERSION/$name.zip" -OutFile zig.zip
+          $hash = (Get-FileHash zig.zip -Algorithm SHA256).Hash
+          if ($hash -ne "554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c") { throw "Zig checksum mismatch: $hash" }
+          Expand-Archive zig.zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$name" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Check the tag matches the version in Cargo.toml
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$want" != "$have" ]; then
+            echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $have"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      # Portable binary: x86-64-v2 baseline instead of `target-cpu=native`
+      # (RUSTFLAGS overrides .cargo/config.toml). AVX2, PCLMULQDQ and the
+      # other extensions are still used, chosen at run time.
+      - name: Build the game (portable)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: cargo build --release -p kebitx-craft
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "kebitx-craft-$env:GITHUB_REF_NAME-windows-x64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/kebitx-craft.exe, README.md, CHANGELOG.md, LICENSE $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower() + "  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
+
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v v="$ver" 'index($0, "## [" v "]") == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Kebitx Craft $GITHUB_REF_NAME" > notes.md; fi
+          cat notes.md
+
+      - name: Publish the release (marked Latest)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          kebitx-craft-*-windows-x64.zip kebitx-craft-*-windows-x64.zip.sha256
+          --title "Kebitx Craft $GITHUB_REF_NAME"
+          --notes-file notes.md
+          --latest

@@ -17,7 +17,7 @@ pub const MIP_OFFSET: [usize; MIP_LEVELS] = [0, 256, 320, 336, 340];
 pub const TEX_STRIDE: usize = 512;
 
 /// Which texture of a block a face uses.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
     Top = 0,
     Side = 1,
@@ -63,11 +63,6 @@ fn rnd(x: usize, y: usize, salt: i32) -> f32 {
     (hash3(x as i32, y as i32, salt, 0xC0FFEE) & 0xFFFF) as f32 / 32767.5 - 1.0
 }
 
-fn noisy(base: (i32, i32, i32), amount: f32, x: usize, y: usize, salt: i32) -> u32 {
-    let n = (rnd(x, y, salt) * amount) as i32;
-    rgb(base.0 + n, base.1 + n, base.2 + n)
-}
-
 impl Textures {
     pub fn index(block: Block, slot: Slot) -> usize {
         block as usize * 3 + slot as usize
@@ -106,101 +101,305 @@ impl Textures {
     }
 }
 
+// ---- Kebitx art helpers ------------------------------------------------------
+
+type C = (i32, i32, i32);
+
+fn col(c: C) -> u32 {
+    rgb(c.0, c.1, c.2)
+}
+
+fn add(c: C, d: i32) -> C {
+    (c.0 + d, c.1 + d, c.2 + d)
+}
+
+fn mix(a: C, b: C, t: f32) -> C {
+    let t = t.clamp(0.0, 1.0);
+    let m = |p: i32, q: i32| (p as f32 + (q - p) as f32 * t) as i32;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+/// Smooth value noise in 0..1 that tiles over the 16x16 texture
+/// (`cells` grid cells per side), so blocks join without seams.
+fn vnoise(x: usize, y: usize, cells: usize, salt: i32) -> f32 {
+    let size = TEX_SIZE as f32 / cells as f32;
+    let fx = (x as f32 + 0.5) / size - 0.5;
+    let fy = (y as f32 + 0.5) / size - 0.5;
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (tx, ty) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+    let h = |i: f32, j: f32| {
+        let (i, j) = ((i as i32).rem_euclid(cells as i32), (j as i32).rem_euclid(cells as i32));
+        (hash3(i, j, salt, 0x7E11) & 0xFFFF) as f32 / 65535.0
+    };
+    let a = h(x0, y0) + (h(x0 + 1.0, y0) - h(x0, y0)) * tx;
+    let b = h(x0, y0 + 1.0) + (h(x0 + 1.0, y0 + 1.0) - h(x0, y0 + 1.0)) * tx;
+    a + (b - a) * ty
+}
+
+/// Fine grain in -1..1.
+fn grain(x: usize, y: usize, salt: i32) -> f32 {
+    rnd(x, y, salt)
+}
+
+/// Distances to the nearest and second-nearest of `n` feature points that
+/// tile over the texture (cellular / Voronoi pattern), plus the nearest id.
+fn cells(x: usize, y: usize, n: usize, salt: i32) -> (f32, f32, usize) {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (mut d1, mut d2, mut id) = (f32::MAX, f32::MAX, 0);
+    for k in 0..n {
+        let h = hash3(k as i32, 0, salt, 0xCE11);
+        let (fx, fy) = ((h & 0xFF) as f32 / 255.0 * 16.0, ((h >> 8) & 0xFF) as f32 / 255.0 * 16.0);
+        for (ox, oy) in [(-16.0, -16.0), (0.0, -16.0), (16.0, -16.0), (-16.0, 0.0), (0.0, 0.0), (16.0, 0.0), (-16.0, 16.0), (0.0, 16.0), (16.0, 16.0)] {
+            let d = ((px - fx - ox).powi(2) + (py - fy - oy).powi(2)).sqrt();
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+                id = k;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    (d1, d2, id)
+}
+
+const SOIL: C = (128, 84, 58);
+const MOSS: C = (86, 146, 66);
+
+fn soil(x: usize, y: usize, s: i32) -> C {
+    let base = add(SOIL, ((vnoise(x, y, 4, s) - 0.5) * 22.0) as i32 + (grain(x, y, s) * 5.0) as i32);
+    // Small round pebbles.
+    let (d1, _, id) = cells(x, y, 6, s + 3);
+    if d1 < 1.1 && id % 2 == 0 { add(base, 22) } else { base }
+}
+
 fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
     let s = block as i32 * 7 + slot as i32;
+    let (fx, fy) = (x as f32, y as f32);
     match block {
         STONE => {
-            let blotch = rnd(x / 3, y / 2, s + 100) > 0.55;
-            noisy(if blotch { (104, 106, 112) } else { (124, 126, 130) }, 14.0, x, y, s)
+            // Cool, layered rock: wavy horizontal strata plus soft blotches.
+            let wave = (vnoise(x, 0, 2, s) * 3.0) as usize;
+            let layer = ((y + wave) / 4) % 3;
+            let base = [(116, 114, 128), (128, 126, 140), (108, 106, 120)][layer];
+            let mut c = add(base, ((vnoise(x, y, 4, s + 1) - 0.5) * 18.0) as i32 + (grain(x, y, s) * 4.0) as i32);
+            if ((y + wave) % 4) == 0 {
+                c = add(c, -14); // strata seam
+            }
+            col(c)
         }
-        DIRT => noisy((121, 85, 58), 18.0, x, y, s),
+        DIRT => col(soil(x, y, s)),
         GRASS => match slot {
-            Slot::Top => noisy((86, 150, 62), 20.0, x, y, s),
-            Slot::Bottom => noisy((121, 85, 58), 18.0, x, y, s),
+            Slot::Top => {
+                // Soft two-tone meadow with rare tiny flowers.
+                let c = mix((84, 148, 70), (124, 172, 72), vnoise(x, y, 4, s));
+                let c = add(c, (grain(x, y, s) * 6.0) as i32);
+                let f = hash3(x as i32, y as i32, s, 0xF10) % 100;
+                if f < 2 {
+                    rgb(244, 226, 120)
+                } else if f < 3 {
+                    rgb(240, 238, 230)
+                } else {
+                    col(c)
+                }
+            }
+            Slot::Bottom => col(soil(x, y, s)),
             Slot::Side => {
-                let edge = 3 + (rnd(x, 0, s + 9) * 1.5 + 1.0) as usize;
-                if y < edge { noisy((86, 150, 62), 18.0, x, y, s) } else { noisy((121, 85, 58), 18.0, x, y, s + 1) }
+                // Moss fading into soil in a soft, irregular gradient.
+                let edge = 4.0 + vnoise(x, 0, 4, s) * 4.0;
+                let m = ((edge - fy) / 3.5 + grain(x, y, s) * 0.15).clamp(0.0, 1.0);
+                col(mix(soil(x, y, s + 1), add(MOSS, (grain(x, y, s + 2) * 5.0) as i32), m))
             }
         },
-        SAND => noisy((222, 207, 160), 10.0, x, y, s),
+        SAND => {
+            let ripple = ((fx + fy * 2.0) / 4.5 + vnoise(x, y, 2, s) * 3.0).sin();
+            col(add((226, 206, 164), (ripple * 7.0) as i32 + (grain(x, y, s) * 4.0) as i32))
+        }
         _ if is_water(block) => {
-            let wave = ((x as f32 * 0.8 + y as f32 * 0.4).sin() * 8.0) as i32;
-            rgb(40 + wave, 92 + wave, 190 + wave)
+            let c = (fx * 0.8 + vnoise(x, y, 2, s) * 5.0).sin() + (fy * 0.7 + vnoise(x, y, 4, s + 1) * 4.0).sin();
+            let caustic = if c > 1.45 { 46 } else { 0 };
+            col(add((38, 118, 168), caustic + (vnoise(x, y, 4, s + 2) * 14.0) as i32))
         }
         LOG => match slot {
             Slot::Side => {
-                let stripe = if (x + (rnd(0, y / 4, s) > 0.0) as usize) % 4 == 0 { -22.0 } else { 0.0 };
-                let c = noisy((104, 76, 46), 10.0, x, y, s);
-                shade(c, stripe)
+                let wob = (vnoise(0, y, 4, s) * 3.0) as usize;
+                let groove = (x + wob) % 4 == 0;
+                let c = add((104, 72, 46), (grain(x, y, s) * 6.0) as i32 + ((vnoise(x, y, 2, s + 1) - 0.5) * 12.0) as i32);
+                col(if groove { add(c, -30) } else { c })
             }
             _ => {
-                let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
-                let r = (dx * dx + dy * dy).sqrt();
-                if r > 7.0 {
-                    noisy((104, 76, 46), 8.0, x, y, s)
-                } else if (r as i32) % 2 == 0 {
-                    noisy((176, 140, 92), 6.0, x, y, s)
+                let r = ((fx - 7.5).powi(2) + (fy - 7.5).powi(2)).sqrt() + vnoise(x, y, 4, s) * 1.2;
+                if r > 7.2 {
+                    col((96, 66, 42))
+                } else if r < 1.6 {
+                    col((132, 92, 56))
+                } else if (r as i32) % 3 == 0 {
+                    col((150, 110, 70))
                 } else {
-                    noisy((150, 116, 72), 6.0, x, y, s)
+                    col(add((186, 146, 98), (grain(x, y, s) * 5.0) as i32))
                 }
             }
         },
         LEAVES => {
-            if rnd(x, y, s + 3) > 0.62 {
+            // Rounded leaf clusters with gaps.
+            let v = vnoise(x, y, 4, s) * 0.7 + vnoise(x, y, 8, s + 1) * 0.3;
+            if v < 0.27 {
                 TRANSPARENT
             } else {
-                noisy((52, 118, 44), 26.0, x, y, s)
+                let c = mix((44, 112, 60), (96, 166, 72), (v - 0.27) / 0.55);
+                col(add(c, (grain(x, y, s) * 7.0) as i32))
             }
         }
         PLANKS => {
             let board = y / 4;
-            let seam = y % 4 == 3 || (x + board * 5) % 16 == 0;
-            let c = noisy((168, 128, 80), 10.0, x, y, s + board as i32);
-            if seam { shade(c, -36.0) } else { c }
+            let tone = (hash3(board as i32, 0, s, 0xB0A) % 25) as i32 - 12;
+            let gr = ((fx * 0.9 + board as f32 * 3.0 + vnoise(x, y, 2, s) * 3.0).sin() * 7.0) as i32;
+            let joint = (x + board * 5 + 3) % 16 == 0;
+            let c = add((182, 136, 84), tone + gr);
+            col(if y % 4 == 3 || joint { add(c, -36) } else { c })
         }
-        BEDROCK => noisy((60, 60, 64), 40.0, x / 2, y / 2, s),
+        BEDROCK => {
+            let c = add((46, 42, 56), ((vnoise(x, y, 4, s) - 0.5) * 30.0) as i32);
+            let speck = hash3(x as i32, y as i32, s, 9) % 17 == 0;
+            col(if speck { (96, 78, 124) } else { c })
+        }
         COBBLE => {
-            let cell = hash3((x / 4) as i32, (y / 4 + (x / 8)) as i32, s, 5) % 3;
-            let mortar = x % 4 == 0 || (y + x / 8 * 2) % 4 == 0;
-            if mortar { noisy((84, 84, 88), 8.0, x, y, s) } else { noisy((128 + cell as i32 * 10, 128 + cell as i32 * 10, 132), 12.0, x, y, s) }
+            // Rounded cobbles (cellular pattern) with dark mortar and a soft
+            // highlight in the middle of each stone.
+            let (d1, d2, id) = cells(x, y, 6, s);
+            if d2 - d1 < 1.1 {
+                col((74, 72, 84))
+            } else {
+                let tone = (hash3(id as i32, 1, s, 0xC0B) % 21) as i32 - 10;
+                col(add((136, 134, 146), tone - (d1 * 5.0) as i32 + (grain(x, y, s) * 4.0) as i32))
+            }
         }
-        SNOW => noisy((240, 244, 250), 6.0, x, y, s),
+        SNOW => {
+            let sparkle = hash3(x as i32, y as i32, s, 3) % 41 == 0;
+            if sparkle { rgb(255, 255, 255) } else { col(add((234, 240, 250), ((vnoise(x, y, 4, s) - 0.5) * 12.0) as i32)) }
+        }
         GLASS => {
-            let border = x == 0 || y == 0 || x == 15 || y == 15;
-            let glint = (x + y == 6 || x + y == 8) && x > 1 && y > 1;
-            if border { rgb(210, 230, 235) } else if glint { rgb(235, 245, 250) } else { TRANSPARENT }
+            let frame = x == 0 || y == 0 || x == 15 || y == 15;
+            let corner = (x <= 1 || x >= 14) && (y <= 1 || y >= 14);
+            let streak = (8..=10).contains(&(x + y)) && (3..13).contains(&x);
+            if corner {
+                rgb(150, 176, 188)
+            } else if frame {
+                rgb(196, 222, 232)
+            } else if streak {
+                rgb(232, 246, 252)
+            } else {
+                TRANSPARENT
+            }
         }
         BRICK => {
+            // Terracotta tiles in offset rows.
             let row = y / 4;
-            let mortar = y % 4 == 3 || (x + (row % 2) * 4) % 8 == 7;
-            if mortar { noisy((190, 184, 172), 8.0, x, y, s) } else { noisy((150, 70, 52), 16.0, x, y, s) }
+            let tile = (x + (row % 2) * 4) / 8;
+            let grout = y % 4 == 3 || (x + (row % 2) * 4) % 8 == 7;
+            if grout {
+                col(add((206, 192, 172), (grain(x, y, s) * 4.0) as i32))
+            } else {
+                let tone = (hash3(tile as i32, row as i32, s, 0x7E7) % 25) as i32 - 12;
+                let lift = if y % 4 == 0 { 10 } else { 0 };
+                col(add((178, 94, 64), tone + lift + (grain(x, y, s) * 5.0) as i32))
+            }
         }
         LAMP => {
-            let frame = x == 0 || y == 0 || x == 15 || y == 15;
-            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
-            let glow = (1.0 - (dx * dx + dy * dy).sqrt() / 10.0).max(0.0);
-            if frame {
-                noisy((110, 84, 50), 8.0, x, y, s)
-            } else {
-                noisy((230 + (glow * 25.0) as i32, 190 + (glow * 50.0) as i32, 110 + (glow * 60.0) as i32), 10.0, x, y, s)
+            // Faceted amber crystal in a dark frame, bright at the core.
+            if x == 0 || y == 0 || x == 15 || y == 15 {
+                return rgb(84, 58, 38);
             }
+            let d = (fx - 7.5).abs() + (fy - 7.5).abs();
+            let facet = (d / 2.5) as i32;
+            let c = match facet {
+                0 => (255, 236, 170),
+                1 => (255, 210, 120),
+                2 => (246, 176, 80),
+                3 => (232, 152, 62),
+                _ => (214, 130, 52),
+            };
+            col(add(c, (grain(x, y, s) * 5.0) as i32))
         }
         CACTUS => match slot {
             Slot::Side => {
                 let rib = x % 4 == 1;
-                let spine = rnd(x, y, s + 4) > 0.85 && !rib;
-                if spine { rgb(210, 220, 170) } else if rib { noisy((40, 104, 40), 8.0, x, y, s) } else { noisy((60, 140, 56), 10.0, x, y, s) }
+                let spine = !rib && x % 4 == 2 && hash3(x as i32, y as i32, s, 4) % 5 == 0;
+                if spine {
+                    rgb(234, 238, 204)
+                } else if rib {
+                    col(add((50, 112, 60), (grain(x, y, s) * 5.0) as i32))
+                } else {
+                    col(add((72, 146, 78), (grain(x, y, s) * 6.0) as i32))
+                }
             }
             _ => {
-                let ring = x == 0 || y == 0 || x == 15 || y == 15;
-                if ring { noisy((40, 104, 40), 8.0, x, y, s) } else { noisy((120, 170, 90), 10.0, x, y, s) }
+                let r = ((fx - 7.5).powi(2) + (fy - 7.5).powi(2)).sqrt();
+                col(if r > 6.5 { (50, 112, 60) } else { add((126, 176, 96), (grain(x, y, s) * 6.0) as i32) })
             }
         },
+        // Player avatar textures (texture-only ids).
+        SKIN => match slot {
+            Slot::Top => col(add((74, 48, 28), (grain(x, y, s) * 12.0) as i32)), // hair
+            Slot::Side if y < 4 => col(add((74, 48, 28), (grain(x, y, s) * 12.0) as i32)),
+            _ => col(add((226, 184, 146), (grain(x, y, s) * 5.0) as i32)),
+        },
+        FACE => {
+            let eye = (6..8).contains(&y) && ((3..6).contains(&x) || (10..13).contains(&x));
+            let pupil = eye && (x == 4 || x == 11);
+            let mouth = (11..13).contains(&y) && (6..10).contains(&x);
+            if y < 3 {
+                col(add((74, 48, 28), (grain(x, y, s) * 12.0) as i32))
+            } else if pupil {
+                rgb(40, 50, 90)
+            } else if eye {
+                rgb(240, 240, 240)
+            } else if mouth {
+                rgb(150, 82, 74)
+            } else {
+                col(add((226, 184, 146), (grain(x, y, s) * 5.0) as i32))
+            }
+        }
+        SHIRT => {
+            let collar = slot == Slot::Side && y < 2;
+            col(add(if collar { (36, 80, 150) } else { (52, 112, 200) }, (grain(x, y, s) * 8.0) as i32))
+        }
+        PANTS => col(add((40, 48, 86), (grain(x, y, s) * 8.0) as i32)),
+        // Mossling: mossy back with darker tufts, cream belly.
+        MOSS_FUR => {
+            let moss = |x: usize, y: usize| {
+                let tuft = cells(x, y, 5, s ^ 0x77).0 < 1.6;
+                add(if tuft { (62, 112, 52) } else { (96, 150, 70) }, (grain(x, y, s) * 14.0) as i32)
+            };
+            match slot {
+                Slot::Top => col(moss(x, y)),
+                Slot::Bottom => col(add((222, 206, 162), (grain(x, y, s) * 6.0) as i32)),
+                // Sides: moss above a soft wavy line, cream belly below.
+                Slot::Side => {
+                    let edge = 9.0 + ((x as f32) * 0.9).sin() * 1.2;
+                    if (y as f32) < edge { col(moss(x, y)) } else { col(add((222, 206, 162), (grain(x, y, s) * 6.0) as i32)) }
+                }
+            }
+        }
+        MOSS_FACE => {
+            // Big round eyes with a highlight, rosy cheeks, tiny mouth.
+            let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let (l, r) = (d(4.5, 7.0), d(11.5, 7.0));
+            if y < 3 {
+                col(add((96, 150, 70), (grain(x, y, s) * 14.0) as i32))
+            } else if l < 1.0 && x < 5 || r < 1.0 && x < 12 {
+                rgb(250, 250, 245)
+            } else if l < 2.3 || r < 2.3 {
+                rgb(30, 34, 40)
+            } else if d(2.5, 11.0) < 1.6 || d(13.5, 11.0) < 1.6 {
+                rgb(232, 150, 140)
+            } else if y == 11 && (7..9).contains(&x) {
+                rgb(120, 70, 60)
+            } else {
+                col(add((230, 214, 170), (grain(x, y, s) * 5.0) as i32))
+            }
+        }
         _ => rgb(255, 0, 255),
     }
-}
-
-fn shade(c: u32, amount: f32) -> u32 {
-    let a = amount as i32;
-    rgb(((c >> 16) & 255) as i32 + a, ((c >> 8) & 255) as i32 + a, (c & 255) as i32 + a)
 }

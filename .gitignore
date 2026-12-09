@@ -6,3 +6,6 @@
 
 # Loose screenshots (--shot) in the project root; docs/images is tracked
 /*.png
+
+# Player settings written by the game
+/kebitx-craft.cfg

@@ -1,0 +1,366 @@
+//! Multiplayer glue for the game: the dedicated server loop and the
+//! client-side view of other players.
+
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use kbx_math::Vec3;
+use kbx_net::protocol::ServerMsg;
+use kbx_net::{Client, ClientMsg, Server};
+use kbx_render::FreeQuad;
+use kbx_voxel::World;
+use kbx_voxel::persist::decode_column;
+
+use crate::creature::push_mossling;
+use crate::entity::{light_at, push_avatar};
+use crate::inventory::Inventory;
+use crate::save::Level;
+
+/// Server simulation rate.
+const TPS: f32 = 20.0;
+const STATE_RATE: f32 = 1.0 / 20.0;
+const AUTOSAVE_SECONDS: f32 = 60.0;
+
+/// Chat log colours.
+pub const CHAT_TEXT: u32 = 0xF2F2F2;
+pub const CHAT_EVENT: u32 = 0xF0D060;
+pub const CHAT_SERVER: u32 = 0xFF9F5A;
+
+pub struct ServerConfig {
+    pub world: String,
+    pub no_save: bool,
+    pub seed: u32,
+    pub port: u16,
+    pub threads: usize,
+    pub day_seconds: f32,
+}
+
+/// Runs a dedicated server until `stop` is typed on the console.
+pub fn run_server(cfg: ServerConfig) {
+    let save_dir = (!cfg.no_save).then(|| PathBuf::from("saves").join(&cfg.world));
+    let level = save_dir.as_deref().and_then(Level::load);
+    let seed = level.as_ref().map_or(cfg.seed, |l| l.seed);
+    let time = level.as_ref().map_or(0.18, |l| l.time);
+    let world = World::new(seed, cfg.threads, save_dir.as_ref().map(|d| d.join("columns")));
+    let mut server = match Server::bind(("0.0.0.0", cfg.port), world, time) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("cannot start the server on port {}: {e}", cfg.port);
+            std::process::exit(1);
+        }
+    };
+    server.day_seconds = cfg.day_seconds;
+    println!("Kebitx Craft server v{} | port {} | seed {seed}", env!("CARGO_PKG_VERSION"), cfg.port);
+    match &save_dir {
+        Some(d) => println!("world: {} ({})", d.display(), if level.is_some() { "loaded" } else { "new" }),
+        None => println!("world: not saved"),
+    }
+    println!("commands: list | say <text> | save | stop");
+
+    // Console commands arrive from a reader thread.
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line.trim().to_string()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let save = |server: &mut Server| {
+        let Some(dir) = save_dir.as_deref() else { return };
+        let level = Level {
+            seed,
+            time: server.time,
+            pos: server.spawn,
+            yaw: 0.0,
+            pitch: 0.0,
+            flying: false,
+            inventory: Inventory::default(),
+        };
+        match server.world.save_all().and_then(|n| level.save(dir).map(|_| n)) {
+            Ok(n) => println!("saved: {n} modified columns"),
+            Err(e) => eprintln!("error: save failed: {e}"),
+        }
+    };
+
+    let step = Duration::from_secs_f32(1.0 / TPS);
+    let mut last = Instant::now();
+    let mut autosave = 0.0f32;
+    'run: loop {
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f32().min(0.25);
+        last = now;
+        server.tick(dt);
+        for line in server.log.drain(..) {
+            println!("{line}");
+        }
+        while let Ok(cmd) = rx.try_recv() {
+            let (word, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+            match word.to_lowercase().as_str() {
+                "say" => server.say(rest),
+                "stop" => break 'run,
+                "save" => save(&mut server),
+                "list" => {
+                    let players = server.players();
+                    println!("{} player(s) online", players.len());
+                    for (id, name, p) in players {
+                        println!("  #{id} {name} at {:.0} {:.0} {:.0}", p[0], p[1], p[2]);
+                    }
+                }
+                "" => {}
+                other => println!("unknown command: {other} (list | say <text> | save | stop)"),
+            }
+        }
+        autosave += dt;
+        if autosave >= AUTOSAVE_SECONDS {
+            autosave = 0.0;
+            save(&mut server);
+        }
+        if let Some(rest) = step.checked_sub(now.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+    println!("stopping...");
+    server.shutdown();
+    save(&mut server);
+}
+
+/// Another player as seen by this client, smoothed between updates.
+struct Remote {
+    name: String,
+    target: Vec3,
+    shown: Vec3,
+    yaw_target: f32,
+    yaw: f32,
+    walk: f32,
+    swing: f32,
+}
+
+/// A creature as seen by this client (simulated by the server), smoothed.
+struct RemoteMob {
+    target: Vec3,
+    shown: Vec3,
+    yaw_target: f32,
+    yaw: f32,
+    walk: f32,
+    swing: f32,
+}
+
+/// Turns `yaw` towards `target` by the fraction `k`, the short way round.
+fn turn(yaw: &mut f32, target: f32, k: f32) {
+    let mut d = (target - *yaw).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI {
+        d -= std::f32::consts::TAU;
+    }
+    *yaw += d * k;
+}
+
+/// The game's connection to a server.
+pub struct Online {
+    client: Client,
+    name: String,
+    mobs: HashMap<u32, RemoteMob>,
+    /// Where creatures chirped since the last `take_mob_calls`.
+    mob_calls: Vec<Vec3>,
+    remotes: HashMap<u32, Remote>,
+    names: HashMap<u32, String>,
+    state_timer: f32,
+}
+
+impl Online {
+    pub fn connect(addr: &str, name: &str, view: i32) -> Result<Online, String> {
+        let client = Client::connect(addr, name, view.clamp(2, 32) as u8, Duration::from_secs(8))?;
+        Ok(Online { client, name: name.to_string(), mobs: HashMap::new(), mob_calls: Vec::new(), remotes: HashMap::new(), names: HashMap::new(), state_timer: 0.0 })
+    }
+
+    pub fn seed(&self) -> u32 {
+        self.client.seed
+    }
+    pub fn time(&self) -> f32 {
+        self.client.time
+    }
+    pub fn spawn(&self) -> [f32; 3] {
+        self.client.spawn
+    }
+    pub fn players_online(&self) -> usize {
+        self.names.len() + 1
+    }
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+
+    /// Applies everything the server sent. Returns lines for the chat log
+    /// (text, colour): chat, joins and leaves.
+    pub fn update(&mut self, world: &mut World, time_of_day: &mut f32, dt: f32) -> Vec<(String, u32)> {
+        let mut notes = Vec::new();
+        for msg in self.client.poll() {
+            match msg {
+                ServerMsg::Column { cx, cz, data } => {
+                    if let Some(col) = decode_column(&data, cx, cz) {
+                        world.apply_column(col);
+                    }
+                }
+                ServerMsg::Blocks(list) => {
+                    for (p, b) in list {
+                        world.set_block(p[0], p[1], p[2], b);
+                    }
+                }
+                ServerMsg::Join { id, name } => {
+                    notes.push((format!("{name} joined the game"), CHAT_EVENT));
+                    self.names.insert(id, name);
+                }
+                ServerMsg::Leave { id } => {
+                    if let Some(name) = self.names.remove(&id) {
+                        notes.push((format!("{name} left the game"), CHAT_EVENT));
+                    }
+                    self.remotes.remove(&id);
+                }
+                ServerMsg::Players(list) => {
+                    for (id, p, yaw, _pitch) in list {
+                        if id == self.client.id {
+                            continue;
+                        }
+                        let Some(name) = self.names.get(&id) else { continue };
+                        let target = Vec3::new(p[0], p[1], p[2]);
+                        let r = self.remotes.entry(id).or_insert_with(|| Remote {
+                            name: name.clone(),
+                            target,
+                            shown: target,
+                            yaw_target: yaw,
+                            yaw,
+                            walk: 0.0,
+                            swing: 0.0,
+                        });
+                        r.target = target;
+                        r.yaw_target = yaw;
+                    }
+                }
+                ServerMsg::Time(t) => *time_of_day = t,
+                ServerMsg::Reject { reason } => notes.push((reason, CHAT_EVENT)),
+                ServerMsg::Mobs(list) => {
+                    let mut next = HashMap::with_capacity(list.len());
+                    for (id, p, yaw, flags) in list {
+                        let target = Vec3::new(p[0], p[1], p[2]);
+                        let mut m = self.mobs.remove(&id).unwrap_or(RemoteMob {
+                            target,
+                            shown: target,
+                            yaw_target: yaw,
+                            yaw,
+                            walk: 0.0,
+                            swing: 0.0,
+                        });
+                        m.target = target;
+                        m.yaw_target = yaw;
+                        if flags & 1 != 0 {
+                            self.mob_calls.push(target);
+                        }
+                        next.insert(id, m);
+                    }
+                    self.mobs = next;
+                }
+                ServerMsg::Chat { from: 0, text } => notes.push((format!("[server] {text}"), CHAT_SERVER)),
+                ServerMsg::Chat { from, text } => {
+                    let name = if from == self.client.id { self.name.as_str() } else { self.names.get(&from).map_or("?", String::as_str) };
+                    notes.push((format!("<{name}> {text}"), CHAT_TEXT));
+                }
+                ServerMsg::Welcome { .. } => {}
+            }
+        }
+        // Smooth motion between the server's 10 Hz updates; limbs swing with speed.
+        let k = (dt * 12.0).min(1.0);
+        for r in self.remotes.values_mut() {
+            let before = r.shown;
+            r.shown += (r.target - r.shown) * k;
+            let mut d = (r.yaw_target - r.yaw).rem_euclid(std::f32::consts::TAU);
+            if d > std::f32::consts::PI {
+                d -= std::f32::consts::TAU;
+            }
+            r.yaw += d * k;
+            let moved = Vec3::new(r.shown.x - before.x, 0.0, r.shown.z - before.z).length();
+            let speed = if dt > 0.0 { moved / dt } else { 0.0 };
+            r.walk += moved * 2.8;
+            r.swing += ((speed / 4.0).min(1.0) - r.swing) * k;
+        }
+        for m in self.mobs.values_mut() {
+            let before = m.shown;
+            m.shown += (m.target - m.shown) * k;
+            turn(&mut m.yaw, m.yaw_target, k);
+            let moved = Vec3::new(m.shown.x - before.x, 0.0, m.shown.z - before.z).length();
+            m.walk += moved * 5.0;
+            m.swing += (((moved / dt.max(1e-4)) / 2.0).min(1.0) - m.swing) * k;
+        }
+        notes
+    }
+
+    /// Sends this player's position at a fixed rate.
+    pub fn send_state(&mut self, pos: Vec3, yaw: f32, pitch: f32, dt: f32) {
+        self.state_timer += dt;
+        if self.state_timer >= STATE_RATE {
+            self.state_timer = 0.0;
+            self.client.send(&ClientMsg::State { pos: [pos.x, pos.y, pos.z], yaw, pitch });
+        }
+        self.client.flush();
+    }
+
+    /// Sends a chat line (the server echoes it back to everyone).
+    pub fn chat(&mut self, text: &str) {
+        self.client.send(&ClientMsg::Chat(text.to_string()));
+    }
+
+    /// Where creatures chirped since the last call (to play their sound).
+    pub fn take_mob_calls(&mut self) -> Vec<Vec3> {
+        std::mem::take(&mut self.mob_calls)
+    }
+
+    /// Hits the nearest creature on the ray within `reach`, if any: the
+    /// server applies the knock-back. Returns whether one was hit.
+    pub fn hit_mob(&mut self, origin: Vec3, dir: Vec3, reach: f32) -> bool {
+        use kbx_life::mossling::{HALF_WIDTH, HEIGHT, ray_box};
+        let hit = self
+            .mobs
+            .iter()
+            .filter_map(|(&id, m)| {
+                let lo = m.shown - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH);
+                let hi = m.shown + Vec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH);
+                ray_box(origin, dir, lo, hi).filter(|&t| t <= reach).map(|t| (id, t))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((mob, _)) = hit {
+            self.client.send(&ClientMsg::Hit { mob, dir: [dir.x, dir.y, dir.z] });
+        }
+        hit.is_some()
+    }
+
+    pub fn mob_quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
+        for m in self.mobs.values() {
+            let light = light_at(world, m.shown + Vec3::new(0.0, 0.5, 0.0));
+            push_mossling(out, m.shown, m.yaw, m.walk, m.swing, light);
+        }
+    }
+
+    /// Reports a local edit (already applied locally; the server confirms or corrects it).
+    pub fn edit(&mut self, pos: [i32; 3], block: u8) {
+        self.client.send(&ClientMsg::Edit { pos, block });
+    }
+
+    pub fn quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
+        for r in self.remotes.values() {
+            let light = light_at(world, r.shown + Vec3::new(0.0, 1.6, 0.0));
+            push_avatar(out, r.shown, r.yaw, r.walk, r.swing, light);
+        }
+    }
+
+    /// (point above the head, name) of every visible remote player.
+    pub fn name_tags(&self) -> Vec<(Vec3, &str)> {
+        self.remotes.values().map(|r| (r.shown + Vec3::new(0.0, 2.25, 0.0), r.name.as_str())).collect()
+    }
+
+    pub fn disconnect(&mut self) {
+        self.client.disconnect();
+    }
+}

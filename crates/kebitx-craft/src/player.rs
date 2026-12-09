@@ -1,77 +1,19 @@
-//! Player movement and the shared AABB-vs-voxel collision used by every
-//! entity.
+//! Player movement (the box physics it uses lives in kbx_life).
 
 use kbx_math::Vec3;
 use kbx_voxel::World;
 use kbx_voxel::block::is_water;
 
+pub use kbx_life::physics::{GRAVITY, move_box};
+
 pub const HALF_WIDTH: f32 = 0.3;
 pub const HEIGHT: f32 = 1.8;
 pub const EYE: f32 = 1.62;
-pub const GRAVITY: f32 = 28.0;
 const JUMP_SPEED: f32 = 8.6;
 const WALK_SPEED: f32 = 4.4;
 const SPRINT_SPEED: f32 = 6.6;
 const SWIM_SPEED: f32 = 3.0;
 const FLY_SPEED: f32 = 14.0;
-const EPS: f32 = 0.001;
-
-/// Does a box (feet at `p`, half width `hw`, height `h`) overlap a solid block?
-pub fn box_collides(world: &World, p: Vec3, hw: f32, h: f32) -> bool {
-    let (x0, x1) = ((p.x - hw).floor() as i32, (p.x + hw).floor() as i32);
-    let (y0, y1) = (p.y.floor() as i32, (p.y + h).floor() as i32);
-    let (z0, z1) = ((p.z - hw).floor() as i32, (p.z + hw).floor() as i32);
-    for y in y0..=y1 {
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                if world.is_solid_at(x, y, z) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Moves a box by `vel * dt` with per-axis collision; velocity on a blocked
-/// axis is zeroed. Returns whether the box landed on something.
-pub fn move_box(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: f32) -> bool {
-    let delta = *vel * dt;
-    // Sub-steps keep every move below one block, so nothing tunnels.
-    let steps = (delta.length() / 0.4).ceil().max(1.0) as i32;
-    let step = delta * (1.0 / steps as f32);
-    let mut grounded = false;
-    for _ in 0..steps {
-        for axis in [1usize, 0, 2] {
-            let amount = step.get(axis);
-            if amount == 0.0 || vel.get(axis) == 0.0 {
-                continue;
-            }
-            let mut next = *pos;
-            next.set(axis, next.get(axis) + amount);
-            if !box_collides(world, next, hw, h) {
-                *pos = next;
-                continue;
-            }
-            // Snap flush against the block face we ran into.
-            let (lo, hi) = if axis == 1 { (0.0, h) } else { (-hw, hw) };
-            let snapped = if amount > 0.0 {
-                (next.get(axis) + hi).floor() - hi - EPS
-            } else {
-                (next.get(axis) + lo).floor() + 1.0 - lo + EPS
-            };
-            next.set(axis, snapped);
-            if !box_collides(world, next, hw, h) {
-                *pos = next;
-            }
-            if axis == 1 && amount < 0.0 {
-                grounded = true;
-            }
-            vel.set(axis, 0.0);
-        }
-    }
-    grounded
-}
 
 pub struct Player {
     /// Feet position (centre of the bottom of the bounding box).

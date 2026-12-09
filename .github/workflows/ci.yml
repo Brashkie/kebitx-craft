@@ -1,0 +1,77 @@
+# Kebitx Craft CI: builds and tests on every push to main and every pull
+# request. Windows runs everything; Linux runs the portable crates (world,
+# renderer, network, simulation and the Zig / C / ASM parts, including the
+# System V paths of the assembly), until the Linux platform layer lands.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.14.1"
+
+jobs:
+  windows:
+    name: Windows (build, test, profile)
+    runs-on: windows-latest
+    env:
+      # Same flags for every step (no rebuild between them); warnings fail.
+      RUSTFLAGS: "-C target-cpu=native -D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        shell: pwsh
+        run: |
+          $name = "zig-x86_64-windows-$env:ZIG_VERSION"
+          Invoke-WebRequest -Uri "https://ziglang.org/download/$env:ZIG_VERSION/$name.zip" -OutFile zig.zip
+          $hash = (Get-FileHash zig.zip -Algorithm SHA256).Hash
+          if ($hash -ne "554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c") { throw "Zig checksum mismatch: $hash" }
+          Expand-Archive zig.zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$name" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Toolchain versions
+        run: |
+          zig version
+          rustc --version
+
+      - name: Build (whole workspace, no warnings allowed)
+        run: cargo build --release --workspace
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      - name: Subsystem profile (also re-checks the native kernels)
+        run: cargo run --release -p kbx_bench
+
+  linux:
+    name: Linux (portable crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        run: |
+          name="zig-x86_64-linux-$ZIG_VERSION"
+          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$name.tar.xz"
+          echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Test the portable crates
+        run: >
+          cargo test --release
+          -p kbx_math -p kbx_jobs -p kbx_native -p kbx_voxel
+          -p kbx_render -p kbx_life -p kbx_net

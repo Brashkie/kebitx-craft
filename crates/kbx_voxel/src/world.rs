@@ -51,6 +51,12 @@ pub struct World {
     pending_save: HashSet<(i32, i32)>,
     /// Cells whose water may need to move (see `fluid.rs`).
     pub(crate) fluid: FluidQueue,
+    /// Server mode: no meshes are ever built.
+    pub headless: bool,
+    /// When set, every block change is recorded in `changes` (a server
+    /// sends them to its clients).
+    pub record_changes: bool,
+    changes: Vec<([i32; 3], Block)>,
 }
 
 #[inline]
@@ -75,6 +81,39 @@ impl World {
             save_dir,
             pending_save: HashSet::new(),
             fluid: FluidQueue::default(),
+            headless: false,
+            record_changes: false,
+            changes: Vec::new(),
+        }
+    }
+
+    /// Block changes recorded since the last call (see `record_changes`).
+    pub fn take_changes(&mut self) -> Vec<([i32; 3], Block)> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Installs a column received from a server, replacing the locally
+    /// generated one if present. Its light and faces affect the neighbours,
+    /// so the 3x3 block is remeshed.
+    pub fn apply_column(&mut self, mut col: Column) {
+        let key = (col.cx, col.cz);
+        col.custom = true;
+        match self.columns.get_mut(&key) {
+            Some(existing) => {
+                existing.blocks = col.blocks;
+                existing.custom = true;
+            }
+            None => {
+                self.columns.insert(key, col);
+            }
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(c) = self.columns.get_mut(&(key.0 + dx, key.1 + dz)) {
+                    c.needs_mesh = true;
+                    c.version = c.version.wrapping_add(1);
+                }
+            }
         }
     }
 
@@ -134,6 +173,10 @@ impl World {
         }
         col.set(lx, y as usize, lz, b);
         col.modified = true;
+        col.custom = true;
+        if self.record_changes {
+            self.changes.push(([x, y, z], b));
+        }
         // Any change may let water move (or stop it).
         self.fluid.schedule_around([x, y, z]);
         // Light changes can reach up to 14 blocks away, i.e. into any of the
@@ -162,7 +205,20 @@ impl World {
     /// work, unloads far columns and submits new generation / meshing jobs,
     /// nearest first. Never blocks; call it once per frame.
     pub fn stream(&mut self, ccx: i32, ccz: i32, radius: i32) -> StreamStats {
-        let dist2 = |x: i32, z: i32| (x - ccx) * (x - ccx) + (z - ccz) * (z - ccz);
+        self.stream_around(&[(ccx, ccz)], radius)
+    }
+
+    /// Like `stream`, around several centres at once (a server keeps the
+    /// world loaded around every connected player). Distances are to the
+    /// nearest centre.
+    pub fn stream_around(&mut self, centres: &[(i32, i32)], radius: i32) -> StreamStats {
+        if centres.is_empty() {
+            return StreamStats::default();
+        }
+        let centres = centres.to_vec();
+        let dist2 = |x: i32, z: i32| {
+            centres.iter().map(|&(cx, cz)| (x - cx) * (x - cx) + (z - cz) * (z - cz)).min().unwrap()
+        };
         let unload = (radius + 4) * (radius + 4);
         let mut stats = StreamStats::default();
 
@@ -179,6 +235,8 @@ impl World {
                     // No neighbour needs a remesh: a column is only meshed once
                     // all 8 of its neighbours exist, so none of them is meshed yet.
                     if dist2(key.0, key.1) <= unload && !self.columns.contains_key(&key) {
+                        let mut col = col;
+                        col.custom = loaded; // read from disk: differs from the seed
                         self.columns.insert(key, col);
                         stats.generated += 1;
                     }
@@ -217,15 +275,19 @@ impl World {
         //    away, so load two rings further than the render radius.
         let load_r = radius + 2;
         let mut missing: Vec<(i32, (i32, i32))> = Vec::new();
-        for z in ccz - load_r..=ccz + load_r {
-            for x in ccx - load_r..=ccx + load_r {
-                let d = dist2(x, z);
-                if d <= load_r * load_r
-                    && !self.columns.contains_key(&(x, z))
-                    && !self.pending_gen.contains(&(x, z))
-                    && !self.pending_save.contains(&(x, z))
-                {
-                    missing.push((d, (x, z)));
+        let mut seen = HashSet::new();
+        for &(ccx, ccz) in &centres {
+            for z in ccz - load_r..=ccz + load_r {
+                for x in ccx - load_r..=ccx + load_r {
+                    let d = dist2(x, z);
+                    if d <= load_r * load_r
+                        && !self.columns.contains_key(&(x, z))
+                        && !self.pending_gen.contains(&(x, z))
+                        && !self.pending_save.contains(&(x, z))
+                        && seen.insert((x, z))
+                    {
+                        missing.push((d, (x, z)));
+                    }
                 }
             }
         }
@@ -250,7 +312,8 @@ impl World {
         let mut todo: Vec<(bool, i32, (i32, i32))> = Vec::new();
         for (&(x, z), col) in &self.columns {
             let d = dist2(x, z);
-            if col.needs_mesh
+            if !self.headless
+                && col.needs_mesh
                 && d <= radius * radius
                 && !self.pending_mesh.contains(&(x, z))
                 && (0..9).all(|n| self.columns.contains_key(&(x + n % 3 - 1, z + n / 3 - 1)))

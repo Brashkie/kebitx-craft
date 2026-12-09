@@ -65,22 +65,72 @@ Antes de tocar la luz se midió cada fase dentro del C con `rdtsc`. Las dos prim
 
 **Seguridad entre lenguajes:** el kernel de LOD en Zig recibe de Rust los ids de bloque. Una comprobación **en tiempo de compilación** recorre las 256 ids y rompe el build si las reglas de opacidad o de agua cambian en Rust sin actualizar el Zig.
 
+### Ronda 4: el greedy meshing
+
+Según la regla 3, primero se mejora el algoritmo del titular.
+
+| Cambio | Antes | Después | Mejora |
+|---|---:|---:|---:|
+| **Rust · binary greedy meshing:** máscaras de bits por clase en cada fila de 16 celdas y visibilidad de la fila entera con operaciones de bits; luz y AO solo para caras visibles; capas sin caras se saltan | 1.735 µs/col | **~720 µs** | **×2,4** |
+
+Una **prueba en tiempo de compilación** recorre los 65.536 pares (bloque, vecino) y garantiza que la regla de bits es exactamente `face_visible`.
+
+**Retador SIMD en Zig: no se presenta.** El coste restante es la luz por vértice de cada cara visible: trabajo irregular por cara, sin la estructura de datos uniforme en la que Zig ganó (ruido, LOD). Volverá a competir si una medición lo justifica.
+
+### Ronda 5: las rutas nuevas de la 0.9 y la 1.0 (v1.1)
+
+Las pasadas de imagen de la 0.9 y el audio de la 1.0 se escribieron en Rust; en esta ronda se enfrentaron a retadores en C, Zig y ASM. Cada candidato se verificó **bit a bit** contra Rust antes de medir: anchos impares para recorrer todas las colas, coordenadas negativas que dan la vuelta, saturación del audio y CRC en todas las longitudes alrededor de 16 y 64 bytes. Tres ejecuciones; i5-10400, un hilo.
+
+| Ruta crítica | Rust | C | Zig | ASM | Veredicto |
+|---|---:|---:|---:|---:|---|
+| Gradación de color, fotograma 960×540 | 1.626–1.707 µs | **1.042–1.066 µs** | — | 1.686–1.719 µs (AVX2 `vpgatherdd`) | ✅ **C ×1,55** · Rust y ASM borrados |
+| Nubes, fotograma 960×540 | 3.879–3.966 µs | 3.805–3.817 µs | 3.814–3.877 µs | — | ⚖️ **C y Zig < 5% → se queda Rust** |
+| Mezclador, 12 voces × 256 muestras | 278–496 ns | — | 320–361 ns | 298–339 ns | ⚖️ **Sin ganador estable → se queda Rust** |
+| **CRC-32** de una columna de 32 KB | 64,6 µs | 15,1 µs (*slicing-by-8*) | — | **1,30 µs** (`vpclmulqdq`) | ✅ **ASM ×50 sobre Rust, ×11,6 sobre C** · C borrado |
+
+**Por qué perdió el ASM de la gradación.** En teoría, `vpgatherdd` lee las tablas de 8 píxeles a la vez. Pero el i5-10400 (Comet Lake) está afectado por *Downfall* (GDS), y el microcódigo que lo corrige hace mucho más lentos los *gathers*. Así que el ASM empató con Rust y perdió con C, cuyo bucle escalar compilado por clang es el más rápido en esta CPU. El sombreado AVX2 de spans, que también usa *gathers*, sigue siendo ×4 más rápido que el escalar, así que se queda.
+
+**Por qué ganó el ASM del CRC.** Ningún compilador convierte un bucle de tabla CRC en un plegado con multiplicación sin acarreo (`pclmulqdq`, método de Intel de 2009): procesa 64 bytes por iteración en cuatro carriles independientes. Es exactamente el caso para el que se reserva el ensamblador. Antes, cada columna guardada, cargada o enviada por red gastaba 65 µs solo en su suma de verificación; ahora gasta 1,3 µs.
+- **Bytes sobrantes:** los últimos (menos de 16) y las entradas de menos de 64 bytes siguen por la tabla en Rust.
+- **Reserva:** esa misma tabla es la reserva para CPUs sin PCLMULQDQ.
+- **Una sola fuente ASM para Windows y Linux:** un prólogo adapta System V a los registros de Win64, y en Win64 se guardan `xmm6`–`xmm8`.
+
+**El mezclador** cuesta ~0,3 µs por búfer de 5,8 ms (0,005% de un núcleo), y el orden de los tres candidatos cambiaba entre ejecuciones. Por la regla 4, se queda el titular.
+
+### Ronda 6: compresión RLE de `.kbxc` (v1.2)
+
+La compresión es, junto con el CRC (ya en ASM), el coste de guardar, cargar y enviar columnas por red. Por la regla 3, la mejora de algoritmo llegó primero al titular: buscar el final de cada racha comparando 8 bytes a la vez (XOR con el byte repetido y `trailing_zeros`) en lugar de uno. Después compitió la función `compress` completa, con salida idéntica bit a bit sobre 24 columnas reales y 207 casos límite. Tres ejecuciones, µs por columna de 32 KB:
+
+| Candidato | µs por columna |
+|---|---:|
+| Rust antes, byte a byte | 19,0–26,5 |
+| **🦀 Rust, 8 bytes por paso (titular)** | **4,44–6,40** |
+| 🔧 C, AVX2 (`immintrin.h`) | 4,61–4,68 |
+| ⚙️ ASM, AVX2 (`vpcmpeqb` + `vpmovmskb` + `tzcnt`) | 4,69–4,82 |
+| ⚡ Zig, `@Vector(32, u8)` | 4,71–5,48 |
+
+**Veredicto: empate → se queda Rust** (C, Zig y ASM borrados). La mejora de algoritmo hizo a Rust **×4,3** más rápido.
+
+**Por qué leer 32 bytes de golpe no gana:** una columna real tiene ~612 rachas de 53 bytes de media, y **el 53% mide menos de 8 bytes**. Casi todas terminan dentro de la primera palabra de 8, así que el ancho del vector no importa. El coste está en el salto mal predicho al final de cada racha y en escribir el varint, y eso es igual en los cuatro lenguajes.
+
+**Primera medición injusta, corregida:** el envoltorio de los retadores rellenaba con ceros un búfer de 64 KB en cada llamada, y Rust no pagaba ese coste. Daba 5,9 µs a los retadores; sin ese relleno bajaron a ~4,7 µs.
+
 ---
 
 ## Dónde vive hoy cada lenguaje
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, shader de spans AVX2 (intrínsecos) | `crates/*` |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, shader de spans AVX2 (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD | `crates/kbx_native/zig/` |
-| 🔧 **C** | Propagación de luz (cielo y bloques) | `crates/kbx_native/c/light.c` |
-| ⚙️ **ASM** | Ninguna por ahora. Volverá donde un compilador no pueda generar el código óptimo | — |
+| 🔧 **C** | Propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/light.c`, `c/post.c` |
+| ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red) | `crates/kbx_native/asm/crc32.S` |
 
 ## Próxima ronda
 
-El **greedy meshing con AO** (Rust, unos 1.450 µs por columna) es el mayor coste del streaming:
-1. **Cambio de algoritmo en el titular:** calcular la luz de cada vértice una sola vez y compartirla entre caras.
-2. **Retador SIMD en Zig.**
+Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
+- **Luz por vértice del mesher:** calcularla una vez por vértice y compartirla entre caras, y luego un retador.
+- **Sombreado sin *gathers*:** dado el efecto del parche de *Downfall*, una variante del shader de spans que lea los texels de otra forma.
 
 ## Reproducir
 

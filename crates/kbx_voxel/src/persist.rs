@@ -25,6 +25,17 @@ const HEADER: usize = 4 + 2 + 4 + 4 + 4 + 4 + 4;
 
 /// CRC-32 (IEEE 802.3, reflected), table computed at compile time.
 pub fn crc32(data: &[u8]) -> u32 {
+    // x86-64 assembly (PCLMULQDQ folding) where the CPU has it; the byte
+    // table below finishes the tail and is the fallback.
+    if kbx_native::crc::available() {
+        kbx_native::crc::crc32(data, crc32_update)
+    } else {
+        !crc32_update(!0, data)
+    }
+}
+
+/// Raw CRC-32 register update (no inversions), one byte per table step.
+pub fn crc32_update(state: u32, data: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut t = [0u32; 256];
         let mut i = 0;
@@ -40,7 +51,7 @@ pub fn crc32(data: &[u8]) -> u32 {
         }
         t
     };
-    !data.iter().fold(!0u32, |c, &b| TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+    data.iter().fold(state, |c, &b| TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
 }
 
 /// Run-length encoding with LEB128 varint lengths: `[value][run - 1]...`.
@@ -51,10 +62,7 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i < data.len() {
         let v = data[i];
-        let mut run = 1;
-        while i + run < data.len() && data[i + run] == v {
-            run += 1;
-        }
+        let run = run_length(&data[i..]);
         out.push(v);
         let mut n = run - 1;
         loop {
@@ -69,6 +77,25 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
         i += run;
     }
     out
+}
+
+/// Length of the run of `d[0]` at the start of `d` (>= 1): eight bytes per
+/// step (XOR against the repeated byte, first difference by trailing zeros).
+fn run_length(d: &[u8]) -> usize {
+    let v = d[0];
+    let pat = u64::from_ne_bytes([v; 8]);
+    let mut n = 1;
+    while let Some(chunk) = d.get(n..n + 8) {
+        let x = u64::from_le_bytes(chunk.try_into().unwrap()) ^ pat;
+        if x != 0 {
+            return n + (x.trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+    }
+    while n < d.len() && d[n] == v {
+        n += 1;
+    }
+    n
 }
 
 /// Inverse of `compress`. Returns `None` on malformed input or if the output
@@ -168,8 +195,53 @@ mod tests {
     use crate::worldgen::WorldGen;
 
     #[test]
+    fn chunked_run_search_matches_byte_by_byte() {
+        let naive = |d: &[u8]| {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < d.len() {
+                let mut run = 1;
+                while i + run < d.len() && d[i + run] == d[i] {
+                    run += 1;
+                }
+                out.push(d[i]);
+                let mut n = run - 1;
+                while n >= 0x80 {
+                    out.push((n | 0x80) as u8);
+                    n >>= 7;
+                }
+                out.push(n as u8);
+                i += run;
+            }
+            out
+        };
+        let mut inputs: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1; 7], vec![1; 8], vec![1; 9], vec![2; 40_000]];
+        let mut x = 12345u32;
+        for _ in 0..300 {
+            let mut v = Vec::new();
+            while v.len() < 500 {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                v.extend(std::iter::repeat_n((x % 3) as u8, 1 + (x >> 8) as usize % 20));
+            }
+            inputs.push(v);
+        }
+        for d in &inputs {
+            assert_eq!(compress(d), naive(d));
+            assert_eq!(decompress(&compress(d), d.len()).as_deref(), Some(&d[..]));
+        }
+    }
+
+    #[test]
     fn crc_known_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        // The assembly path agrees with the byte table at every length
+        // around its 64-byte / 16-byte boundaries.
+        let data: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for n in [0, 1, 15, 16, 63, 64, 65, 79, 80, 127, 128, 129, 1000, 4097, 5000] {
+            assert_eq!(crc32(&data[..n]), !crc32_update(!0, &data[..n]), "n = {n}");
+        }
     }
 
     #[test]

@@ -1,0 +1,12 @@
+[package]
+name = "kbx_life"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# Simulation shared by the game and the server: box physics and creatures.
+[dependencies]
+kbx_math = { path = "../kbx_math" }
+kbx_voxel = { path = "../kbx_voxel" }

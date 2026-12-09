@@ -31,6 +31,9 @@ pub struct Column {
     pub mesh_lod: u8,
     /// Blocks differ from what is on disk / what the generator produces.
     pub modified: bool,
+    /// Blocks differ from what the seed generates (edited, or loaded from a
+    /// save). A server sends such columns to clients; the rest they generate.
+    pub custom: bool,
 }
 
 /// Connectivity value meaning "every face sees every other face".
@@ -55,6 +58,7 @@ impl Column {
             has_mesh: false,
             mesh_lod: 0,
             modified: false,
+            custom: false,
         }
     }
 

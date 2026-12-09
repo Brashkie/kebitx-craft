@@ -7,6 +7,9 @@ members = [
     "crates/kbx_native",
     "crates/kbx_voxel",
     "crates/kbx_render",
+    "crates/kbx_net",
+    "crates/kbx_audio",
+    "crates/kbx_life",
     "crates/kebitx-craft",
     "crates/kbx_bench",
 ]
@@ -20,11 +23,14 @@ default-members = [
     "crates/kbx_native",
     "crates/kbx_voxel",
     "crates/kbx_render",
+    "crates/kbx_net",
+    "crates/kbx_audio",
+    "crates/kbx_life",
     "crates/kebitx-craft",
 ]
 
 [workspace.package]
-version = "0.7.1"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Brashkie"]

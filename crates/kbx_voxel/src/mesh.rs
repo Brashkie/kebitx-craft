@@ -358,11 +358,122 @@ fn vertex_light<G: Grid>(g: &G, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], 
 
 /// Greedy-meshes one section of the centre column. `s` = section size in
 /// cells (16 full, 8 LOD); `oy` = first cell row of the section.
+/// Visibility classes for binary meshing (bit per class).
+const CL_AIR: u8 = 1;
+const CL_WATER: u8 = 2;
+const CL_GLASS: u8 = 4;
+const CL_LEAVES: u8 = 8;
+const CLASS: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        t[i] = if b == AIR {
+            CL_AIR
+        } else if crate::block::is_water(b) {
+            CL_WATER
+        } else if b == crate::block::GLASS {
+            CL_GLASS
+        } else if b == crate::block::LEAVES {
+            CL_LEAVES
+        } else {
+            0
+        };
+        i += 1;
+    }
+    t
+};
+
+/// The bitwise form of `face_visible` used by binary meshing:
+/// visible = b is not air && (n is air || n is water && b is not
+///           || n is glass && b is not || n is leaves && b is not).
+const fn class_visible(cb: u8, cn: u8) -> bool {
+    cb & CL_AIR == 0
+        && (cn & CL_AIR != 0
+            || (cn & CL_WATER != 0 && cb & CL_WATER == 0)
+            || (cn & CL_GLASS != 0 && cb & CL_GLASS == 0)
+            || (cn & CL_LEAVES != 0 && cb & CL_LEAVES == 0))
+}
+
+// Proof, at compile time, that the bitwise rule is exactly `face_visible`
+// for all 65,536 (block, neighbour) pairs. If the block rules change, the
+// build stops here instead of producing different meshes.
+const _: () = {
+    let mut b = 0;
+    while b < 256 {
+        let mut n = 0;
+        while n < 256 {
+            let expected = b != AIR as usize && face_visible(b as u8, n as u8);
+            assert!(class_visible(CLASS[b], CLASS[n]) == expected, "face_visible changed: update CLASS");
+            n += 1;
+        }
+        b += 1;
+    }
+};
+
 fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
     let off = s as i32; // centre column offset inside the 3x3 grid
     let oy = oy as i32;
     // Mask key: block id | 4 x sky | 4 x block brightness. 0 = no face.
     let mut mask = [0u128; 16 * 16];
+
+    // Binary meshing. Class bit rows over the section plus a 1-cell border:
+    // row (y, z) for y, z in -1..=s, bit x+1 for x in -1..=s. Across a column
+    // border a neighbour is seen through `cover` (LOD rule); a cell of this
+    // column always as itself.
+    const N: usize = 18;
+    let n = s + 2;
+    let (mut air, mut water, mut glass, mut leaves) = ([0u32; N * N], [0u32; N * N], [0u32; N * N], [0u32; N * N]);
+    for y in -1..=s as i32 {
+        for z in -1..=s as i32 {
+            let r = (y + 1) as usize * n + (z + 1) as usize;
+            for x in -1..=s as i32 {
+                let (rx, ry, rz) = (x + off, y + oy, z + off);
+                let border = rx < off || rx >= 2 * off || rz < off || rz >= 2 * off;
+                let c = CLASS[if border { g.cover(rx, ry, rz) } else { g.block(rx, ry, rz) } as usize];
+                let bit = 1u32 << (x + 1);
+                air[r] |= if c & CL_AIR != 0 { bit } else { 0 };
+                water[r] |= if c & CL_WATER != 0 { bit } else { 0 };
+                glass[r] |= if c & CL_GLASS != 0 { bit } else { 0 };
+                leaves[r] |= if c & CL_LEAVES != 0 { bit } else { 0 };
+            }
+        }
+    }
+    // Visible faces per direction: vis[face][y * s + z], bit x+1. Also which
+    // slices of each direction contain any face at all.
+    let inner = ((1u32 << s) - 1) << 1;
+    let mut vis = [[0u32; 16 * 16]; 6];
+    let mut slice_any = [0u32; 6];
+    for face in 0..6usize {
+        let axis = face / 2;
+        let sign: i32 = if face % 2 == 0 { 1 } else { -1 };
+        for y in 0..s as i32 {
+            for z in 0..s as i32 {
+                let rb = (y + 1) as usize * n + (z + 1) as usize;
+                let (rn, shift) = match axis {
+                    0 => (rb, sign),
+                    1 => ((y + 1 + sign) as usize * n + (z + 1) as usize, 0),
+                    _ => ((y + 1) as usize * n + (z + 1 + sign) as usize, 0),
+                };
+                // Align the neighbour's bit with the cell's bit.
+                let al = |m: u32| match shift {
+                    1 => m >> 1,
+                    -1 => m << 1,
+                    _ => m,
+                };
+                let (na, nw, ng, nl) = (al(air[rn]), al(water[rn]), al(glass[rn]), al(leaves[rn]));
+                let v = !air[rb] & (na | (nw & !water[rb]) | (ng & !glass[rb]) | (nl & !leaves[rb])) & inner;
+                vis[face][y as usize * s + z as usize] = v;
+                if v != 0 {
+                    slice_any[face] |= match axis {
+                        0 => v >> 1, // slice = x
+                        1 => 1 << y,
+                        _ => 1 << z,
+                    };
+                }
+            }
+        }
+    }
 
     for face in 0..6usize {
         let axis = face / 2;
@@ -371,6 +482,9 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
         let va = (axis + 2) % 3;
 
         for k in 0..s as i32 {
+            if slice_any[face] & (1 << k) == 0 {
+                continue; // no visible face in this slice
+            }
             // 1. Visibility + lighting mask of this slice.
             for j in 0..s as i32 {
                 for i in 0..s as i32 {
@@ -378,24 +492,15 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                     p[axis] = k;
                     p[ua] = i;
                     p[va] = j;
-                    let rp = [p[0] + off, p[1] + oy, p[2] + off];
-                    let b = g.block(rp[0], rp[1], rp[2]);
                     let mut key = 0u128;
-                    if b != AIR {
+                    if vis[face][p[1] as usize * s + p[2] as usize] & (1 << (p[0] + 1)) != 0 {
+                        let rp = [p[0] + off, p[1] + oy, p[2] + off];
+                        let b = g.block(rp[0], rp[1], rp[2]);
                         let mut f = rp;
                         f[axis] += sign;
-                        // Inside the column, cells are consistent; across a
-                        // column border the neighbour may use another LOD, so
-                        // only a fully solid cell may hide the face there.
-                        let border = f[0] < off || f[0] >= 2 * off || f[2] < off || f[2] >= 2 * off;
-                        let n = if border { g.cover(f[0], f[1], f[2]) } else { g.block(f[0], f[1], f[2]) };
-                        if face_visible(b, n) {
-                            let (sky, blk) =
-                                if emission(b) > 0 { ([0; 4], [255; 4]) } else { vertex_light(g, f, ua, va) };
-                            key = b as u128
-                                | (u32::from_le_bytes(sky) as u128) << 8
-                                | (u32::from_le_bytes(blk) as u128) << 40;
-                        }
+                        let (sky, blk) =
+                            if emission(b) > 0 { ([0; 4], [255; 4]) } else { vertex_light(g, f, ua, va) };
+                        key = b as u128 | (u32::from_le_bytes(sky) as u128) << 8 | (u32::from_le_bytes(blk) as u128) << 40;
                     }
                     mask[j as usize * s + i as usize] = key;
                 }

@@ -23,7 +23,19 @@ pub const CACTUS: Block = 15;
 pub const FLOW_1: Block = 16;
 pub const FLOW_7: Block = 22;
 
-pub const BLOCK_COUNT: usize = 23;
+/// Ids below this are world blocks; the rest only exist as textures.
+pub const PLACEABLE_COUNT: usize = 23;
+
+/// Texture-only ids for player avatars (never placed in the world).
+pub const SKIN: Block = 23;
+pub const FACE: Block = 24;
+pub const SHIRT: Block = 25;
+pub const PANTS: Block = 26;
+/// Texture-only ids for the mossling creature.
+pub const MOSS_FUR: Block = 27;
+pub const MOSS_FACE: Block = 28;
+
+pub const BLOCK_COUNT: usize = 29;
 
 /// Creative-mode palette for keys 1..9.
 pub const HOTBAR: [Block; 9] = [STONE, DIRT, PLANKS, LOG, COBBLE, BRICK, GLASS, SAND, LAMP];
@@ -92,7 +104,7 @@ pub fn is_targetable(b: Block) -> bool {
 
 /// Whether the face of `b` that touches `neighbor` must be drawn.
 #[inline]
-pub fn face_visible(b: Block, neighbor: Block) -> bool {
+pub const fn face_visible(b: Block, neighbor: Block) -> bool {
     match neighbor {
         AIR => true,
         _ if is_water(neighbor) => !is_water(b),

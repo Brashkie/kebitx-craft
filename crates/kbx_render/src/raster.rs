@@ -9,6 +9,8 @@
 //!    rasterizes only the triangles binned to it. Rows are cut into exact
 //!    spans and shaded by `span` (AVX2 when available, else scalar).
 //!    Bands never overlap, so no locking is needed on the framebuffer.
+//! 4. Per band, after the opaque geometry: translucent water blended over
+//!    it, then clouds on sky pixels, then colour grading and vignette.
 
 use std::sync::Mutex;
 
@@ -17,14 +19,15 @@ use kbx_math::Vec3;
 use kbx_voxel::Quad;
 use kbx_voxel::mesh::FACE_NORMALS;
 
-use crate::span::{Attr, Shading, span_scalar};
+use crate::span::{Attr, LightColors, Shading, span_blend, span_scalar};
 use crate::texture::{Slot, TEX_STRIDE, Textures};
 
 const NEAR: f32 = 0.05;
 /// Screen bands per thread (measured: 3 balances best on 12 threads).
 const BANDS_PER_THREAD: usize = 3;
-/// Directional light per face (0..=256): +X, -X, +Y, -Y, +Z, -Z.
-const FACE_SHADE: [u32; 6] = [208, 188, 256, 140, 228, 172];
+/// Default directional light per face (0..=256): +X, -X, +Y, -Y, +Z, -Z.
+/// The game replaces it every frame from the sun's direction.
+pub const DEFAULT_FACE_SHADE: [u16; 6] = [208, 188, 256, 140, 228, 172];
 /// Mip bias: switch to the next level once a pixel covers this many texels.
 const MIP_BIAS: f32 = 1.0 / 1.3;
 /// Most foreshortening accounted for (very grazing angles blur instead of
@@ -81,7 +84,9 @@ struct ClipVert {
     z: f32,
     u: f32,
     v: f32,
-    l: f32,
+    /// Sky and block light, 0..=255.
+    ls: f32,
+    lb: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -91,7 +96,8 @@ struct Vert {
     iw: f32,
     uw: f32,
     vw: f32,
-    lw: f32,
+    sw: f32,
+    bw: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -191,25 +197,50 @@ impl View {
             iw,
             uw: c.u * iw,
             vw: c.v * iw,
-            lw: c.l * iw,
+            sw: c.ls * iw,
+            bw: c.lb * iw,
         }
     }
 }
 
 /// Output of one geometry task: its triangles, plus per screen band the
 /// indices of the triangles that touch that band (in submission order).
+/// Water triangles go to a second list: drawn after everything opaque.
 #[derive(Default)]
 struct TaskOut {
     tris: Vec<Tri>,
     bins: Vec<Vec<u32>>,
+    water: Vec<Tri>,
+    water_bins: Vec<Vec<u32>>,
 }
 
 /// Per-frame values the geometry phase needs besides the camera.
 struct Lighting {
-    daylight: f32,
     /// Texels per pixel at depth 1 for a surface facing the camera.
     mip_scale: f32,
+    face_shade: [u16; 6],
 }
+
+/// A flat cloud layer: a tiling density texture at a fixed height, drawn on
+/// sky pixels by intersecting each view ray with its plane.
+pub struct Clouds {
+    /// `size * size` cloud coverage (0 = clear sky, 255 = opaque cloud);
+    /// `size` must be a power of two.
+    pub coverage: Vec<u8>,
+    pub size: usize,
+    /// Height of the layer (world y).
+    pub height: f32,
+    /// Blocks per texel.
+    pub texel: f32,
+    /// Wind offset in blocks (x, z).
+    pub offset: [f32; 2],
+    pub color: u32,
+    /// Overall opacity 0..1.
+    pub opacity: f32,
+}
+
+/// Translucency of water, out of 256.
+const WATER_ALPHA: u32 = 150;
 
 pub struct Renderer {
     pub width: usize,
@@ -224,8 +255,18 @@ pub struct Renderer {
     pub sky_horizon: u32,
     pub fog_start: f32,
     pub fog_end: f32,
-    /// Sky-light multiplier, 0..=1 (time of day). Block light is unaffected.
-    pub daylight: f32,
+    /// Light colours for this frame (sun, skylight, lamps): time of day.
+    pub light: LightColors,
+    /// Directional shade per face (+X, -X, +Y, -Y, +Z, -Z), 0..=256: faces
+    /// turned to the sun are brighter.
+    pub face_shade: [u16; 6],
+    pub clouds: Option<Clouds>,
+    /// Colour grading (tone curve, warm highlights, cool shadows) + vignette.
+    pub grading: bool,
+    /// Grading tone curve per channel, pre-shifted into place (r<<16, g<<8, b).
+    lut: [[u32; 256]; 3],
+    vig_x: Vec<u16>,
+    vig_y: Vec<u16>,
     pub mipmaps: bool,
     /// Use the AVX2 span shader (only settable when the CPU supports it).
     simd: bool,
@@ -246,7 +287,13 @@ impl Renderer {
             sky_horizon: 0xA8C8EC,
             fog_start: 60.0,
             fog_end: 100.0,
-            daylight: 1.0,
+            light: LightColors { sun: [225, 195, 145], sky: [50, 70, 110], lamp: [256, 168, 86] },
+            face_shade: DEFAULT_FACE_SHADE,
+            clouds: None,
+            grading: true,
+            lut: grading_lut(),
+            vig_x: vignette(width, 0.20),
+            vig_y: vignette(height, 0.26),
             mipmaps: true,
             simd: Self::simd_supported(),
             stats: RenderStats::default(),
@@ -289,6 +336,16 @@ impl Renderer {
         Some((v.cx + dir.dot(v.r) * v.fpx / z, v.cy - dir.dot(v.u) * v.fpx / z))
     }
 
+    /// Projects a world point to the screen (None if behind the camera).
+    pub fn project_point(&self, cam: &Camera, p: Vec3) -> Option<(f32, f32)> {
+        let v = View::new(cam, self.width, self.height);
+        let (x, y, z) = v.to_view(p);
+        if z <= NEAR {
+            return None;
+        }
+        Some((v.cx + x * v.fpx / z, v.cy - y * v.fpx / z))
+    }
+
     /// Draws a disc on sky pixels only (sun, moon), with a soft edge.
     pub fn draw_sky_disc(&mut self, cam: &Camera, dir: Vec3, radius: f32, color: u32) {
         let Some((sx, sy)) = self.project_dir(cam, dir) else { return };
@@ -320,8 +377,8 @@ impl Renderer {
     pub fn render(&mut self, cam: &Camera, items: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
         let view = View::new(cam, self.width, self.height);
         let lighting = Lighting {
-            daylight: self.daylight.clamp(0.0, 1.0),
             mip_scale: if self.mipmaps { 16.0 / view.fpx * MIP_BIAS } else { 0.0 },
+            face_shade: self.face_shade,
         };
         self.update_sky_rows(&view);
 
@@ -339,8 +396,11 @@ impl Renderer {
         for l in &mut self.lists {
             let out = l.get_mut().unwrap();
             out.tris.clear();
+            out.water.clear();
             out.bins.resize_with(bands, Vec::new);
             out.bins.iter_mut().for_each(Vec::clear);
+            out.water_bins.resize_with(bands, Vec::new);
+            out.water_bins.iter_mut().for_each(Vec::clear);
         }
         let total_quads: usize = visible.iter().map(|it| it.quads.len()).sum();
         let mut bounds = Vec::with_capacity(tasks + 1);
@@ -367,7 +427,7 @@ impl Renderer {
                 }
                 for item in &visible[bounds[t]..bounds[t + 1]] {
                     let origin = [item.origin.x, item.origin.y, item.origin.z];
-                    setup_quads(view, lighting, item.quads, origin, item.scale, &mut out.tris);
+                    setup_quads(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
                 }
                 // Binning: record every band each triangle touches, so a band
                 // only visits its own triangles.
@@ -376,14 +436,39 @@ impl Renderer {
                         out.bins[b].push(i as u32);
                     }
                 }
+                for (i, tri) in out.water.iter().enumerate() {
+                    for b in tri.y0 as usize / band_h..=tri.y1 as usize / band_h {
+                        out.water_bins[b].push(i as u32);
+                    }
+                }
             });
         }
         let geometry_ms = t_geo.elapsed().as_secs_f32() * 1000.0;
 
         // 3. Raster phase.
         let t_raster = std::time::Instant::now();
-        let Renderer { width, height, color, depth, lists, row_sky, sky_horizon, fog_start, fog_end, simd, .. } = self;
-        let (width, height, simd) = (*width, *height, *simd);
+        let Renderer {
+            width,
+            height,
+            color,
+            depth,
+            lists,
+            row_sky,
+            sky_horizon,
+            fog_start,
+            fog_end,
+            simd,
+            light,
+            clouds,
+            grading,
+            lut,
+            vig_x,
+            vig_y,
+            ..
+        } = self;
+        let (width, height, simd, light, grading) = (*width, *height, *simd, *light, *grading);
+        let (clouds, lut, vig_x, vig_y) = (&*clouds, &*lut, &*vig_x, &*vig_y);
+        let view = &view;
         let lists: Vec<&TaskOut> = lists.iter_mut().map(|m| &*m.get_mut().unwrap()).collect();
         let fog = Fog { start: *fog_start, scale: 256.0 / (*fog_end - *fog_start).max(1.0), color: *sky_horizon };
         let cptr = SyncPtr(color.as_mut_ptr());
@@ -408,8 +493,22 @@ impl Renderer {
                 for &i in &out.bins[b] {
                     let t = &out.tris[i as usize];
                     let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                    raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, simd);
+                    raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque { simd });
                 }
+            }
+            // Translucent water over the finished opaque image.
+            for out in lists_ref {
+                for &i in &out.water_bins[b] {
+                    let t = &out.water[i as usize];
+                    let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
+                    raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                }
+            }
+            if let Some(cl) = clouds {
+                draw_clouds(cl, view, y_lo, y_hi, width, color, depth);
+            }
+            if grading {
+                grade_rows(color, y_lo..y_hi, width, lut, vig_x, vig_y);
             }
         });
 
@@ -417,7 +516,7 @@ impl Renderer {
             items_total: items.len(),
             items_visible: visible.len(),
             quads: total_quads,
-            triangles: lists.iter().map(|l| l.tris.len()).sum(),
+            triangles: lists.iter().map(|l| l.tris.len() + l.water.len()).sum(),
             geometry_ms,
             raster_ms: t_raster.elapsed().as_secs_f32() * 1000.0,
         };
@@ -431,6 +530,83 @@ impl Renderer {
             let t = (dir.y * 1.8).clamp(0.0, 1.0).sqrt();
             *c = lerp_rgb(self.sky_horizon, self.sky_zenith, t);
         }
+    }
+}
+
+/// Tone curve per channel: a gentle S-curve for contrast, warm highlights
+/// and slightly lifted, cool shadows (the Kebitx grade).
+fn grading_lut() -> [[u32; 256]; 3] {
+    let mut lut = [[0u32; 256]; 3];
+    for v in 0..256 {
+        let x = v as f32 / 255.0;
+        let s = x * x * (3.0 - 2.0 * x);
+        let y = x + (s - x) * 0.35;
+        let ch = [
+            y * 1.04 - 0.01,              // red: warmer highlights
+            y,                            // green
+            y * 0.95 + 0.04 * (1.0 - y), // blue: cooler, lifted shadows
+        ];
+        for k in 0..3 {
+            lut[k][v] = ((ch[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << (16 - 8 * k);
+        }
+    }
+    lut
+}
+
+/// Vignette weights along one axis (256 = no darkening).
+fn vignette(n: usize, strength: f32) -> Vec<u16> {
+    (0..n)
+        .map(|i| {
+            let d = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            ((1.0 - strength * d * d) * 256.0) as u16
+        })
+        .collect()
+}
+
+/// Tone curve and vignette over rows `ys` (the band starts at `ys.start`).
+/// Exact per channel: `(lut[c] * v) >> 8`, done on r and b at once (the
+/// products never overlap: b * v < 2^16) and g on its own.
+fn grade_rows(color: &mut [u32], ys: std::ops::Range<usize>, width: usize, lut: &[[u32; 256]; 3], vig_x: &[u16], vig_y: &[u16]) {
+    let y0 = ys.start;
+    for y in ys {
+        kbx_native::post::grade_row(&mut color[(y - y0) * width..][..width], lut, vig_x, vig_y[y] as u32);
+    }
+}
+
+/// Clouds on the sky pixels (depth 0) of rows `y_lo..y_hi`. With no camera
+/// roll, a row's view rays share their vertical component, so the cloud
+/// plane distance is per row and the hit point moves linearly along it:
+/// 16.16 fixed point, and texels whose 2x2 footprint is clear are skipped.
+fn draw_clouds(cl: &Clouds, v: &View, y_lo: usize, y_hi: usize, width: usize, color: &mut [u32], depth: &[f32]) {
+    let size_f = cl.size as f32;
+    let cov = &cl.coverage[..];
+    for y in y_lo..y_hi {
+        let ay = (v.cy - y as f32 - 0.5) / v.fpx;
+        let dy = v.f.y + v.u.y * ay;
+        let t = (cl.height - v.pos.y) / dy;
+        if dy <= 0.02 || t <= 0.0 {
+            continue; // looking below the horizon, or above the clouds
+        }
+        // Fade towards the horizon (far away) so the layer has no hard edge.
+        let fade = (1.0 - t * dy.max(0.05) / 260.0).clamp(0.0, 1.0) * (dy * 6.0).min(1.0);
+        let k = (cl.opacity * fade * 256.0) as u32; // row strength, 0..=256
+        if k == 0 {
+            continue;
+        }
+        let row = &mut color[(y - y_lo) * width..][..width];
+        let drow = &depth[(y - y_lo) * width..][..width];
+        let dir_at = |x: f32| {
+            let ax = (x + 0.5 - v.cx) / v.fpx;
+            (v.f.x + v.r.x * ax + v.u.x * ay, v.f.z + v.r.z * ax + v.u.z * ay)
+        };
+        let (dx0, dz0) = dir_at(0.0);
+        let (dx1, dz1) = dir_at(1.0);
+        let inv = 1.0 / cl.texel;
+        let fix = |f: f32| (f * 65536.0) as i64 as i32;
+        let u = fix(((v.pos.x + dx0 * t + cl.offset[0]) * inv).rem_euclid(size_f));
+        let w = fix(((v.pos.z + dz0 * t + cl.offset[1]) * inv).rem_euclid(size_f));
+        let (du, dw) = (fix((dx1 - dx0) * t * inv), fix((dz1 - dz0) * t * inv));
+        crate::post::clouds_row(row, drow, cov, cl.size, u, w, du, dw, k, cl.color);
     }
 }
 
@@ -461,7 +637,8 @@ fn clip_near(input: &[ClipVert], out: &mut [ClipVert; 8]) -> usize {
                 z: NEAR,
                 u: a.u + (b.u - a.u) * t,
                 v: a.v + (b.v - a.v) * t,
-                l: a.l + (b.l - a.l) * t,
+                ls: a.ls + (b.ls - a.ls) * t,
+                lb: a.lb + (b.lb - a.lb) * t,
             };
             n += 1;
         }
@@ -469,7 +646,16 @@ fn clip_near(input: &[ClipVert], out: &mut [ClipVert; 8]) -> usize {
     n
 }
 
-fn setup_quads(view: &View, lighting: &Lighting, quads: &[Quad], origin: [f32; 3], scale: f32, out: &mut Vec<Tri>) {
+#[allow(clippy::too_many_arguments)]
+fn setup_quads(
+    view: &View,
+    lighting: &Lighting,
+    quads: &[Quad],
+    origin: [f32; 3],
+    scale: f32,
+    out: &mut Vec<Tri>,
+    water: &mut Vec<Tri>,
+) {
     for quad in quads {
         let face = quad.face as usize;
         let axis = face / 2;
@@ -479,15 +665,16 @@ fn setup_quads(view: &View, lighting: &Lighting, quads: &[Quad], origin: [f32; 3
             continue;
         }
         let q = quad.corners(origin, scale);
-        // Time of day only scales sky light; lamps keep their light.
-        let light: [f32; 4] = std::array::from_fn(|c| (q.sky[c] as f32 * lighting.daylight).max(q.blk[c] as f32));
+        let sky: [f32; 4] = q.sky.map(|v| v as f32);
+        let blk: [f32; 4] = q.blk.map(|v| v as f32);
         let slot = match face {
             2 => Slot::Top,
             3 => Slot::Bottom,
             _ => Slot::Side,
         };
         let tex = Textures::index(quad.block, slot) as u16;
-        emit(view, lighting, &q.pos, &q.uv, &light, FACE_NORMALS[face], tex, FACE_SHADE[face] as u16, out);
+        let target = if kbx_voxel::block::is_water(quad.block) { &mut *water } else { &mut *out };
+        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, lighting.face_shade[face], target);
     }
 }
 
@@ -501,7 +688,7 @@ pub struct FreeQuad {
     pub tex: u16,
     /// Directional shade, 0..=256.
     pub shade: u16,
-    /// Brightness 0..=255 (already including time of day).
+    /// Sky light 0..=255 (the time of day is applied by the renderer).
     pub light: f32,
 }
 
@@ -513,7 +700,7 @@ fn setup_free_quads(view: &View, lighting: &Lighting, quads: &[FreeQuad], out: &
         if n.dot(view.pos - p0) <= 0.0 {
             continue;
         }
-        emit(view, lighting, &q.pos, &q.uv, &[q.light; 4], [n.x, n.y, n.z], q.tex, q.shade, out);
+        emit(view, lighting, &q.pos, &q.uv, &[q.light; 4], &[0.0; 4], [n.x, n.y, n.z], q.tex, q.shade, out);
     }
 }
 
@@ -526,7 +713,8 @@ fn emit(
     lighting: &Lighting,
     pos: &[[f32; 3]; 4],
     uv: &[[f32; 2]; 4],
-    light: &[f32; 4],
+    sky: &[f32; 4],
+    blk: &[f32; 4],
     normal: [f32; 3],
     tex: u16,
     shade: u16,
@@ -539,7 +727,7 @@ fn emit(
         let (x, y, z) = view.to_view(Vec3::from(pos[c]));
         all_out &= view.outcode(x, y, z);
         all_front &= z >= NEAR;
-        cv[c] = ClipVert { x, y, z, u: uv[c][0], v: uv[c][1], l: light[c] };
+        cv[c] = ClipVert { x, y, z, u: uv[c][0], v: uv[c][1], ls: sky[c], lb: blk[c] };
     }
     if all_out != 0 {
         return;
@@ -596,6 +784,13 @@ struct Fog {
     color: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Opaque { simd: bool },
+    /// Translucent: blended, no depth write.
+    Blend,
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn raster_tri(
@@ -607,7 +802,8 @@ fn raster_tri(
     depth: &mut [f32],
     tex: &[u32],
     fog: &Fog,
-    simd: bool,
+    light: &LightColors,
+    mode: Mode,
 ) {
     let [a, mut b, mut c] = t.v;
     let mut area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -629,8 +825,9 @@ fn raster_tri(
     let (diw_dx, diw_dy) = grad(a.iw, b.iw, c.iw);
     let (duw_dx, duw_dy) = grad(a.uw, b.uw, c.uw);
     let (dvw_dx, dvw_dy) = grad(a.vw, b.vw, c.vw);
-    let (dlw_dx, dlw_dy) = grad(a.lw, b.lw, c.lw);
-    let step = Attr { iw: diw_dx, uw: duw_dx, vw: dvw_dx, lw: dlw_dx };
+    let (dsw_dx, dsw_dy) = grad(a.sw, b.sw, c.sw);
+    let (dbw_dx, dbw_dy) = grad(a.bw, b.bw, c.bw);
+    let step = Attr { iw: diw_dx, uw: duw_dx, vw: dvw_dx, sw: dsw_dx, bw: dbw_dx };
 
     let min_x = a.x.min(b.x).min(c.x);
     let max_x = a.x.max(b.x).max(c.x);
@@ -656,6 +853,7 @@ fn raster_tri(
         fog_start: fog.start,
         fog_scale: fog.scale,
         fog_color: fog.color,
+        light: *light,
     };
     let width_n = (x1 - x0) as f32;
     for y in y0..=y1 {
@@ -684,21 +882,51 @@ fn raster_tri(
             iw: a.iw + diw_dx * dx + diw_dy * dy,
             uw: a.uw + duw_dx * dx + duw_dy * dy,
             vw: a.vw + dvw_dx * dx + dvw_dy * dy,
-            lw: a.lw + dlw_dx * dx + dlw_dy * dy,
+            sw: a.sw + dsw_dx * dx + dsw_dy * dy,
+            bw: a.bw + dbw_dx * dx + dbw_dy * dy,
         };
         let row = (y - y_lo) * width + x0;
         let span_color = &mut color[row + n_lo..=row + n_hi];
         let span_depth = &mut depth[row + n_lo..=row + n_hi];
-        #[cfg(target_arch = "x86_64")]
-        // Measured: AVX2 wins even on 1-3 pixel spans, so there is no
-        // scalar fallback for short spans.
-        if simd {
-            // SAFETY: `simd` is only true when AVX2 + FMA were detected;
-            // both slices have the same length.
-            unsafe { crate::span::span_avx2(span_color, span_depth, start, step, &shading) };
-            continue;
+        match mode {
+            Mode::Blend => span_blend(span_color, span_depth, start, step, &shading, WATER_ALPHA),
+            Mode::Opaque { simd } => {
+                // Measured: AVX2 wins even on 1-3 pixel spans, so there is
+                // no scalar fallback for short spans.
+                #[cfg(target_arch = "x86_64")]
+                if simd {
+                    // SAFETY: `simd` is only true when AVX2 + FMA were
+                    // detected; both slices have the same length.
+                    unsafe { crate::span::span_avx2(span_color, span_depth, start, step, &shading) };
+                    continue;
+                }
+                let _ = simd;
+                span_scalar(span_color, span_depth, start, step, &shading);
+            }
         }
-        let _ = simd;
-        span_scalar(span_color, span_depth, start, step, &shading);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The packed grading pass equals the plain per-channel formula for every
+    /// channel value and every vignette weight.
+    #[test]
+    fn packed_grading_is_exact() {
+        let lut = grading_lut();
+        let vig_x: Vec<u16> = (0..=255).collect();
+        let vig_y = vec![256u16];
+        for c in 0..256u32 {
+            let mut row: Vec<u32> = (0..256).map(|_| c << 16 | (255 - c) << 8 | (c * 7 & 255)).collect();
+            let src = row.clone();
+            grade_rows(&mut row, 0..1, 256, &lut, &vig_x, &vig_y);
+            for (x, (&got, &p)) in row.iter().zip(&src).enumerate() {
+                let v = x as u32;
+                let ch = |k: usize, s: u32| (((lut[k][(p >> s & 255) as usize] >> (16 - 8 * k)) * v) >> 8) << s;
+                assert_eq!(got, ch(0, 16) | ch(1, 8) | ch(2, 0), "pixel {p:06x}, vignette {v}");
+            }
+        }
     }
 }

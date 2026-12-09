@@ -82,7 +82,7 @@ impl Entities {
     }
 
     /// Spinning, bobbing little cubes as free quads.
-    pub fn quads(&self, world: &World, daylight: f32, out: &mut Vec<FreeQuad>) {
+    pub fn quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
         for it in &self.items {
             let a = it.age * 1.8;
             let (s, c) = a.sin_cos();
@@ -92,32 +92,79 @@ impl Entities {
             // Sky-exposed items are lit by the sun; covered ones are dim.
             let (bx, by, bz) = (it.pos.x.floor() as i32, it.pos.y.floor() as i32, it.pos.z.floor() as i32);
             let covered = world.surface_y(bx, bz).is_some_and(|top| top > by);
-            let light = if covered { 70.0 } else { 255.0 * daylight.max(0.25) };
-            // (normal, tangent, bitangent) with tangent x bitangent = normal.
-            let faces = [
-                (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0), Slot::Side, 210),
-                (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0), Slot::Side, 190),
-                (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Slot::Side, 228),
-                (Vec3::new(0.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Slot::Side, 172),
-                (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Slot::Top, 256),
-                (Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Slot::Bottom, 140),
-            ];
+            let light = if covered { 70.0 } else { 255.0 };
             let h = SIZE * 0.5;
-            for (n, t, b, slot, shade) in faces {
-                let (n, t, b) = (rot(n), rot(t), rot(b));
-                let fc = centre + n * h;
-                let p = |u: f32, v: f32| {
-                    let q = fc + t * (u * h) + b * (v * h);
-                    [q.x, q.y, q.z]
-                };
-                out.push(FreeQuad {
-                    pos: [p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)],
-                    uv: [[0.0, 16.0], [16.0, 16.0], [16.0, 0.0], [0.0, 0.0]],
-                    tex: Textures::index(it.block, slot) as u16,
-                    shade,
-                    light,
-                });
-            }
+            let side = Textures::index(it.block, Slot::Side) as u16;
+            let tex = [side, side, side, side, Textures::index(it.block, Slot::Top) as u16, Textures::index(it.block, Slot::Bottom) as u16];
+            push_box(out, centre, [h, h, h], [rot(Vec3::new(1.0, 0.0, 0.0)), Vec3::UP, rot(Vec3::new(0.0, 0.0, 1.0))], tex, light);
         }
     }
+}
+
+/// Sky light of a point (0..=255): open to the sky or covered. The renderer
+/// applies the time of day.
+pub fn light_at(world: &World, p: Vec3) -> f32 {
+    let (bx, by, bz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+    let covered = world.surface_y(bx, bz).is_some_and(|top| top > by);
+    if covered { 70.0 } else { 255.0 }
+}
+
+/// Pushes an oriented box: `centre`, half extents along its own axes,
+/// `axes` = (right, up, forward) with right x up = forward, and one texture
+/// per face in the order +right, -right, +forward, -forward, +up, -up.
+pub fn push_box(out: &mut Vec<FreeQuad>, centre: Vec3, half: [f32; 3], axes: [Vec3; 3], tex: [u16; 6], light: f32) {
+    // (normal, tangent, bitangent) in box space, tangent x bitangent = normal.
+    const FACES: [([f32; 3], [f32; 3], [f32; 3], u16); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], 210),
+        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 190),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 228),
+        ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 172),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], 256),
+        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 140),
+    ];
+    // Box space -> world, scaled by the half extent of that axis.
+    let to_world = |v: [f32; 3]| axes[0] * (v[0] * half[0]) + axes[1] * (v[1] * half[1]) + axes[2] * (v[2] * half[2]);
+    for (k, (n, t, b, shade)) in FACES.into_iter().enumerate() {
+        let (fc, tv, bv) = (centre + to_world(n), to_world(t), to_world(b));
+        let p = |u: f32, v: f32| {
+            let q = fc + tv * u + bv * v;
+            [q.x, q.y, q.z]
+        };
+        out.push(FreeQuad {
+            pos: [p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)],
+            uv: [[0.0, 16.0], [16.0, 16.0], [16.0, 0.0], [0.0, 0.0]],
+            tex: tex[k],
+            shade,
+            light,
+        });
+    }
+}
+
+/// A player avatar (head, body, arms, legs) standing at `feet`, facing
+/// `yaw`. `walk` is the walking phase (radians) and `swing` 0..1 how much
+/// the limbs move.
+pub fn push_avatar(out: &mut Vec<FreeQuad>, feet: Vec3, yaw: f32, walk: f32, swing: f32, light: f32) {
+    use kbx_voxel::block::{FACE, PANTS, SHIRT, SKIN};
+    let t = |b, s| Textures::index(b, s) as u16;
+    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+    let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+    let up = Vec3::UP;
+    let at = |x: f32, y: f32| feet + right * x + up * y;
+    let box_tex = |b| [t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Top), t(b, Slot::Bottom)];
+
+    // A limb hanging from `pivot`, rotated by `angle` around the right axis.
+    let mut limb = |pivot: Vec3, half: [f32; 3], angle: f32, b| {
+        let (s, c) = angle.sin_cos();
+        let (u2, f2) = (up * c + fwd * s, fwd * c - up * s);
+        push_box(out, pivot - u2 * half[1], half, [right, u2, f2], box_tex(b), light);
+    };
+    let a = walk.sin() * 0.7 * swing;
+    limb(at(-0.125, 0.75), [0.125, 0.375, 0.125], a, PANTS);
+    limb(at(0.125, 0.75), [0.125, 0.375, 0.125], -a, PANTS);
+    limb(at(-0.375, 1.5), [0.125, 0.375, 0.125], -a, SHIRT);
+    limb(at(0.375, 1.5), [0.125, 0.375, 0.125], a, SHIRT);
+    push_box(out, at(0.0, 1.125), [0.25, 0.375, 0.125], [right, up, fwd], box_tex(SHIRT), light);
+    let mut head = box_tex(SKIN);
+    head[2] = t(FACE, Slot::Side); // the face looks forward
+    push_box(out, at(0.0, 1.75), [0.25, 0.25, 0.25], [right, up, fwd], head, light);
 }

@@ -88,6 +88,7 @@ const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 const PM_REMOVE: u32 = 0x0001;
 const WM_DESTROY: u32 = 0x0002;
 const WM_QUIT: u32 = 0x0012;
+const WM_CHAR: u32 = 0x0102;
 const IDC_ARROW: usize = 32512;
 const DIB_RGB_COLORS: u32 = 0;
 const SRCCOPY: u32 = 0x00CC_0020;
@@ -164,6 +165,7 @@ unsafe extern "system" {
     fn SetCursorPos(x: i32, y: i32) -> i32;
     fn GetCursorPos(p: *mut POINT) -> i32;
     fn ClientToScreen(hwnd: HWND, p: *mut POINT) -> i32;
+    fn ScreenToClient(hwnd: HWND, p: *mut POINT) -> i32;
     fn GetClientRect(hwnd: HWND, r: *mut RECT) -> i32;
     fn GetForegroundWindow() -> HWND;
     fn GetAsyncKeyState(vk: i32) -> i16;
@@ -212,6 +214,9 @@ pub struct Window {
     hwnd: HWND,
     hdc: HDC,
     mouse_captured: bool,
+    /// Text typed since the last `take_chars` (from WM_CHAR, so keyboard
+    /// layout, shift and dead keys are already applied by Windows).
+    chars: Vec<char>,
 }
 
 impl Window {
@@ -262,7 +267,7 @@ impl Window {
             // CS_OWNDC: the DC stays valid for the lifetime of the window.
             let hdc = GetDC(hwnd);
             SetStretchBltMode(hdc, COLORONCOLOR);
-            Ok(Window { hwnd, hdc, mouse_captured: false })
+            Ok(Window { hwnd, hdc, mouse_captured: false, chars: Vec::new() })
         }
     }
 
@@ -274,6 +279,13 @@ impl Window {
                 if msg.message == WM_QUIT {
                     return false;
                 }
+                if msg.message == WM_CHAR {
+                    // UTF-16 code unit; surrogate halves (emoji) are dropped.
+                    if let Some(c) = char::from_u32(msg.wParam as u32) {
+                        self.chars.push(c);
+                    }
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -282,6 +294,12 @@ impl Window {
             self.set_mouse_captured(false);
         }
         true
+    }
+
+    /// Characters typed since the last call, in order (`'\r'` = Enter,
+    /// `'\u{8}'` = Backspace, `'\u{1b}'` = Escape).
+    pub fn take_chars(&mut self) -> Vec<char> {
+        std::mem::take(&mut self.chars)
     }
 
     pub fn is_focused(&self) -> bool {
@@ -297,6 +315,16 @@ impl Window {
         let mut r = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut r) };
         (r.right - r.left, r.bottom - r.top)
+    }
+
+    /// Cursor position in client-area pixels (may lie outside the window).
+    pub fn cursor_pos(&self) -> (i32, i32) {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(self.hwnd, &mut p);
+        }
+        (p.x, p.y)
     }
 
     fn client_center_screen(&self) -> POINT {
