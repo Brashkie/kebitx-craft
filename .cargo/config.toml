@@ -1,0 +1,4 @@
+[build]
+# Let the compiler use every SIMD extension of the host CPU (AVX2, FMA, ...).
+# Remove this line to produce binaries portable to older CPUs.
+rustflags = ["-C", "target-cpu=native"]

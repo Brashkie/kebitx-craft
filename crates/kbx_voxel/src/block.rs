@@ -1,0 +1,137 @@
+//! Block registry. A block is one byte: it keeps chunks at 1 byte per voxel.
+
+pub type Block = u8;
+
+pub const AIR: Block = 0;
+pub const STONE: Block = 1;
+pub const DIRT: Block = 2;
+pub const GRASS: Block = 3;
+pub const SAND: Block = 4;
+/// Water source (level 8). Flowing water is `FLOW_1..=FLOW_7`.
+pub const WATER: Block = 5;
+pub const LOG: Block = 6;
+pub const LEAVES: Block = 7;
+pub const PLANKS: Block = 8;
+pub const BEDROCK: Block = 9;
+pub const COBBLE: Block = 10;
+pub const SNOW: Block = 11;
+pub const GLASS: Block = 12;
+pub const BRICK: Block = 13;
+pub const LAMP: Block = 14;
+pub const CACTUS: Block = 15;
+/// Flowing water, level 1 (weakest) .. 7 (strongest / falling).
+pub const FLOW_1: Block = 16;
+pub const FLOW_7: Block = 22;
+
+pub const BLOCK_COUNT: usize = 23;
+
+/// Creative-mode palette for keys 1..9.
+pub const HOTBAR: [Block; 9] = [STONE, DIRT, PLANKS, LOG, COBBLE, BRICK, GLASS, SAND, LAMP];
+
+/// Still or flowing water.
+#[inline]
+pub const fn is_water(b: Block) -> bool {
+    b == WATER || (b >= FLOW_1 && b <= FLOW_7)
+}
+
+/// Water level: 8 for a source, 1..=7 for flowing water, 0 otherwise.
+#[inline]
+pub const fn water_level(b: Block) -> u8 {
+    if b == WATER {
+        8
+    } else if b >= FLOW_1 && b <= FLOW_7 {
+        b - FLOW_1 + 1
+    } else {
+        0
+    }
+}
+
+/// Flowing-water block for a level 1..=7.
+#[inline]
+pub const fn flow_block(level: u8) -> Block {
+    FLOW_1 + level - 1
+}
+
+/// How much light a block absorbs (15 = fully opaque).
+#[inline]
+pub const fn opacity(b: Block) -> u8 {
+    match b {
+        AIR | GLASS => 0,
+        LEAVES => 1,
+        _ if is_water(b) => 2,
+        _ => 15,
+    }
+}
+
+/// Light level a block emits (0..=15).
+#[inline]
+pub const fn emission(b: Block) -> u8 {
+    match b {
+        LAMP => 15,
+        _ => 0,
+    }
+}
+
+/// Blocks that darken corners next to them (ambient occlusion).
+#[inline]
+pub const fn occludes(b: Block) -> bool {
+    opacity(b) >= 15
+}
+
+/// Blocks with collision.
+#[inline]
+pub fn is_solid(b: Block) -> bool {
+    b != AIR && !is_water(b)
+}
+
+/// Blocks a ray (block picking) can hit.
+#[inline]
+pub fn is_targetable(b: Block) -> bool {
+    b != AIR && !is_water(b)
+}
+
+/// Whether the face of `b` that touches `neighbor` must be drawn.
+#[inline]
+pub fn face_visible(b: Block, neighbor: Block) -> bool {
+    match neighbor {
+        AIR => true,
+        _ if is_water(neighbor) => !is_water(b),
+        // Cut-out blocks: what is behind them stays visible.
+        GLASS => b != GLASS,
+        LEAVES => b != LEAVES,
+        _ => false,
+    }
+}
+
+/// What breaking a block gives (`None` = nothing).
+pub fn drop_of(b: Block) -> Option<Block> {
+    match b {
+        STONE => Some(COBBLE),
+        GRASS => Some(DIRT),
+        LEAVES | GLASS | BEDROCK | AIR => None,
+        _ if is_water(b) => None,
+        _ => Some(b),
+    }
+}
+
+pub fn name(b: Block) -> &'static str {
+    match b {
+        AIR => "air",
+        STONE => "stone",
+        DIRT => "dirt",
+        GRASS => "grass",
+        SAND => "sand",
+        LOG => "log",
+        LEAVES => "leaves",
+        PLANKS => "planks",
+        BEDROCK => "bedrock",
+        COBBLE => "cobblestone",
+        SNOW => "snow",
+        GLASS => "glass",
+        BRICK => "brick",
+        LAMP => "lamp",
+        CACTUS => "cactus",
+        _ if is_water(b) => "water",
+        _ => "unknown",
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "kebitx-craft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+kbx_math = { path = "../kbx_math" }
+kbx_platform = { path = "../kbx_platform" }
+kbx_jobs = { path = "../kbx_jobs" }
+kbx_voxel = { path = "../kbx_voxel" }
+kbx_render = { path = "../kbx_render" }

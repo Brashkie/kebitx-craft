@@ -1,0 +1,11 @@
+[package]
+name = "kbx_voxel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+kbx_math = { path = "../kbx_math" }
+kbx_native = { path = "../kbx_native" }

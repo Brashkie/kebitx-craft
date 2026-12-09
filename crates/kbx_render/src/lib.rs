@@ -1,0 +1,11 @@
+//! Kebitx Graphics Engine — software (CPU-only) renderer.
+//!
+//! No GPU API of any kind: triangles are transformed, clipped and rasterized
+//! on the CPU across all cores, into a framebuffer the platform layer blits.
+
+pub mod raster;
+pub mod span;
+pub mod texture;
+
+pub use raster::{Camera, DrawItem, FreeQuad, Frustum, RenderStats, Renderer, lerp_rgb};
+pub use texture::Textures;

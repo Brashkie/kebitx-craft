@@ -1,0 +1,8 @@
+# Build output
+/target
+
+# Worlds saved while playing
+/saves
+
+# Loose screenshots (--shot) in the project root; docs/images is tracked
+/*.png

@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kbx_math",
+    "crates/kbx_platform",
+    "crates/kbx_jobs",
+    "crates/kbx_native",
+    "crates/kbx_voxel",
+    "crates/kbx_render",
+    "crates/kebitx-craft",
+    "crates/kbx_bench",
+]
+
+# `cargo run` / `cargo build` / `cargo test` without `-p` act on these: the game
+# and the libraries (the profiler is run with `-p kbx_bench`).
+default-members = [
+    "crates/kbx_math",
+    "crates/kbx_platform",
+    "crates/kbx_jobs",
+    "crates/kbx_native",
+    "crates/kbx_voxel",
+    "crates/kbx_render",
+    "crates/kebitx-craft",
+]
+
+[workspace.package]
+version = "0.7.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Brashkie"]
+repository = "https://github.com/Brashkie/kebitx-craft"
+
+# Zero-dependency policy: no crates.io dependencies anywhere in this workspace.
+# Only std + direct FFI to the operating system.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+panic = "abort"
