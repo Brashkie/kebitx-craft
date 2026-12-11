@@ -6,6 +6,48 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.8.0] - 2026-12-11
+
+Visuales vívidos, opcionales y sin GPU, y un mundo que cambia solo.
+
+### Añadido
+- **Modo Vivid** (menú, tecla **L** o `--vivid`; apagado por defecto). Todo en la CPU:
+  - **Sombras del sol y de la luna**, con un mapa de sombras de 1536×1536 y bordes suaves.
+  - **Luces que se mueven:** la lámpara en tu mano, las que hay en el suelo y cada lucerna iluminan lo que tienen cerca.
+  - **Agua** con olas, reflejos del cielo y del paisaje, color según la profundidad y brillos del sol.
+  - **Resplandor** en lo muy luminoso, **rayos de sol** entre el terreno, bruma con el color del cielo y curva de tono de cine.
+- **Arena con física:** sin apoyo cae con aceleración, se hunde despacio en el agua y se amontona donde aterriza.
+- **La hierba** se extiende a la tierra de al lado y muere si la tapan. **Las hojas** se secan cuando talas el tronco.
+- En el multijugador todo esto lo simula el servidor.
+- **CI:** la prueba en Linux dibuja también en modo Vivid.
+- **Tests (64 en total):** la sombra cae donde debe, el agua es más azul, las luces alumbran solo cerca, la imagen no depende del número de hilos, la arena se apila igual a cualquier velocidad de frames, y un servidor real hace caer la arena que pone un cliente.
+
+### Arreglado
+- Las nubes tenían una costura recta donde se repetía la textura.
+- La prueba en Linux del CI contaba como add-on el `README.md` de los ejemplos, y por eso salía en rojo en la 1.7. El juego funcionaba bien.
+
+### Rendimiento
+Binario portable. El modo clásico va igual que en la 1.7.
+
+| Con Vivid | Clásico | Vivid |
+|---|---:|---:|
+| A ras de suelo · 1280×720 · 16 chunks | 252 FPS | **178 FPS** |
+| A ras de suelo · 960×540 · 8 chunks | 473 FPS | **311 FPS** |
+| Volando · 1280×720 · 16 chunks | 207 FPS | **143 FPS** |
+| Mar abierto · 1280×720 · 16 chunks | 317 FPS | **117 FPS** |
+
+Vivid usa unos 15 MB más de RAM, solo mientras está activo.
+
+### Competición de lenguajes
+- **Ronda 14, mapa de sombras → Rust:** C un 6–7% por detrás, Zig un 37–55%.
+- **Ronda 15, iluminación por píxel → C:** Zig descubrió sin querer que las lecturas dispersas (`gather`) eran el freno; con esa lección, C bajó de 15 a 9,5 ms.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Cambiado
+- **Multijugador:** protocolo versión 5. Cliente y servidor deben ser ambos de la 1.8.
+
+---
+
 ## [1.7.0] - 2026-12-11
 
 Add-ons en JSON que se compilan a código máquina, y hasta un 47% más de FPS con agua.

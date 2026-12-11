@@ -19,7 +19,7 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.7.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.8.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -61,6 +61,42 @@ Desde la v0.9, Kebitx Craft tiene un estilo visual propio, pensado para no parec
 - **Pinos cónicos** en la tundra y en parte de los bosques.
 
 Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de punto fijo y se saltan el cielo despejado, y la gradación procesa los canales rojo y azul en una sola multiplicación. Un test comprueba que el resultado es idéntico a la fórmula canal por canal.
+
+---
+
+## 🌅 Modo Vivid
+
+<img src="docs/images/vivid_dusk.png" alt="Atardecer en modo Vivid: sombras largas, bruma y resplandor del sol" width="100%">
+
+Iluminación moderna, **opcional y todavía sin GPU**. Se activa en el menú (**VIVID VISUALS**), con la tecla **L** o con `--vivid`.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/vivid_sea.png" alt="Mar con reflejos"><br><sub><b>Agua</b>: olas, reflejos del cielo y de la costa, color según la profundidad y brillos del sol.</sub></td>
+<td width="50%"><img src="docs/images/vivid_night.png" alt="Lámparas de noche"><br><sub><b>Luces que se mueven</b>: la lámpara de tu mano y las lucernas alumbran lo que tienen cerca.</sub></td>
+</tr>
+</table>
+
+- **Sombras** del sol y de la luna que giran con la hora, con bordes suaves.
+- **Resplandor** en las lámparas y el sol, **rayos** entre las montañas, bruma con el color del cielo y curva de tono de cine.
+- **Cómo va tan rápido:** primero se guarda qué hay en cada píxel, y luego se ilumina **una sola vez**, de 8 en 8 píxeles, en C con AVX2. El mapa de sombras se conserva entre frames.
+
+| i5-10400, sin GPU | Clásico | Vivid |
+|---|---:|---:|
+| A ras de suelo · 1280×720 · 16 chunks | ~252 FPS | **~178 FPS** |
+| A ras de suelo · 960×540 · 8 chunks | ~473 FPS | **~311 FPS** |
+| Mar abierto · 1280×720 · 16 chunks | ~317 FPS | **~117 FPS** |
+
+Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM.
+
+---
+
+## 🏞️ Un mundo que cambia solo
+
+- **Arena con física:** sin apoyo cae, se hunde despacio en el agua y se amontona donde aterriza. ¡Cuidado al cavar debajo!
+- **Agua** que fluye, cae en cascada y se seca sin su fuente.
+- **Hierba** que se extiende a la tierra de al lado y muere si la tapas, y **hojas** que se secan cuando talas el árbol.
+- En el multijugador lo simula el servidor, igual para todos.
 
 ---
 
@@ -196,6 +232,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
+| Iluminación por píxel (Vivid) | 🔧 **C** AVX2 | ×1,4 sobre Zig, ×2,8 sobre Rust en las releases |
+| Mapa de sombras (Vivid) | 🦀 **Rust** AVX2 | C un 6–7% por detrás, Zig un 37–55% |
 | Agua translúcida | 🦀 **Rust** AVX2 | C un 10–30% por detrás, Zig un 60–120% |
 | Rasterizador (AVX2) | 🦀 **Rust** | C a menos del 5% estable, Zig −50%; ×1,4 sobre el anterior gracias a un nuevo descarte |
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
@@ -242,7 +280,7 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación) y **ASM** (visibilidad, CRC-32, escalador), todos compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación, modo Vivid) y **ASM** (visibilidad, CRC-32, escalador), todos compilados con el toolchain de Zig |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm` y protocolo PulseAudio propio |
@@ -332,6 +370,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.5 | **+14%** | **+24%** | Ronda 10 (descarte por profundidad gruesa), sonido en Linux |
 | 1.6 | +3% (suelo: **+7%**) | +7% (suelo: **+17%**) | Rondas 11 y 12 (secciones tapadas, visibilidad en ASM), tres criaturas |
 | 1.7 | = 1.6 (mar: **+45%**) | +3% (mar: **+47%**) | Ronda 13 (agua en AVX2), add-ons en JSON |
+| 1.8 | = 1.7 | = 1.7 | Modo Vivid opcional, rondas 14 y 15, física de bloques |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -357,7 +396,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 58 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 64 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -373,7 +412,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | **Shift / Ctrl** | Bajar / correr | **T** (mantener) | Adelantar el tiempo ×60 |
 | **1 – 9** | Barra rápida | **V / M** | AVX2 o escalar / mipmaps |
 | **Enter** | Chat (Enter envía, Esc cancela) | **G** | Gradación de color sí / no |
-| **Esc** | Menú de pausa y ajustes / cerrar inventario | | |
+| **Esc** | Menú de pausa y ajustes / cerrar inventario | **L** | Modo Vivid sí / no |
 
 <details>
 <summary><b>⚙️ Opciones de línea de comandos</b></summary>
@@ -397,6 +436,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--time T` | Hora inicial: 0 amanecer · 0.25 mediodía · 0.5 atardecer · 0.75 medianoche |
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
 | `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
+| `--vivid` | Activa el modo Vivid |
 | `--mute` | Sin sonido |
 | `--no-mods` | No cargar los mods de `mods` ni los add-ons de `addons` |
 | `--check-addon FILE.json` | Compila un add-on, muestra sus errores y sale |
@@ -429,12 +469,15 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.5**: Sonido en Linux sin `libpulse`; ronda 10 (descarte por profundidad gruesa, hasta +24% de FPS)
 - [x] **1.6**: Saltadunas, cuernoescarchas y lucernas; ronda 11 (secciones tapadas) y ronda 12 (visibilidad en ASM), hasta +17% de FPS
 - [x] **1.7**: Add-ons en JSON compilados a x86-64; ronda 13 (agua en AVX2), hasta +47% de FPS en el mar
-- [ ] **1.8**: Bloques nuevos desde un add-on, con su textura; mods y add-ons en el servidor dedicado
+- [x] **1.8**: Modo Vivid (sombras, luces dinámicas, reflejos, resplandor); rondas 14 y 15; arena con física, hierba y hojas vivas
+- [ ] **1.9**: Bloques nuevos desde un add-on, con su textura; mods y add-ons en el servidor dedicado
+- [ ] **Más adelante**: clima (lluvia y nieve)
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
+- **Vivid:** las criaturas y los jugadores reciben sombras, pero no las proyectan; las luces que se mueven atraviesan las paredes; el agua solo refleja lo que se ve en pantalla.
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
 - **Mods y add-ons:** solo funcionan en mundos locales. Los mods son código nativo sin aislamiento; los add-ons en JSON sí están limitados, pero sus variables no se guardan al salir.
 - **Linux:**

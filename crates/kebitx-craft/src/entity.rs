@@ -2,6 +2,7 @@
 //! pulled towards a nearby player and picked up into the inventory.
 
 use kbx_math::Vec3;
+use kbx_render::vivid::PointLight;
 use kbx_render::texture::Slot;
 use kbx_render::{FreeQuad, Textures};
 use kbx_voxel::block::is_water;
@@ -81,6 +82,12 @@ impl Entities {
         picked
     }
 
+    /// The lamps that lie on the ground, for vivid mode.
+    pub fn lights(&self, out: &mut Vec<PointLight>) {
+        let lamps = self.items.iter().filter(|it| it.block == kbx_voxel::block::LAMP);
+        out.extend(lamps.map(|it| PointLight { pos: it.pos + Vec3::new(0.0, 0.3, 0.0), radius: 9.0, color: [1.2, 0.65, 0.27] }));
+    }
+
     /// Spinning, bobbing little cubes as free quads.
     pub fn quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
         for it in &self.items {
@@ -98,6 +105,17 @@ impl Entities {
             let tex = [side, side, side, side, Textures::index(it.block, Slot::Top) as u16, Textures::index(it.block, Slot::Bottom) as u16];
             push_box(out, centre, [h, h, h], [rot(Vec3::new(1.0, 0.0, 0.0)), Vec3::UP, rot(Vec3::new(0.0, 0.0, 1.0))], tex, light);
         }
+    }
+}
+
+/// The blocks that are falling, whole.
+pub fn falling_quads(world: &World, out: &mut Vec<FreeQuad>) {
+    for f in world.falling() {
+        let t = |s| Textures::index(f.block, s) as u16;
+        let side = t(Slot::Side);
+        let centre = Vec3::new(f.x as f32 + 0.5, f.y + 0.5, f.z as f32 + 0.5);
+        let axes = [Vec3::new(1.0, 0.0, 0.0), Vec3::UP, Vec3::new(0.0, 0.0, 1.0)];
+        push_box(out, centre, [0.499; 3], axes, [side, side, side, side, t(Slot::Top), t(Slot::Bottom)], light_at(world, centre));
     }
 }
 

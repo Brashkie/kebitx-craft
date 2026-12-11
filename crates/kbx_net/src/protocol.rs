@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 4;
+pub const PROTOCOL: u16 = 5;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
@@ -49,6 +49,9 @@ pub enum ServerMsg {
     /// Creatures near this player: (id, kind, feet, yaw, flags); flag 1 = it
     /// called since the last update. Ids not listed are gone.
     Mobs(Vec<(u32, u8, [f32; 3], f32, u8)>),
+    /// Blocks that just began to fall, to be shown: the changes themselves
+    /// come in `Blocks`.
+    Falls(Vec<([i32; 3], u8)>),
 }
 
 // ---- encoding ---------------------------------------------------------------
@@ -249,6 +252,13 @@ impl ServerMsg {
                 }
                 10
             }
+            ServerMsg::Falls(list) => {
+                w.u32(list.len() as u32);
+                for (p, b) in list {
+                    w.ivec3(*p).u8(*b);
+                }
+                11
+            }
         };
         frame(kind, w)
     }
@@ -259,7 +269,7 @@ impl ServerMsg {
             1 => ServerMsg::Welcome { id: r.u32()?, seed: r.u32()?, time: r.f32()?, spawn: r.vec3()? },
             2 => ServerMsg::Reject { reason: r.str()? },
             3 => ServerMsg::Column { cx: r.i32()?, cz: r.i32()?, data: r.bytes()? },
-            4 => {
+            4 | 11 => {
                 let n = r.u32()? as usize;
                 // Each entry is 13 bytes: refuse counts the payload cannot hold.
                 if n > payload.len() / 13 {
@@ -269,7 +279,7 @@ impl ServerMsg {
                 for _ in 0..n {
                     v.push((r.ivec3()?, r.u8()?));
                 }
-                ServerMsg::Blocks(v)
+                if kind == 4 { ServerMsg::Blocks(v) } else { ServerMsg::Falls(v) }
             }
             5 => ServerMsg::Join { id: r.u32()?, name: r.str()? },
             6 => ServerMsg::Leave { id: r.u32()? },
@@ -377,6 +387,7 @@ mod tests {
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));
         roundtrip_server(ServerMsg::Time(0.75));
         roundtrip_server(ServerMsg::Chat { from: 3, text: "buen día".into() });
+        roundtrip_server(ServerMsg::Falls(vec![([1, -2, 3], 4)]));
         roundtrip_server(ServerMsg::Mobs(vec![(1, 0, [1.5, 70.0, -3.5], 0.5, 1), (2, 3, [0.0, 64.0, 9.0], -2.0, 0)]));
     }
 

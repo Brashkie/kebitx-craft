@@ -21,6 +21,15 @@ pub fn call_of(kind: Kind) -> Sound {
     }
 }
 
+/// Where each glimmer is, to light what is around it.
+pub fn glimmers(herd: &Herd, online: Option<&crate::netplay::Online>) -> Vec<Vec3> {
+    let up = Vec3::new(0.0, 0.15, 0.0);
+    match online {
+        Some(o) => o.mobs().filter(|m| m.0 == Kind::Glimmer).map(|m| m.1 + up).collect(),
+        None => herd.mobs.iter().filter(|m| m.kind == Kind::Glimmer).map(|m| m.pos + up).collect(),
+    }
+}
+
 /// Quads of every creature of a herd.
 pub fn herd_quads(herd: &Herd, world: &World, out: &mut Vec<FreeQuad>) {
     for m in &herd.mobs {

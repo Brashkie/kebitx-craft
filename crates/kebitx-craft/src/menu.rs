@@ -11,6 +11,8 @@ pub struct Settings {
     pub distance: i32,
     pub clouds: bool,
     pub grading: bool,
+    /// Modern lighting (see `kbx_render::vivid`).
+    pub vivid: bool,
     /// 0..=10
     pub volume: u8,
     /// 1..=10
@@ -19,7 +21,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { distance: 8, clouds: true, grading: true, volume: 8, sensitivity: 5 }
+        Settings { distance: 8, clouds: true, grading: true, vivid: false, volume: 8, sensitivity: 5 }
     }
 }
 
@@ -36,6 +38,7 @@ impl Settings {
                 "distance" => s.distance = v.parse().map_or(s.distance, |d: i32| d.clamp(2, 32)),
                 "clouds" => s.clouds = flag(v),
                 "grading" => s.grading = flag(v),
+                "vivid" => s.vivid = flag(v),
                 "volume" => s.volume = v.parse().map_or(s.volume, |x: u8| x.min(10)),
                 "sensitivity" => s.sensitivity = v.parse().map_or(s.sensitivity, |x: u8| x.clamp(1, 10)),
                 _ => {}
@@ -46,8 +49,8 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "# Kebitx Craft settings\ndistance = {}\nclouds = {}\ngrading = {}\nvolume = {}\nsensitivity = {}\n",
-            self.distance, self.clouds, self.grading, self.volume, self.sensitivity
+            "# Kebitx Craft settings\ndistance = {}\nclouds = {}\ngrading = {}\nvivid = {}\nvolume = {}\nsensitivity = {}\n",
+            self.distance, self.clouds, self.grading, self.vivid, self.volume, self.sensitivity
         )
     }
 
@@ -71,6 +74,7 @@ impl Settings {
 enum Item {
     Resume,
     Distance,
+    Vivid,
     Clouds,
     Grading,
     Volume,
@@ -78,7 +82,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 7] = [Item::Resume, Item::Distance, Item::Clouds, Item::Grading, Item::Volume, Item::Sensitivity, Item::Quit];
+const ITEMS: [Item; 8] = [Item::Resume, Item::Distance, Item::Vivid, Item::Clouds, Item::Grading, Item::Volume, Item::Sensitivity, Item::Quit];
 
 /// One frame of menu input.
 #[derive(Default)]
@@ -162,6 +166,7 @@ impl Menu {
                 let i = DISTANCES.iter().position(|&d| d >= st.distance).unwrap_or(DISTANCES.len() - 1) as i32;
                 st.distance = DISTANCES[(i + step).rem_euclid(DISTANCES.len() as i32) as usize];
             }
+            Item::Vivid => st.vivid = !st.vivid,
             Item::Clouds => st.clouds = !st.clouds,
             Item::Grading => st.grading = !st.grading,
             Item::Volume => st.volume = (st.volume as i32 + step).rem_euclid(11) as u8,
@@ -187,6 +192,7 @@ impl Menu {
             let (label, value) = match item {
                 Item::Resume => ("RESUME".to_string(), String::new()),
                 Item::Distance => ("VIEW DISTANCE".into(), format!("< {} CHUNKS >", st.distance)),
+                Item::Vivid => ("VIVID VISUALS".into(), format!("< {} >", onoff(st.vivid))),
                 Item::Clouds => ("CLOUDS".into(), format!("< {} >", onoff(st.clouds))),
                 Item::Grading => ("COLOR GRADING".into(), format!("< {} >", onoff(st.grading))),
                 Item::Volume => ("VOLUME".into(), format!("< {}% >", st.volume as u32 * 10)),
@@ -213,7 +219,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip_and_tolerate_garbage() {
-        let s = Settings { distance: 16, clouds: false, grading: true, volume: 3, sensitivity: 9 };
+        let s = Settings { distance: 16, clouds: false, grading: true, vivid: true, volume: 3, sensitivity: 9 };
         assert_eq!(Settings::parse(&s.to_text()), s);
         let odd = Settings::parse("distance = 999\nvolume=abc\nnonsense\n=\nclouds = off\nsensitivity = 0");
         assert_eq!(odd, Settings { distance: 32, clouds: false, sensitivity: 1, ..Settings::default() });
@@ -236,6 +242,9 @@ mod tests {
         m.handle(&press(|i| i.left = true), &mut st, fb);
         m.handle(&press(|i| i.left = true), &mut st, fb);
         assert_eq!(st.distance, 6);
+        m.handle(&press(|i| i.down = true), &mut st, fb); // vivid
+        m.handle(&press(|i| i.enter = true), &mut st, fb);
+        assert!(st.vivid);
         for _ in 0..3 {
             m.handle(&press(|i| i.down = true), &mut st, fb); // clouds, grading, volume
         }
@@ -249,6 +258,7 @@ mod tests {
         assert!(!st.clouds);
         m.handle(&press(|i| i.up = true), &mut st, fb);
         m.handle(&press(|i| i.up = true), &mut st, fb);
+        m.handle(&press(|i| i.up = true), &mut st, fb);
         m.handle(&press(|i| i.up = true), &mut st, fb); // wraps to quit
         assert_eq!(m.handle(&press(|i| i.enter = true), &mut st, fb), MenuAction::Quit);
     }
@@ -260,9 +270,9 @@ mod tests {
         let l = layout(960, 540);
         let at = |i: i32| Some((l.x + 10, l.y0 + i * l.row + 3));
         let click = |i: i32| MenuInput { cursor: at(i), click: true, ..MenuInput::default() };
-        assert_eq!(m.handle(&click(3), &mut st, (960, 540)), MenuAction::Changed);
+        assert_eq!(m.handle(&click(4), &mut st, (960, 540)), MenuAction::Changed);
         assert!(!st.grading);
-        assert_eq!(m.handle(&click(6), &mut st, (960, 540)), MenuAction::Quit);
+        assert_eq!(m.handle(&click(7), &mut st, (960, 540)), MenuAction::Quit);
         let hover = MenuInput { cursor: at(4), ..MenuInput::default() };
         m.handle(&hover, &mut st, (960, 540));
         assert_eq!(m.sel, 4);

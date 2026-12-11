@@ -207,6 +207,7 @@ impl Online {
                         world.apply_column(col);
                     }
                 }
+                ServerMsg::Falls(list) => list.into_iter().filter(|f| (f.1 as usize) < kbx_voxel::block::PLACEABLE_COUNT).for_each(|(p, b)| world.show_fall(p, b)),
                 ServerMsg::Blocks(list) => {
                     for (p, b) in list {
                         world.set_block(p[0], p[1], p[2], b);
@@ -334,6 +335,11 @@ impl Online {
         let (mob, kind, _) = hit?;
         self.client.send(&ClientMsg::Hit { mob, dir: [dir.x, dir.y, dir.z] });
         Some(kind)
+    }
+
+    /// Kind and place of every creature near.
+    pub fn mobs(&self) -> impl Iterator<Item = (Kind, Vec3)> {
+        self.mobs.values().map(|m| (m.kind, m.shown))
     }
 
     pub fn mob_quads(&self, world: &World, out: &mut Vec<FreeQuad>) {

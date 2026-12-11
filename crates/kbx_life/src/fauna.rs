@@ -14,7 +14,7 @@ use kbx_math::Vec3;
 use kbx_voxel::World;
 use kbx_voxel::block::{self, GRASS, LAMP, SAND, SNOW};
 
-use crate::physics::{GRAVITY, box_collides, move_box};
+use crate::physics::{GRAVITY, box_collides, move_box, unbury};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,6 +350,7 @@ impl Mob {
         self.vel.y = (self.vel.y - GRAVITY * dt).max(-40.0);
         let wanted = horizontal(self.vel);
         let before = self.pos;
+        unbury(world, &mut self.pos, t.half_width, t.height);
         self.on_ground = move_box(world, &mut self.pos, &mut self.vel, t.half_width, t.height, dt);
         // Blocked while walking on the ground: hop up the step.
         let moved = horizontal(self.pos - before);

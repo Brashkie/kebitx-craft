@@ -22,6 +22,7 @@ use kbx_jobs::JobPool;
 use kbx_math::Vec3;
 use kbx_platform::{Window, keys};
 use kbx_life::fauna::Kind;
+use kbx_render::vivid::PointLight;
 use kbx_render::{Camera, DrawItem, FreeQuad, Renderer, Textures};
 use kbx_voxel::block::{self, BEDROCK, HOTBAR, drop_of};
 use kbx_voxel::{CHUNK_W, World};
@@ -54,6 +55,8 @@ struct Config {
     no_mips: bool,
     no_clouds: bool,
     no_grading: bool,
+    /// Modern lighting, whatever the settings say.
+    vivid: bool,
     mute: bool,
     no_mods: bool,
     sound_test: Option<String>,
@@ -92,6 +95,7 @@ fn parse_args() -> Config {
         no_mips: false,
         no_clouds: false,
         no_grading: false,
+        vivid: false,
         mute: false,
         no_mods: false,
         sound_test: None,
@@ -114,7 +118,7 @@ fn parse_args() -> Config {
             "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
              \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
-             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--mute] [--no-mods]\n\
+             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--mute] [--no-mods]\n\
              \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav] [--check-addon FILE.json]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
@@ -127,6 +131,7 @@ fn parse_args() -> Config {
             "--no-mips" => Some(&mut c.no_mips),
             "--no-clouds" => Some(&mut c.no_clouds),
             "--no-grading" => Some(&mut c.no_grading),
+            "--vivid" => Some(&mut c.vivid),
             "--mute" => Some(&mut c.mute),
             "--no-mods" => Some(&mut c.no_mods),
             "--no-save" => Some(&mut c.no_save),
@@ -301,6 +306,7 @@ fn main() {
     }
     settings.clouds &= !cfg.no_clouds;
     settings.grading &= !cfg.no_grading;
+    settings.vivid |= cfg.vivid;
     cfg.distance = settings.distance;
 
     // Online: the server owns the world (seed, edits, saving).
@@ -353,6 +359,7 @@ fn main() {
     // keeps all cores for rendering.
     let stream_threads = (pool.threads() / 3).max(2);
     let mut world = World::new(seed, stream_threads, save_dir.as_ref().map(|d| d.join("columns")));
+    world.simulate = online.is_none();
     // Default: full detail for the nearest ~2/3 of the view distance.
     let mut renderer = Renderer::new(cfg.width, cfg.height);
     renderer.set_simd(!cfg.no_simd);
@@ -645,6 +652,11 @@ fn main() {
             renderer.grading = !renderer.grading;
             ui.say(if renderer.grading { "COLOR GRADING ON" } else { "COLOR GRADING OFF" });
         }
+        if keys.pressed(keys::key(b'L')) {
+            settings.vivid = renderer.set_vivid(!settings.vivid);
+            settings.save();
+            ui.say(if settings.vivid { "VIVID VISUALS ON" } else { "VIVID VISUALS OFF" });
+        }
         if keys.pressed(keys::key(b'V')) {
             let on = !renderer.simd();
             renderer.set_simd(on);
@@ -797,6 +809,13 @@ fn main() {
             fluid_timer -= FLUID_TICK;
             world.tick_fluids(FLUID_MAX_UPDATES);
         }
+        // Loose blocks and growth: online, only the picture of what falls.
+        world.tick_physics(dt);
+        if online.is_none() && !bench {
+            let c = |v: f32| (v.floor() as i32).div_euclid(CHUNK_W as i32);
+            world.tick_growth(&[(c(player.pos.x), c(player.pos.z))], dt);
+        }
+        world.take_falls();
         if entities.update(&world, player.centre(), &mut inv, dt) > 0 {
             sfx.play(kbx_audio::Sound::Pickup, 0.7);
             if ui.message_time <= 0.0 {
@@ -845,6 +864,7 @@ fn main() {
         renderer.sky_horizon = sky.horizon;
         free_quads.clear();
         entities.quads(&world, &mut free_quads);
+        entity::falling_quads(&world, &mut free_quads);
         match &online {
             None => creature::herd_quads(&herd, &world, &mut free_quads),
             Some(o) => o.mob_quads(&world, &mut free_quads),
@@ -852,20 +872,31 @@ fn main() {
         if let Some(o) = &online {
             o.quads(&world, &mut free_quads);
         }
+        if renderer.vivid_on() {
+            let held = inv.held() == Some(block::LAMP);
+            let v = renderer.vivid.as_mut().unwrap();
+            v.ambience = daycycle::ambience_at(time_of_day);
+            v.time += dt;
+            v.lights.clear();
+            if held {
+                let (f, u) = (cam.forward(), Vec3::UP);
+                v.lights.push(PointLight { pos: cam.pos + f * 0.5 - u * 0.3, radius: 13.0, color: [1.5, 0.8, 0.33] });
+            }
+            for g in creature::glimmers(&herd, online.as_ref()) {
+                v.lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
+            }
+            entities.lights(&mut v.lights);
+            if v.needs_shadows(cam.pos, world.mesh_version()) {
+                let near = world.sections_around(cam.pos, kbx_render::vivid::Vivid::shadow_reach());
+                let items: Vec<DrawItem> = near.iter().map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col)).collect();
+                v.draw_shadows(cam.pos, world.mesh_version(), &items, &pool);
+            }
+        }
         {
             let visible = world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
             let items: Vec<DrawItem> = visible
                 .iter()
-                .map(|&(cx, cz, sy, col)| {
-                    let min = Vec3::new((cx * CHUNK_W as i32) as f32, (sy * 16) as f32, (cz * CHUNK_W as i32) as f32);
-                    DrawItem {
-                        quads: &col.sections[sy],
-                        origin: min,
-                        scale: (1u32 << col.mesh_lod) as f32,
-                        min,
-                        max: min + Vec3::new(16.0, 16.0, 16.0),
-                    }
-                })
+                .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
                 .collect();
             renderer.render(&cam, &items, &free_quads, &textures, &pool);
         }
@@ -1050,6 +1081,12 @@ fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 9
     }
 }
 
+/// Section `sy` of a column, as the renderer takes it.
+fn draw_item(cx: i32, cz: i32, sy: usize, col: &kbx_voxel::Column) -> DrawItem<'_> {
+    let min = Vec3::new((cx * CHUNK_W as i32) as f32, (sy * 16) as f32, (cz * CHUNK_W as i32) as f32);
+    DrawItem { quads: &col.sections[sy], origin: min, scale: (1u32 << col.mesh_lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) }
+}
+
 /// Applies the player settings to the world, the renderer and the sound.
 fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut World, r: &mut Renderer, sfx: &sound::Sfx) {
     // Full detail for the nearest ~2/3 of the view distance.
@@ -1063,6 +1100,7 @@ fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut 
         r.clouds = st.clouds.then(|| daycycle::cloud_layer(seed));
     }
     r.grading = st.grading;
+    r.set_vivid(st.vivid);
     sfx.set_volume(st.volume as f32 / 10.0);
 }
 

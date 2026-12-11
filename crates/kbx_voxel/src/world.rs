@@ -11,6 +11,7 @@ use kbx_native::walk::{Grid, Node, START, walk};
 use crate::block::{AIR, Block, is_solid, is_targetable};
 use crate::fluid::FluidQueue;
 use crate::chunk::{ALL_CONNECTED, CHUNK_H, CHUNK_W, Column, SECTIONS};
+use crate::living::Living;
 use crate::light::{copy_columns, new_block_buffer};
 use crate::stream::{Done, Job, Streamer};
 use crate::worldgen::WorldGen;
@@ -85,6 +86,10 @@ pub struct World {
     /// sends them to its clients).
     pub record_changes: bool,
     changes: Vec<([i32; 3], Block)>,
+    /// Whether loose blocks fall and so on here (off in a client: its
+    /// server does it).
+    pub simulate: bool,
+    pub(crate) living: Living,
     /// Grows when a mesh changes or a column goes: `sight` is then stale.
     mesh_version: u64,
     sight: Option<Sight>,
@@ -126,6 +131,8 @@ impl World {
             headless: false,
             record_changes: false,
             changes: Vec::new(),
+            simulate: true,
+            living: Living::default(),
             mesh_version: 0,
             sight: None,
         }
@@ -167,6 +174,7 @@ impl World {
 
     /// Writes every modified column now (blocking). Returns how many.
     pub fn save_all(&mut self) -> std::io::Result<usize> {
+        self.settle_all();
         let Some(dir) = self.save_dir.as_deref() else { return Ok(0) };
         let mut n = 0;
         for col in self.columns.values_mut().filter(|c| c.modified) {
@@ -212,7 +220,8 @@ impl World {
         let (cx, lx) = split(x);
         let (cz, lz) = split(z);
         let Some(col) = self.columns.get_mut(&(cx, cz)) else { return false };
-        if col.get(lx, y as usize, lz) == b {
+        let old = col.get(lx, y as usize, lz);
+        if old == b {
             return true;
         }
         col.set(lx, y as usize, lz, b);
@@ -234,6 +243,7 @@ impl World {
                 }
             }
         }
+        self.disturb([x, y, z], old, b);
         true
     }
 
@@ -464,6 +474,25 @@ impl World {
             (x, z, (n.at as usize & 15) - 1, &self.columns[&(x, z)])
         };
         found.into_iter().map(section).collect()
+    }
+
+    /// Grows whenever a mesh changes or goes.
+    pub fn mesh_version(&self) -> u64 {
+        self.mesh_version
+    }
+
+    /// Every filled section within `reach` blocks of `eye` (horizontally),
+    /// seen or not.
+    pub fn sections_around(&self, eye: Vec3, reach: f32) -> Vec<(i32, i32, usize, &Column)> {
+        let c = |v: f32| (v.floor() as i32).div_euclid(CHUNK_W as i32);
+        let mut out = Vec::new();
+        for cz in c(eye.z - reach)..=c(eye.z + reach) {
+            for cx in c(eye.x - reach)..=c(eye.x + reach) {
+                let Some(col) = self.columns.get(&(cx, cz)) else { continue };
+                out.extend(col.sections.iter().enumerate().filter(|(_, q)| !q.is_empty()).map(|(sy, _)| (cx, cz, sy, col)));
+            }
+        }
+        out
     }
 
     /// Gathers the connectivity and the filled sections of every column of

@@ -50,6 +50,7 @@ fn main() {
         "c/light.c",
         "c/post.c",
         "c/geom.c",
+        "c/vivid.c",
         "asm/abi.h",
         "asm/crc32.S",
         "asm/scale.S",
@@ -75,7 +76,7 @@ fn main() {
 
     // C -> objects -> one archive. `-ffp-contract=off`: clang would otherwise
     // fuse a*b+c into FMA and round differently from the Rust reference.
-    let c_sources = ["light", "post", "geom"];
+    let c_sources = ["light", "post", "geom", "vivid"];
     for name in c_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-O3", cc_arch, "-ffp-contract=off", "-fno-stack-protector", "-c"])

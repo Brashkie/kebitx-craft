@@ -4,7 +4,7 @@ use kbx_math::Vec3;
 use kbx_voxel::World;
 use kbx_voxel::block::is_water;
 
-pub use kbx_life::physics::{GRAVITY, move_box};
+pub use kbx_life::physics::{GRAVITY, move_box, unbury};
 
 pub const HALF_WIDTH: f32 = 0.3;
 pub const HEIGHT: f32 = 1.8;
@@ -95,6 +95,9 @@ impl Player {
             }
         }
 
+        if !self.flying {
+            unbury(world, &mut self.pos, HALF_WIDTH, HEIGHT);
+        }
         self.on_ground = move_box(world, &mut self.pos, &mut self.vel, HALF_WIDTH, HEIGHT, dt);
     }
 }

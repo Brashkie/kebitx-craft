@@ -5,6 +5,7 @@ pub mod block;
 pub mod chunk;
 pub mod fluid;
 pub mod light;
+pub mod living;
 pub mod lod;
 pub mod mesh;
 pub mod noise;

@@ -245,6 +245,34 @@ Los tres candidatos dibujan 8 píxeles a la vez y usan el mapa de profundidad gr
 
 **En el juego**, mirando al mar: **+47% de FPS** a 1280×720 con 16 chunks (216 → 318) y +45% a 960×540 (392 → 567).
 
+### Ronda 14: el mapa de sombras (v1.8)
+
+El terreno visto desde el sol. La vista es paralela, así que cada quad es un paralelogramo y su altura cambia de forma lineal: solo hay que recorrer filas y quedarse con lo más alto. 104.185 quads reales, tres posiciones del sol, mapas idénticos bit a bit. Un hilo, ms por mapa:
+
+| Candidato | `native` | `x86-64-v2` |
+|---|---:|---:|
+| 🦀 **Rust AVX2** | **10,1–10,3** | **10,2–10,3** |
+| 🔧 C AVX2 | 10,9–11,1 | 10,9–11,1 |
+| ⚡ Zig | 14,1–14,2 | 15,7–15,8 |
+
+✅ **Rust**, un 6–7% por delante de C en todas las ejecuciones. Lo que más ahorra es no repetirlo: el mapa se conserva y solo se redibuja cuando el sol, el mundo o la cámara se han movido lo suficiente (3–4 ms, repartidos entre todos los hilos).
+
+### Ronda 15: la iluminación por píxel (v1.8)
+
+El corazón del modo Vivid: cada píxel visible recibe sol con sombra suave (9 muestras), cielo, lámparas, bruma y curva de tono. Un frame real de 1280×720, un hilo, ms. Los tres dan la misma imagen, bit a bit:
+
+| Candidato | Primera versión, `v2` | Sin `gather`, `native` | Sin `gather`, `v2` |
+|---|---:|---:|---:|
+| 🔧 **C** | 14,9–15,4 | 9,5–9,8 | **9,4–9,7** |
+| 🦀 Rust | 31,2–31,4 | 9,3–9,7 | 26,5–27,2 |
+| ⚡ Zig | **13,8–14,0** | 10,2–10,6 | 13,4–13,7 |
+
+La primera versión dejó una sorpresa: con las opciones de las releases ganaba **Zig**, que no tiene lecturas dispersas (`vgatherdps`) y lee los valores uno a uno. En este procesador, la instrucción "rápida" es la lenta. Con la regla 3 en la mano, los tres pasaron a leer los texels de sombra de 4 en 4 y transponerlos.
+
+✅ **C**, ×1,6 sobre su primera versión. Empata con Rust en `native`, pero en las releases Rust va casi al triple de tiempo: sus operadores sobre vectores no se integran en una función con AVX2 activado aparte. El agua y el resplandor de Vivid también están en C; aún no han pasado por una ronda propia.
+
+*Intento fallido:* quitar también el `gather` de las texturas en el rasterizador clásico. Allí pocas lecturas pasan la prueba de profundidad y no cambió nada, así que se quedó como estaba.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -264,12 +292,14 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua) y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Geometría del render, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
+| 🔧 **C** | Geometría del render, iluminación, agua y resplandor de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
 | ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
+
+- **Agua de Vivid:** mirando al mar es lo más caro del frame, por los reflejos.
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.

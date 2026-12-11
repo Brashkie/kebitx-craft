@@ -24,6 +24,21 @@ pub fn box_collides(world: &World, p: Vec3, hw: f32, h: f32) -> bool {
     false
 }
 
+/// Lifts a box out of a block that appeared where it is (fallen sand), if
+/// there is room within two blocks above.
+pub fn unbury(world: &World, pos: &mut Vec3, hw: f32, h: f32) {
+    if !box_collides(world, *pos, hw, h) {
+        return;
+    }
+    for up in 1..=2 {
+        let p = Vec3::new(pos.x, pos.y.floor() + up as f32 + EPS, pos.z);
+        if !box_collides(world, p, hw, h) {
+            *pos = p;
+            return;
+        }
+    }
+}
+
 /// Moves a box by `vel * dt` with per-axis collision; velocity on a blocked
 /// axis is zeroed. Returns whether the box landed on something.
 pub fn move_box(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: f32) -> bool {

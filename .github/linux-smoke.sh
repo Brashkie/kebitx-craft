@@ -19,6 +19,8 @@ pactl load-module module-null-sink sink_name=virtual > /dev/null
 pactl set-default-sink virtual
 
 "$game" --bench 120 --no-save --shot smoke/render.png
+"$game" --bench 60 --no-save --vivid --shot smoke/vivid.png
+cmp -s smoke/render.png smoke/vivid.png && { echo "::error::vivid mode changed nothing"; exit 1; }
 
 cp -r modding/addons addons   # the example add-ons, compiled when the world opens
 "$game" --no-save > smoke/game.log 2>&1 &
@@ -26,7 +28,7 @@ pid=$!
 sleep 6
 brightness() { convert "$1" -colorspace Gray -format '%[fx:mean]' info:; }
 import -window root smoke/world.png
-[ "$(grep -c "^add-on compiled" smoke/game.log)" = "$(ls addons | wc -l)" ] || { echo "::error::an add-on did not load"; cat smoke/game.log; exit 1; }
+[ "$(grep -c "^add-on compiled" smoke/game.log)" = "$(ls addons/*.json | wc -l)" ] || { echo "::error::an add-on did not load"; cat smoke/game.log; exit 1; }
 grep "^audio: PulseAudio" smoke/game.log || { echo "::error::no sound output"; cat smoke/game.log; exit 1; }
 pactl list sink-inputs > smoke/sound-streams.txt
 grep -q "Kebitx Craft" smoke/sound-streams.txt || { echo "::error::the sound server has no stream from the game"; exit 1; }

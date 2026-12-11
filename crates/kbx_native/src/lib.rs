@@ -518,3 +518,128 @@ pub mod walk {
         }
     }
 }
+
+/// Vivid mode (C, AVX2): deferred lighting, water and glow. C won
+/// language-competition round 15; the shadow map (round 14) is Rust's.
+pub mod vivid {
+    /// A light that moves: position relative to the camera.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Light {
+        pub pos: [f32; 3],
+        pub radius: f32,
+        pub color: [f32; 3],
+        pub pad: f32,
+    }
+
+    /// The frame, as the lighting kernels read it (see `c/vivid.c`).
+    #[repr(C)]
+    #[derive(Clone)]
+    pub struct Frame {
+        pub r: [f32; 3],
+        pub u: [f32; 3],
+        pub f: [f32; 3],
+        pub fpx: f32,
+        pub cx: f32,
+        pub cy: f32,
+        pub fog_start: f32,
+        pub fog_scale: f32,
+        pub sun_dir: [f32; 3],
+        pub sun: [f32; 3],
+        pub sky: [f32; 3],
+        pub ground: [f32; 3],
+        pub lamp: [f32; 3],
+        pub horizon: [f32; 3],
+        pub zenith: [f32; 3],
+        pub glow: [f32; 3],
+        pub exposure: f32,
+        pub su: [f32; 4],
+        pub sv: [f32; 4],
+        pub sh: [f32; 4],
+        /// `shadow_n * shadow_n` heights, or null.
+        pub shadow: *const f32,
+        pub shadow_n: i32,
+        pub lights_n: u32,
+        pub lights: *const Light,
+        /// 256 entries each, by face tag; `normals` has 3 per tag.
+        pub lambert: *const f32,
+        pub bias: *const f32,
+        pub up: *const f32,
+        pub normals: *const f32,
+        pub pos: [f32; 3],
+        pub time: f32,
+        pub width: u32,
+        pub height: u32,
+        /// First row with terrain, per 8 columns (water only).
+        pub top: *const f32,
+    }
+    // SAFETY: the kernels only read through these pointers.
+    unsafe impl Sync for Frame {}
+
+    unsafe extern "C" {
+        fn kbx_vivid_row(c: *const Frame, color: *mut u32, mat: *const u32, depth: *const f32, y: u32, bloom: *mut f32, solids: *mut u8);
+        #[allow(clippy::too_many_arguments)]
+        fn kbx_vivid_water_row(
+            c: *const Frame,
+            color: *mut u32,
+            depth: *const f32,
+            water: *const f32,
+            wmat: *const u32,
+            all: *const u32,
+            all_depth: *const f32,
+            all_water: *const f32,
+            stride: u32,
+            y: u32,
+            bloom: *mut f32,
+        );
+        fn kbx_vivid_glow_row(color: *mut u32, w: usize, glow: *const f32);
+    }
+
+    /// Lights row `y` in place; bright light is added to `bloom` (3 per 8
+    /// pixels), and `solids` is set where there is terrain (1 per 8).
+    ///
+    /// # Safety
+    /// AVX2; `c` with valid tables; row lengths a multiple of 8, at least
+    /// `c.width`.
+    pub unsafe fn row(c: &Frame, color: &mut [u32], mat: &[u32], depth: &[f32], y: u32, bloom: &mut [f32], solids: &mut [u8]) {
+        let w = c.width as usize;
+        assert!(solids.len() >= w / 8);
+        assert!(w % 8 == 0 && color.len() >= w && mat.len() >= w && depth.len() >= w && bloom.len() >= w / 8 * 3);
+        unsafe { kbx_vivid_row(c, color.as_mut_ptr(), mat.as_ptr(), depth.as_ptr(), y, bloom.as_mut_ptr(), solids.as_mut_ptr()) }
+    }
+
+    /// The whole image a water row may mirror.
+    #[derive(Clone, Copy)]
+    pub struct Image {
+        pub color: *const u32,
+        pub depth: *const f32,
+        pub water: *const f32,
+        pub stride: u32,
+    }
+
+    /// Draws the water of row `y` over the lit image.
+    ///
+    /// # Safety
+    /// As `row`; `all` must hold `c.height` rows of `stride` pixels, and no
+    /// one may be writing its pixels without water.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn water_row(c: &Frame, color: *mut u32, depth: &[f32], water: &[f32], wmat: &[u32], all: Image, y: u32, bloom: &mut [f32]) {
+        let w = c.width as usize;
+        assert!(w % 8 == 0 && depth.len() >= w && water.len() >= w && wmat.len() >= w && bloom.len() >= w / 8 * 3);
+        unsafe {
+            kbx_vivid_water_row(
+                c, color, depth.as_ptr(), water.as_ptr(), wmat.as_ptr(), all.color, all.depth, all.water, all.stride, y, bloom.as_mut_ptr(),
+            )
+        }
+    }
+
+    /// Adds `glow` (3 per 8 pixels, one more at each end) to a row.
+    ///
+    /// # Safety
+    /// AVX2.
+    pub unsafe fn glow_row(color: &mut [u32], glow: &[f32]) {
+        assert!(color.len() % 8 == 0 && glow.len() >= (color.len() / 8 + 2) * 3);
+        unsafe { kbx_vivid_glow_row(color.as_mut_ptr(), color.len(), glow.as_ptr()) }
+    }
+
+}

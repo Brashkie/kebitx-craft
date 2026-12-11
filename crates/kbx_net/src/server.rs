@@ -152,6 +152,12 @@ impl Server {
             self.fluid_timer -= FLUID_TICK;
             self.world.tick_fluids(4096);
         }
+        self.world.tick_physics(dt);
+        self.world.tick_growth(&centres, dt);
+        let falls = self.world.take_falls();
+        if !falls.is_empty() {
+            self.broadcast(&ServerMsg::Falls(falls));
+        }
 
         // Authoritative changes (edits + water) to everyone in the game.
         let changes = self.world.take_changes();

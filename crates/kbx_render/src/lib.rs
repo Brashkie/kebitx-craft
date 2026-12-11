@@ -7,9 +7,12 @@ pub mod raster;
 #[cfg(target_arch = "x86_64")]
 mod band;
 mod cull;
+#[cfg(target_arch = "x86_64")]
+mod shadow;
 pub mod post;
 pub mod span;
 pub mod texture;
+pub mod vivid;
 
 pub use raster::{Camera, Clouds, DrawItem, FreeQuad, RenderStats, Renderer, lerp_rgb};
 pub use span::LightColors;

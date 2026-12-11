@@ -8,6 +8,7 @@
 //! moonlight at night, and warm amber lamps.
 
 use kbx_math::Vec3;
+use kbx_render::vivid::Ambience;
 use kbx_render::{Clouds, LightColors, lerp_rgb};
 
 /// Real seconds per in-game day.
@@ -92,6 +93,44 @@ pub fn sky_at(time: f32) -> Sky {
     Sky { light, zenith, horizon, cloud, cloud_opacity, sun_dir, sun_height: h, face_shade }
 }
 
+/// The same sky for vivid mode: linear colours, with a much wider range
+/// between sun and shadow (the tone curve brings it to the screen).
+pub fn ambience_at(time: f32) -> Ambience {
+    let sky = sky_at(time);
+    let h = sky.sun_height;
+    let day = smoothstep(-0.18, 0.25, h);
+    let glow = (1.0 - (h - 0.03).abs() / 0.3).clamp(0.0, 1.0);
+    let glow = glow * glow * (3.0 - 2.0 * glow);
+    // Sun and moon fade at the horizon, so the light changes hands unseen.
+    let (sun_dir, sun) = if h > 0.0 {
+        let k = smoothstep(0.0, 0.16, h);
+        (sky.sun_dir, mix3([1.70, 1.43, 1.04], [2.5, 1.0, 0.34], glow).map(|v| v * k))
+    } else {
+        let k = smoothstep(0.0, 0.2, -h);
+        (-sky.sun_dir, [0.24, 0.33, 0.56].map(|v| v * k))
+    };
+    let skyl = mix3([0.055, 0.085, 0.170], mix3([0.24, 0.36, 0.62], [0.27, 0.21, 0.36], glow), day);
+    let ground = std::array::from_fn(|k| skyl[k] * 0.35 + sun[k] * [0.045, 0.045, 0.03][k]);
+    let linear = |c: u32, k: f32| -> [f32; 3] {
+        std::array::from_fn(|i| {
+            let v = (c >> (16 - 8 * i) & 255) as f32 / 255.0;
+            v * v * k
+        })
+    };
+    Ambience {
+        sun_dir,
+        sun,
+        sky: skyl,
+        ground,
+        lamp: [2.4, 1.25, 0.5],
+        horizon: linear(sky.horizon, 0.62),
+        zenith: linear(sky.zenith, 0.62),
+        glow: if h > 0.0 { mix3([0.55, 0.46, 0.32], [1.5, 0.55, 0.14], glow).map(|v| v * smoothstep(-0.02, 0.1, h)) } else { [0.05, 0.07, 0.12] },
+        shafts: 0.30 * smoothstep(0.0, 0.1, h) * (1.0 - 0.6 * smoothstep(0.35, 0.8, h)),
+        exposure: 1.0,
+    }
+}
+
 /// A tiling cloud layer generated from the Zig fBm kernel.
 pub fn cloud_layer(seed: u32) -> Clouds {
     const SIZE: usize = 256;
@@ -100,7 +139,27 @@ pub fn cloud_layer(seed: u32) -> Clouds {
     let mut v = vec![0.0f32; SIZE * SIZE];
     kbx_native::noise::fbm2(&xs, &zs, seed ^ 0xC10D, 4, &mut v);
     // Density -> coverage: clear below 0.48, opaque from 0.70 (soft edge between).
-    let coverage = v
+    // The layer repeats: near its far edges it turns into what comes before
+    // the near ones, so no seam shows.
+    let mut tiled = v.clone();
+    const BLEND: usize = 48;
+    let (px, pz): (Vec<f32>, Vec<f32>) = (
+        xs.iter().map(|x| x - SIZE as f32 / 22.0).collect(),
+        zs.iter().map(|z| z - SIZE as f32 / 22.0).collect(),
+    );
+    let mut before = vec![0.0f32; SIZE * SIZE];
+    let noise = |xs: &[f32], zs: &[f32], out: &mut [f32]| kbx_native::noise::fbm2(xs, zs, seed ^ 0xC10D, 4, out);
+    let fade = |i: usize| smoothstep((SIZE - BLEND) as f32, SIZE as f32, i as f32);
+    noise(&px, &zs, &mut before);
+    (0..SIZE * SIZE).for_each(|i| tiled[i] += (before[i] - tiled[i]) * fade(i % SIZE));
+    noise(&xs, &pz, &mut before);
+    let mut corner = vec![0.0f32; SIZE * SIZE];
+    noise(&px, &pz, &mut corner);
+    (0..SIZE * SIZE).for_each(|i| {
+        let above = before[i] + (corner[i] - before[i]) * fade(i % SIZE);
+        tiled[i] += (above - tiled[i]) * fade(i / SIZE);
+    });
+    let coverage = tiled
         .iter()
         .map(|&d| {
             let density = (d * 0.9 + 0.5).clamp(0.0, 1.0);

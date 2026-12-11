@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use kbx_net::protocol::ServerMsg;
 use kbx_net::{Client, ClientMsg, Server};
 use kbx_voxel::World;
-use kbx_voxel::block::{AIR, BRICK};
+use kbx_voxel::block::{AIR, BRICK, SAND};
 use kbx_voxel::persist::decode_column;
 
 const T: Duration = Duration::from_secs(10);
@@ -91,6 +91,21 @@ fn two_players_share_a_world() {
         ServerMsg::Blocks(list) => list.iter().any(|&(p, blk)| p == target && blk == BRICK).then_some(()),
         _ => None,
     });
+
+    // Sand placed on nothing falls: B is told to show it, and where it ends.
+    let sand = [target[0] + 2, 119, target[2]];
+    a.send(&ClientMsg::Edit { pos: sand, block: SAND });
+    a.flush();
+    let mut shown = false;
+    let end = wait(&mut b, "sand to land", |m| match m {
+        ServerMsg::Falls(list) => {
+            shown |= list.contains(&(sand, SAND));
+            None
+        }
+        ServerMsg::Blocks(list) => list.iter().find(|&&(p, b)| b == SAND && p[1] < 119).map(|c| c.0),
+        _ => None,
+    });
+    assert!(shown && end[0] == sand[0] && end[2] == sand[2] && end[1] < 100, "{end:?}, shown: {shown}");
 
     // An edit out of reach is refused, and A gets a correction.
     let far = [target[0] + 300, 60, target[2]];

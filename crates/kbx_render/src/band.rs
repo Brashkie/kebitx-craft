@@ -39,6 +39,11 @@ pub struct Band {
     /// they grew since it was computed. All zero for a cleared band.
     pub tile_min: *mut f32,
     pub tile_dirty: *mut u8,
+    /// Vivid mode only: sky light, block light << 8, own light << 16.
+    pub mat: *mut u32,
+    /// 1/z of the nearest water (0 = none); its sky light, face tag << 24.
+    pub water: *mut f32,
+    pub water_mat: *mut u32,
 }
 
 /// Exact minimum depth of a tile (clipped to the band).
@@ -105,15 +110,23 @@ unsafe fn tiles_hide(c: &Band, nearest: f32, txs: RangeInclusive<u32>, tys: Rang
     true
 }
 
-/// Draws `tris[i]` for every `i` in `idx`, in order. `WATER`: blended over
-/// what is there, leaving the depths alone.
+/// What `draw` writes.
+pub const OPAQUE: u8 = 0;
+/// Blended over what is there, leaving the depths alone.
+pub const WATER: u8 = 1;
+/// Vivid mode: unlit texel and face tag in `color`, light levels in `mat`.
+pub const SURFACE: u8 = 2;
+/// Vivid mode: the nearest water, in `water` and `water_mat`.
+pub const WATER_SURFACE: u8 = 3;
+
+/// Draws `tris[i]` for every `i` in `idx`, in order.
 ///
 /// # Safety
 /// The CPU must support AVX2 and FMA, the buffers of `c` must be valid and
 /// exclusively ours, `idx` inside `tris`, the triangles' rows must touch the
 /// band and their texture ids lie inside `textures`.
 #[target_feature(enable = "avx2,fma")]
-pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
+pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
     unsafe {
         let lanes_f = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
         let lanes_i = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
@@ -196,6 +209,7 @@ pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
             let tex = (c.textures as *const i32).add(t.tex as usize * TEX_STRIDE);
             let lod_k = _mm256_set1_ps(t.lod_k);
             let shade = ep(t.shade as i32);
+            let own = ep(if crate::vivid::emits(t.tex) { 255 << 16 } else { 0 });
 
             for y in y0..=y1 {
                 let py = y as f32 + 0.5;
@@ -231,6 +245,12 @@ pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
                         _mm256_and_si256(_mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(iw, _mm256_maskload_ps(dp.add(o), live))), live)
                     };
                     i += 8;
+                    let pass = if MODE == WATER_SURFACE {
+                        let nearer = _mm256_cmp_ps::<_CMP_GT_OQ>(iw, _mm256_maskload_ps(c.water.add(row + o), pass));
+                        _mm256_and_si256(pass, _mm256_castps_si256(nearer))
+                    } else {
+                        pass
+                    };
                     if _mm256_testz_si256(pass, pass) != 0 {
                         continue;
                     }
@@ -252,13 +272,29 @@ pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
                     if _mm256_testz_si256(write, write) != 0 {
                         continue;
                     }
+                    if MODE >= SURFACE {
+                        let clamp = |v: __m256| _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255);
+                        let sky = clamp(at!(5, dsw));
+                        let tag = _mm256_slli_epi32::<24>(shade);
+                        if MODE == WATER_SURFACE {
+                            _mm256_maskstore_ps(c.water.add(row + o), write, iw);
+                            _mm256_maskstore_epi32((c.water_mat as *mut i32).add(row + o), write, _mm256_or_si256(sky, tag));
+                        } else {
+                            wrote = true;
+                            let mat = _mm256_or_si256(sky, _mm256_slli_epi32::<8>(clamp(at!(6, dbw))));
+                            _mm256_maskstore_epi32(cp.add(o), write, _mm256_or_si256(texel, tag));
+                            _mm256_maskstore_ps(dp.add(o), write, iw);
+                            _mm256_maskstore_epi32((c.mat as *mut i32).add(row + o), write, _mm256_or_si256(mat, own));
+                        }
+                        continue;
+                    }
                     let fog = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(z, fog_start), fog_scale), zero), f256));
                     let inv = _mm256_sub_epi32(i256, fog);
                     let clamp = |v: __m256| _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255);
                     let (sky, blk) = (clamp(at!(5, dsw)), clamp(at!(6, dbw)));
                     let s2 = _mm256_srli_epi32::<8>(_mm256_mullo_epi32(sky, sky));
                     // (Lanes that do not write are 0, also past the end of the row.)
-                    let below = if WATER { _mm256_maskload_epi32(cp.add(o), write) } else { i0 };
+                    let below = if MODE == WATER { _mm256_maskload_epi32(cp.add(o), write) } else { i0 };
                     let mut rgb = i0;
                     for k in 0..3 {
                         let sh = _mm_cvtsi32_si128(16 - 8 * k as i32);
@@ -270,7 +306,7 @@ pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
                         let tc = _mm256_and_si256(_mm256_srl_epi32(texel, sh), i255);
                         let col = _mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(tc, mul)), i255);
                         let out = _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(col, inv), _mm256_mullo_epi32(fogc[k], fog)));
-                        let out = if WATER {
+                        let out = if MODE == WATER {
                             let under = _mm256_and_si256(_mm256_srl_epi32(below, sh), i255);
                             _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(out, alpha), _mm256_mullo_epi32(under, keep)))
                         } else {
@@ -279,7 +315,7 @@ pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
                         rgb = _mm256_or_si256(rgb, _mm256_sll_epi32(out, sh));
                     }
                     _mm256_maskstore_epi32(cp.add(o), write, rgb);
-                    if !WATER {
+                    if MODE == OPAQUE {
                         wrote = true;
                         _mm256_maskstore_ps(dp.add(o), write, iw);
                     }
