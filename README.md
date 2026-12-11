@@ -19,7 +19,7 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.4.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.5.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -78,7 +78,7 @@ Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de pu
 **El sonido se sintetiza entero por código al arrancar**: no hay ni un solo archivo de audio en el proyecto.
 - Cada material (piedra, tierra, arena, madera, cristal, hojas y nieve) tiene su sonido al romper, al colocar y al pisarlo. Hay además chapoteo, recoger objetos, clic, aviso de chat y el canto de los musguitos.
 - Se combinan ruido filtrado, envolventes y osciladores, con 3 variantes por sonido para que no se repitan.
-- Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola sobre `winmm.dll` (FFI propia). Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
+- Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola: `winmm.dll` con FFI propia en Windows, y el protocolo de PulseAudio (que también habla PipeWire) por su socket en Linux, sin `libpulse`. Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
 - `--sound-test sonidos.wav` escribe todos los sonidos a un WAV para escucharlos sin jugar.
 
 <img src="docs/images/menu.png" alt="Menú de pausa con los ajustes" width="100%">
@@ -168,7 +168,7 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
-| Shader de píxeles (AVX2) | 🦀 **Rust** | ×1,54 sobre ASM escrito a mano |
+| Rasterizador (AVX2) | 🦀 **Rust** | C a menos del 5% estable, Zig −50%; ×1,4 sobre el anterior gracias a un nuevo descarte |
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
 | Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
@@ -214,7 +214,7 @@ flowchart LR
 | `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación) y **ASM** (CRC-32, escalador), todos compilados con el toolchain de Zig |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
-| `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo y FFI a `winmm` |
+| `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm` y protocolo PulseAudio propio |
 | `kbx_platform` | Ventana, entrada y memoria: FFI Win32 propia en Windows; protocolo X11 propio por socket en Linux |
 | `kbx_jobs` | Pool de hilos persistente |
 | `kbx_math` | Vectores |
@@ -249,6 +249,7 @@ flowchart LR
 - **Shader AVX2** de 8 píxeles por iteración, con *gather* de texels.
 - **Mipmapping** por píxel.
 - **Luz de color:** cada vértice lleva su luz de cielo y de bloque por separado, y el color final se mezcla por píxel con los colores del sol, del cielo y de las lámparas de esa hora.
+- **Descarte por profundidad gruesa:** tres de cada cuatro triángulos quedan tapados; un mínimo por bloque de 8×8 píxeles los elimina sin prepararlos.
 - Por franja: opacos → agua con mezcla alfa → nubes sobre los píxeles de cielo → gradación de color.
 
 **Agua**
@@ -296,6 +297,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.2 | = 1.1 | = 1.1 | Ronda 6 (RLE ×4,3 en Rust), CI y releases automáticas |
 | 1.3 | = 1.2 | = 1.2 | Linux, ronda 7 (luz por vértice en Zig), ronda 8 (escalador en ASM) |
 | 1.4 | +3,5–4,5% | +2,7% | Ronda 9 (geometría en C), API de mods |
+| 1.5 | **+14%** | **+24%** | Ronda 10 (descarte por profundidad gruesa), sonido en Linux |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -321,7 +323,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 45 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 47 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -389,8 +391,9 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.2**: Ronda 6 (compresión RLE), CI en Windows y Linux, releases automáticas por tag
 - [x] **1.3**: Linux con X11 directo por socket, sin `libX11`; ronda 7 (luz por vértice en Zig) y ronda 8 (escalador en ASM)
 - [x] **1.4**: API de mods en C, Zig, Rust y ASM; ronda 9 (geometría del render en C, ×2,3)
-- [ ] **1.5**: Sonido en Linux; ronda 10 (preparación de triángulos en el raster)
-- [ ] **Más adelante**: más fauna; mods en el servidor dedicado
+- [x] **1.5**: Sonido en Linux sin `libpulse`; ronda 10 (descarte por profundidad gruesa, hasta +24% de FPS)
+- [ ] **1.6**: Más fauna; ronda 11 (descartar secciones tapadas antes de la geometría)
+- [ ] **Más adelante**: mods en el servidor dedicado
 
 ---
 
@@ -399,7 +402,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
 - **Mods:** son código nativo sin aislamiento, y solo funcionan en mundos locales.
 - **Linux:**
-  - Todavía sin sonido.
+  - El sonido necesita PulseAudio o PipeWire; no habla con ALSA directamente.
   - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.
   - Solo pantallas locales de 24 bits.
 - **Multijugador:**

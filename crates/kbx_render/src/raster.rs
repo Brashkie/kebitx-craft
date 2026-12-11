@@ -6,8 +6,8 @@
 //!    factor, transform, near-clip and project quads into screen-space
 //!    triangles; each task bins its triangles into screen bands.
 //! 3. Raster phase (parallel): each band clears itself (sky gradient) and
-//!    rasterizes only the triangles binned to it. Rows are cut into exact
-//!    spans and shaded by `span` (AVX2 when available, else scalar).
+//!    rasterizes only the triangles binned to it: rows are cut into exact
+//!    spans and shaded, by `band` with AVX2 or by the scalar `span`.
 //!    Bands never overlap, so no locking is needed on the framebuffer.
 //! 4. Per band, after the opaque geometry: translucent water blended over
 //!    it, then clouds on sky pixels, then colour grading and vignette.
@@ -246,7 +246,7 @@ pub struct Renderer {
     vig_x: Vec<u16>,
     vig_y: Vec<u16>,
     pub mipmaps: bool,
-    /// Use the AVX2 span shader (only settable when the CPU supports it).
+    /// Use the AVX2 rasterizer (only settable when the CPU supports it).
     simd: bool,
     pub stats: RenderStats,
 }
@@ -278,7 +278,7 @@ impl Renderer {
         }
     }
 
-    /// Whether this CPU can run the AVX2 span shader.
+    /// Whether this CPU can run the AVX2 rasterizer.
     pub fn simd_supported() -> bool {
         #[cfg(target_arch = "x86_64")]
         {
@@ -467,11 +467,40 @@ impl Renderer {
                 row.fill(*sky);
             }
             depth.fill(0.0);
-            for out in lists_ref {
-                for &i in &out.bins[b] {
-                    let t = &out.tris[i as usize];
-                    let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                    raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque { simd });
+            #[cfg(target_arch = "x86_64")]
+            if simd {
+                let tiles = width.div_ceil(8) * (y_hi - y_lo).div_ceil(8);
+                let (mut tile_min, mut tile_dirty) = (vec![0.0f32; tiles], vec![0u8; tiles]);
+                let band = crate::band::Band {
+                    color: color.as_mut_ptr(),
+                    depth: depth.as_mut_ptr(),
+                    textures: textures.data.as_ptr(),
+                    width: width as u32,
+                    y_lo: y_lo as u32,
+                    y_hi: y_hi as u32,
+                    fog_start: fog.start,
+                    fog_scale: fog.scale,
+                    fog_color: fog.color,
+                    sun: light.sun,
+                    sky: light.sky,
+                    lamp: light.lamp,
+                    tile_min: tile_min.as_mut_ptr(),
+                    tile_dirty: tile_dirty.as_mut_ptr(),
+                };
+                for out in lists_ref {
+                    // SAFETY: `simd` is only true when AVX2 + FMA were
+                    // detected; the buffers are this band's own, and the
+                    // indices were made from `out.tris` for this band.
+                    unsafe { crate::band::draw(&band, &out.tris, &out.bins[b]) };
+                }
+            }
+            if !simd {
+                for out in lists_ref {
+                    for &i in &out.bins[b] {
+                        let t = &out.tris[i as usize];
+                        let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
+                        raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque);
+                    }
                 }
             }
             // Translucent water over the finished opaque image.
@@ -820,7 +849,8 @@ struct Fog {
 
 #[derive(Clone, Copy)]
 enum Mode {
-    Opaque { simd: bool },
+    /// The scalar reference (`band` draws opaque triangles with AVX2).
+    Opaque,
     /// Translucent: blended, no depth write.
     Blend,
 }
@@ -924,19 +954,7 @@ fn raster_tri(
         let span_depth = &mut depth[row + n_lo..=row + n_hi];
         match mode {
             Mode::Blend => span_blend(span_color, span_depth, start, step, &shading, WATER_ALPHA),
-            Mode::Opaque { simd } => {
-                // Measured: AVX2 wins even on 1-3 pixel spans, so there is
-                // no scalar fallback for short spans.
-                #[cfg(target_arch = "x86_64")]
-                if simd {
-                    // SAFETY: `simd` is only true when AVX2 + FMA were
-                    // detected; both slices have the same length.
-                    unsafe { crate::span::span_avx2(span_color, span_depth, start, step, &shading) };
-                    continue;
-                }
-                let _ = simd;
-                span_scalar(span_color, span_depth, start, step, &shading);
-            }
+            Mode::Opaque => span_scalar(span_color, span_depth, start, step, &shading),
         }
     }
 }
@@ -944,6 +962,46 @@ fn raster_tri(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The AVX2 band rasterizer (coarse depth culling included) gives the
+    /// scalar path's image and depths, bit for bit, on real terrain.
+    #[test]
+    fn avx2_frames_match_scalar() {
+        if !Renderer::simd_supported() {
+            return;
+        }
+        use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
+        let g = WorldGen::new(1337);
+        let mut meshes = Vec::new();
+        for (cx, cz) in [(0, 0), (0, 1), (1, 0), (-1, 0), (0, -1), (1, 1), (-1, -1), (2, 1), (1, 2)] {
+            let cols: Vec<_> = (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
+            meshes.push((cx, cz, mesh_column(std::array::from_fn(|i| &cols[i]), (cx == 2) as u8)));
+        }
+        let mut items = Vec::new();
+        for (cx, cz, m) in &meshes {
+            for (sy, quads) in m.sections.iter().enumerate() {
+                let min = Vec3::new(*cx as f32 * 16.0, sy as f32 * 16.0, *cz as f32 * 16.0);
+                items.push(DrawItem { quads, origin: min, scale: (1 << m.lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) });
+            }
+        }
+        let (textures, pool) = (Textures::generate(), JobPool::new(2));
+        // Widths that are and are not multiples of the 8-pixel tiles.
+        for (w, h) in [(320, 200), (333, 187), (5, 9)] {
+            let (mut a, mut b) = (Renderer::new(w, h), Renderer::new(w, h));
+            assert!(a.set_simd(true) && !b.set_simd(false));
+            (a.fog_start, a.fog_end) = (20.0, 45.0);
+            (b.fog_start, b.fog_end) = (20.0, 45.0);
+            for k in 0..20 {
+                let pos = Vec3::new(8.3, [50.9, 75.0, 57.0, 30.0][k % 4], 7.9);
+                let cam = Camera { pos, yaw: k as f32 * 0.7, pitch: (k % 5) as f32 * 0.3 - 0.8, fov_y: 1.2 };
+                (a.mipmaps, b.mipmaps) = (k % 3 != 0, k % 3 != 0);
+                a.render(&cam, &items, &[], &textures, &pool);
+                b.render(&cam, &items, &[], &textures, &pool);
+                assert!(a.color == b.color, "{w}x{h}, camera {k}: colour");
+                assert!(a.depth.iter().zip(&b.depth).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}, camera {k}: depth");
+            }
+        }
+    }
 
     /// The C kernel gives exactly the triangles of the scalar path, in
     /// order, on real terrain: near-plane crossings, water and LOD included.

@@ -11,3 +11,5 @@ kbx_voxel = { path = "../kbx_voxel" }
 kbx_render = { path = "../kbx_render" }
 kbx_native = { path = "../kbx_native" }
 kbx_audio = { path = "../kbx_audio" }
+kbx_math = { path = "../kbx_math" }
+kbx_jobs = { path = "../kbx_jobs" }

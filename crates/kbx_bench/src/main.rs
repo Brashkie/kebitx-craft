@@ -11,7 +11,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use kbx_render::Textures;
-use kbx_render::span::{Attr, Shading, span_avx2, span_scalar};
+use kbx_render::span::{Attr, Shading, span_scalar};
 use kbx_render::texture::{Slot, TEX_STRIDE};
 use kbx_voxel::chunk::Column;
 use kbx_voxel::light::Region;
@@ -98,10 +98,6 @@ fn main() {
     };
     let scalar = run(&mut |c, d| span_scalar(c, d, start, step, &s));
     println!("span shader scalar (Rust)            {scalar:>9.2} ns/px");
-    if kbx_render::Renderer::simd_supported() {
-        let simd = run(&mut |c, d| unsafe { span_avx2(c, d, start, step, &s) });
-        println!("span shader AVX2 (Rust intrinsics)   {simd:>9.2} ns/px");
-    }
     round5();
     let src = vec![7u32; 960];
     let mut dst = vec![0u32; 1280];
@@ -111,6 +107,7 @@ fn main() {
         }
     });
     println!("scale 540 rows 960 -> 1280 (ASM)     {us:>9.1} us");
+    raster_profile();
 }
 
 /// xorshift32
@@ -181,4 +178,58 @@ fn round5() {
         black_box(kbx_voxel::persist::compress(black_box(&col.blocks)));
     });
     println!("RLE compress a 32 KB column (Rust)   {us:>9.2} us");
+}
+
+/// Rasterizing whole frames of real terrain, one thread.
+fn raster_profile() {
+    use kbx_math::Vec3;
+    use kbx_render::{Camera, DrawItem, Renderer};
+    let g = WorldGen::new(1337);
+    let mut meshes = Vec::new();
+    for cz in -7..=7i32 {
+        for cx in -7..=7i32 {
+            let cols: Vec<Column> = (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
+            let lod = (cx * cx + cz * cz > 25) as u8;
+            meshes.push((cx, cz, lod, mesh_column(std::array::from_fn(|i| &cols[i]), lod)));
+        }
+    }
+    meshes.sort_by_key(|m| m.0 * m.0 + m.1 * m.1);
+    let mut items = Vec::new();
+    for (cx, cz, lod, m) in &meshes {
+        for (sy, quads) in m.sections.iter().enumerate() {
+            let min = Vec3::new(*cx as f32 * 16.0, sy as f32 * 16.0, *cz as f32 * 16.0);
+            items.push(DrawItem { quads, origin: min, scale: (1 << lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) });
+        }
+    }
+    let cams: Vec<Camera> = (0..16)
+        .map(|k| Camera {
+            pos: Vec3::new(8.3 + k as f32, [51.0, 75.0, 60.0, 30.0][k % 4], 7.9 - k as f32 * 0.5),
+            yaw: k as f32 * 0.7,
+            pitch: (k % 5) as f32 * 0.2 - 0.5,
+            fov_y: 1.2,
+        })
+        .collect();
+    let textures = Textures::generate();
+    let pool = kbx_jobs::JobPool::new(0);
+    let frame = |r: &mut Renderer, c: &Camera| {
+        r.render(c, &items, &[], &textures, &pool);
+        r.stats.raster_ms as f64 * 1000.0
+    };
+    for (w, h) in [(960, 540), (1280, 720)] {
+        for simd in [false, true] {
+            let mut r = Renderer::new(w, h);
+            r.grading = false;
+            if r.set_simd(simd) != simd {
+                continue;
+            }
+            let mut total = 0.0;
+            for c in &cams {
+                let mut t: Vec<f64> = (0..15).map(|_| frame(&mut r, c)).collect();
+                t.sort_by(f64::total_cmp);
+                total += t[t.len() / 2];
+            }
+            let name = if simd { "Rust AVX2" } else { "scalar" };
+            println!("raster {w}x{h}, per view ({name:<9}) {:>9.1} us", total / cams.len() as f64);
+        }
+    }
 }

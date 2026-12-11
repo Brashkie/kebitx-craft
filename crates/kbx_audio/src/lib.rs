@@ -6,9 +6,18 @@ pub mod synth;
 #[cfg(windows)]
 #[path = "winmm.rs"]
 mod device;
-#[cfg(not(windows))]
-#[path = "silent.rs"]
+#[cfg(target_os = "linux")]
+#[path = "pulse.rs"]
 mod device;
+// Pure protocol code: also built for tests on every system.
+#[cfg(any(target_os = "linux", test))]
+mod pulseproto;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("kbx_audio implements Windows (winmm) and Linux (PulseAudio protocol).");
+
+/// The sound system this build talks to.
+pub use device::BACKEND;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

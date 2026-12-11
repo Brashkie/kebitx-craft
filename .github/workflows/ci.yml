@@ -1,6 +1,7 @@
 # Kebitx Craft CI: builds and tests on every push to main and every pull
 # request, on Windows and Linux. Linux also plays the game on a virtual X
-# server: the window, the keyboard and a clean exit are checked for real.
+# server and a virtual sound card: the window, the keyboard, the sound and a
+# clean exit are checked for real.
 name: CI
 
 on:
@@ -78,10 +79,10 @@ jobs:
         run: cargo test --release --workspace
 
       # Test tools only: the game itself links nothing but libc.
-      - name: Install the virtual X server
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick
+      - name: Install a virtual X server and sound server
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick pulseaudio pulseaudio-utils
 
-      - name: Play under Xvfb
+      - name: Play on virtual hardware
         run: bash .github/linux-smoke.sh
 
       - name: Keep the screenshots

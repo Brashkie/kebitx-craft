@@ -3,6 +3,8 @@
 
 use std::ffi::c_void;
 
+pub const BACKEND: &str = "winmm";
+
 type HWaveOut = *mut c_void;
 
 const WAVE_MAPPER: u32 = 0xFFFF_FFFF;

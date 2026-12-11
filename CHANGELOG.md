@@ -6,6 +6,30 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.5.0] - 2026-12-11
+
+Hasta un 24% más de FPS, y sonido en Linux.
+
+### Rendimiento
+Binarios portables de la 1.4 y la 1.5, alternados (4 ejecuciones de cada uno):
+- 960×540 · 8 chunks: **+14%** (370 → 421 FPS).
+- 1280×720 · 16 chunks: **+24%** (155 → 192 FPS); 1% low de ~107 a ~126.
+- El motivo: el 73% de los triángulos de cada vista quedaba tapado y aun así se preparaba. Un **mapa de profundidad grueso** (la más lejana de cada bloque de 8×8 píxeles) los descarta antes.
+- La imagen y las profundidades son idénticas, bit a bit, a las del rasterizador escalar.
+
+### Añadido
+- **Sonido en Linux:** el protocolo nativo de PulseAudio hablado por su socket Unix, sin `libpulse` (`pulse.rs`, y `pulseproto.rs` con la parte pura). PipeWire ofrece el mismo protocolo. Sin servidor de sonido, el juego sigue en silencio.
+- **CI:** la prueba en Linux usa también una tarjeta de sonido virtual, **graba lo que suena** y comprueba que al abrir el menú se oye el clic.
+- **Tests (47 en total):** fotogramas completos del rasterizador AVX2 contra el escalar (con LOD, niebla, sin mipmaps y anchos que no son múltiplos de 8); mensajes de PulseAudio, también truncados.
+
+### Competición de lenguajes
+- **Ronda 10, raster por franjas → Rust:** C iba entre un 1% y un 10% por delante, sin llegar al 5% de forma estable; Zig perdía por un 50%. Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Cambiado
+- El shader de spans AVX2 desaparece: el nuevo rasterizador por franjas lo incluye.
+
+---
+
 ## [1.4.0] - 2026-12-11
 
 API de mods y geometría del render en C.

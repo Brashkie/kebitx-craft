@@ -4,6 +4,8 @@
 //! on the CPU across all cores, into a framebuffer the platform layer blits.
 
 pub mod raster;
+#[cfg(target_arch = "x86_64")]
+mod band;
 pub mod post;
 pub mod span;
 pub mod texture;

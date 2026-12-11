@@ -160,13 +160,40 @@ Terreno real (121 columnas, con LOD), 24 cámaras. Los cuatro dan los mismos 248
 
 **En el juego**, alternando los binarios portables de la 1.3 y la 1.4: la geometría baja de 0,33 a 0,22 ms a 960×540 (**+3,5–4,5% de FPS**) y de 1,41 a 1,21 ms a 1280×720 con 16 chunks (+2,7%). Es menos de lo que sugiere el ×2,3 porque la fase incluye también repartir los triángulos por franjas de pantalla y escribirlos en memoria.
 
+### Ronda 10: el raster por franjas (v1.5)
+
+Lo más caro de cada frame. Fue la ronda con más vueltas, y la lección es que **la mejora estaba en el algoritmo, no en el lenguaje**.
+
+**Primer intento: preparar las constantes una sola vez.** Un kernel que dibuja una franja entera en lugar de fila a fila. Mismos píxeles y profundidades, bit a bit; µs por vista, 16 vistas, un hilo:
+
+| Candidato | 960×540 | 1280×720 |
+|---|---:|---:|
+| 🦀 Rust (titular) | 6.445–6.499 | 9.375–9.773 |
+| 🦀 Rust por franjas | 6.393–6.467 | 9.426–9.563 |
+| 🔧 C por franjas | 6.090–6.151 | 8.972–9.278 |
+| ⚡ Zig por franjas | 9.683–9.888 | 14.144–14.913 |
+
+Apenas nada: la hipótesis era falsa. Contar el trabajo lo explicó: por vista hay ~22.000 triángulos y **solo el 27% deja algún píxel**. El resto queda detrás del terreno ya dibujado.
+
+**Segundo intento: descartar antes.** Un mapa de profundidad grueso guarda, para cada bloque de 8×8 píxeles, la profundidad más lejana. Un triángulo que queda detrás de todos sus bloques se salta sin prepararlo. El mínimo se recalcula solo cuando hace falta: como las profundidades solo crecen, un valor antiguo sigue siendo válido.
+
+| Candidato | 960×540 | 1280×720 |
+|---|---:|---:|
+| 🦀 Rust (titular) | 6.280–6.292 | 9.170–9.593 |
+| 🦀 **Rust, con descarte** | 4.626–4.751 | 7.013–7.789 |
+| 🔧 C, con descarte | 4.428–4.690 | 6.698–7.070 |
+
+⚖️ **Se queda Rust.** C va entre un 1% y un 10% por delante según la ejecución, sin alcanzar el 5% de forma estable (regla 4). Zig no pasó al segundo intento: sin lecturas ni escrituras con máscara, perdía por un 50% en la parte común. Se borraron C, Zig y el shader AVX2 anterior.
+
+**En el juego**, alternando la 1.4 y la 1.5: **+14% de FPS** a 960×540 (370 → 421) y **+24%** a 1280×720 con 16 chunks (155 → 192).
+
 ---
 
 ## Dónde vive hoy cada lenguaje
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, shader de spans AVX2 (intrínsecos), nubes, mezclador de audio | `crates/*` |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
 | 🔧 **C** | Geometría del render, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
 | ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/crc32.S`, `asm/scale.S` |
@@ -174,7 +201,7 @@ Terreno real (121 columnas, con LOD), 24 cámaras. Los cuatro dan los mismos 248
 ## Próxima ronda
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Preparación de triángulos en el raster:** lo más caro del frame (~4,3 ms a 1280×720 con 16 chunks). Los triángulos son pequeños, así que pesa más calcular sus bordes y pendientes que pintar píxeles.
+- **Descarte en la geometría:** tres de cada cuatro triángulos se transforman para nada. Descartar secciones enteras tapadas por el frame anterior ahorraría también esa fase.
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
 
 ## Reproducir

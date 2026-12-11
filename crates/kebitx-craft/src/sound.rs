@@ -36,8 +36,8 @@ impl Sfx {
         Sfx { audio, walked: 0.0, was_in_water: false }
     }
 
-    pub fn describe(&self) -> &'static str {
-        if self.audio.is_some() { "winmm 44.1 kHz, synthesised" } else { "off (muted, or no audio device)" }
+    pub fn describe(&self) -> String {
+        if self.audio.is_some() { format!("{} 44.1 kHz stereo, synthesised", kbx_audio::BACKEND) } else { "off (muted, or no audio device)".into() }
     }
 
     pub fn play(&self, s: Sound, gain: f32) {
