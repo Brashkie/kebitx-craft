@@ -6,6 +6,7 @@ mod entity;
 mod hud;
 mod inventory;
 mod menu;
+mod mods;
 mod netplay;
 mod player;
 mod png;
@@ -52,6 +53,7 @@ struct Config {
     no_clouds: bool,
     no_grading: bool,
     mute: bool,
+    no_mods: bool,
     sound_test: Option<String>,
     /// `--dist` was given (it then overrides the saved setting).
     dist_set: bool,
@@ -87,6 +89,7 @@ fn parse_args() -> Config {
         no_clouds: false,
         no_grading: false,
         mute: false,
+        no_mods: false,
         sound_test: None,
         dist_set: false,
         lod: None,
@@ -106,7 +109,7 @@ fn parse_args() -> Config {
             "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
              \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
-             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--mute]\n\
+             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--mute] [--no-mods]\n\
              \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
@@ -120,6 +123,7 @@ fn parse_args() -> Config {
             "--no-clouds" => Some(&mut c.no_clouds),
             "--no-grading" => Some(&mut c.no_grading),
             "--mute" => Some(&mut c.mute),
+            "--no-mods" => Some(&mut c.no_mods),
             "--no-save" => Some(&mut c.no_save),
             "--creative" => Some(&mut c.creative),
             "--server" => Some(&mut c.server),
@@ -237,16 +241,17 @@ impl Ui {
     }
 }
 
-/// Local chat commands (never sent to the server).
-fn chat_command(cmd: &str, ui: &mut Ui, seed: u32, pos: Vec3, time: f32) {
-    let line = match cmd.split_whitespace().next().unwrap_or("") {
-        "/help" => "commands: /help /seed /pos /time".to_string(),
+/// Built-in chat commands (never sent to the server). `None` if unknown.
+fn chat_command(cmd: &str, mods: &mods::Mods, seed: u32, pos: Vec3, time: f32) -> Option<String> {
+    Some(match cmd.split_whitespace().next().unwrap_or("") {
+        "/help" => "commands: /help /seed /pos /time /mods".to_string(),
         "/seed" => format!("seed: {seed}"),
         "/pos" => format!("position: {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z),
         "/time" => format!("time: {}", daycycle::clock(time)),
-        other => format!("unknown command {other} (try /help)"),
-    };
-    ui.log(line, netplay::CHAT_EVENT);
+        "/mods" if mods.names().is_empty() => "no mods loaded".to_string(),
+        "/mods" => format!("mods: {}", mods.names().join(", ")),
+        _ => return None,
+    })
 }
 
 fn main() {
@@ -451,6 +456,32 @@ fn main() {
         }
     };
 
+    // What the mods may touch, borrowed for one call.
+    macro_rules! host {
+        () => {
+            mods::Host {
+                world: &mut world,
+                inv: &mut inv,
+                herd: &mut herd,
+                time: &mut time_of_day,
+                pos: player.pos,
+                eye: player.eye(),
+                dir: cam.forward(),
+                sfx: &sfx,
+                lines: Vec::new(),
+            }
+        };
+    }
+    // Mods: local worlds only (a server would reject their changes), and
+    // never in benchmarks.
+    let mut mod_lines: Vec<String> = Vec::new();
+    let mut game_mods = mods::Mods::default();
+    if online.is_none() && !bench && !cfg.no_mods {
+        let mut h = host!();
+        game_mods = mods::Mods::load(std::path::Path::new("mods"), &mut h);
+        mod_lines = h.lines;
+    }
+
     while window.pump() {
         let now = Instant::now();
         let real_dt = (now - last).as_secs_f32();
@@ -473,7 +504,16 @@ fn main() {
                         open = false;
                         if let Some(text) = kbx_net::protocol::clean_chat(&line) {
                             if text.starts_with('/') {
-                                chat_command(&text, &mut ui, seed, player.pos, time_of_day);
+                                match chat_command(&text, &game_mods, seed, player.pos, time_of_day) {
+                                    Some(line) => ui.log(line, netplay::CHAT_EVENT),
+                                    None => {
+                                        let mut h = host!();
+                                        if !game_mods.command(&mut h, &text) {
+                                            h.lines.push("unknown command (try /help)".into());
+                                        }
+                                        mod_lines.append(&mut h.lines);
+                                    }
+                                }
                             } else if let Some(o) = &mut online {
                                 o.chat(&text);
                             } else {
@@ -695,6 +735,9 @@ fn main() {
                     if breaking && target != BEDROCK {
                         world.set_block(x, y, z, block::AIR);
                         sfx.broke(target);
+                        let mut h = host!();
+                        game_mods.block_broken(&mut h, [x, y, z], target);
+                        mod_lines.append(&mut h.lines);
                         if let Some(o) = &mut online {
                             o.edit([x, y, z], block::AIR);
                         }
@@ -709,6 +752,9 @@ fn main() {
                             if !player.overlaps_block(px, py, pz) && world.set_block(px, py, pz, b) {
                                 inv.consume_held();
                                 sfx.placed(b);
+                                let mut h = host!();
+                                game_mods.block_placed(&mut h, [px, py, pz], b);
+                                mod_lines.append(&mut h.lines);
                                 if let Some(o) = &mut online {
                                     o.edit([px, py, pz], b);
                                 }
@@ -734,6 +780,14 @@ fn main() {
             if ui.message_time <= 0.0 {
                 ui.say("");
             }
+        }
+        if dt > 0.0 {
+            let mut h = host!();
+            game_mods.tick(&mut h, dt);
+            mod_lines.append(&mut h.lines);
+        }
+        for line in mod_lines.drain(..) {
+            ui.log(line, netplay::CHAT_EVENT);
         }
         ui.message_time -= dt;
         ui.blink += dt;
@@ -884,6 +938,7 @@ fn main() {
         }
     }
 
+    game_mods.shutdown(&mut host!());
     save_everything(&mut world, &player, &cam, &inv, time_of_day);
     if let Some(o) = &mut online {
         o.disconnect();

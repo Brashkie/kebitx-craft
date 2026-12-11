@@ -1,0 +1,73 @@
+# 🧩 Mods para Kebitx Craft
+
+Un mod es una **biblioteca nativa** (`.dll` en Windows, `.so` en Linux) que exporta una sola función C. Sirve cualquier lenguaje que sepa hacer eso: aquí hay un ejemplo en cada uno de los cuatro del motor.
+
+| Ejemplo | Lenguaje | Qué hace |
+|---|---|---|
+| [`builder.c`](examples/builder.c) | 🔧 C | `/sphere RADIO [BLOQUE]` construye una esfera hueca donde miras |
+| [`town_crier.zig`](examples/town_crier.zig) | ⚡ Zig | Anuncia el amanecer y la puesta de sol |
+| [`shepherd.rs`](examples/shepherd.rs) | 🦀 Rust | `/herd N` llama a N musguitos |
+| [`lucky_miner.S`](examples/lucky_miner.S) | ⚙️ ASM | Cada 10 bloques rotos, encuentras una lámpara |
+
+> ⚠️ **Un mod es código nativo, con los mismos permisos que cualquier programa tuyo.** No hay aislamiento. Instala solo mods de gente en la que confíes, o mejor, compílalos tú.
+
+## Instalar
+
+Crea una carpeta `mods` en el directorio **desde el que arrancas el juego** y copia dentro la biblioteca. Se cargan por orden alfabético; `/mods` en el chat los lista y `--no-mods` los desactiva.
+
+Los mods funcionan solo en **mundos locales**: no se cargan al conectarse a un servidor, ni en el servidor dedicado, ni en los benchmarks.
+
+## Compilar los ejemplos
+
+Desde la raíz del proyecto, con la carpeta `mods` ya creada.
+
+**Windows**
+```powershell
+zig cc -shared -O2 -o mods/builder.dll modding/examples/builder.c
+zig cc -shared -o mods/lucky_miner.dll modding/examples/lucky_miner.S
+zig build-lib -dynamic -lc -O ReleaseSafe -I modding "-femit-bin=mods/town_crier.dll" modding/examples/town_crier.zig
+rustc --edition 2024 -O --crate-type cdylib -o mods/shepherd.dll modding/examples/shepherd.rs
+```
+
+**Linux**
+```sh
+zig cc -shared -fPIC -O2 -o mods/builder.so modding/examples/builder.c
+zig cc -shared -fPIC -o mods/lucky_miner.so modding/examples/lucky_miner.S
+zig build-lib -dynamic -lc -O ReleaseSafe -I modding -femit-bin=mods/town_crier.so modding/examples/town_crier.zig
+rustc --edition 2024 -O --crate-type cdylib -o mods/shepherd.so modding/examples/shepherd.rs
+```
+
+Un test del proyecto compila los cuatro con estas mismas opciones, los carga y comprueba lo que hacen.
+
+## Escribir el tuyo
+
+La referencia completa es [`kebitx_mod.h`](kebitx_mod.h). El mod más pequeño posible:
+
+```c
+#include "kebitx_mod.h"
+
+static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); }
+
+KBX_EXPORT const KbxMod *kbx_mod(void) {
+    static const KbxMod mod = {.api_version = KBX_API_VERSION, .name = "hola", .init = hello};
+    return &mod;
+}
+```
+
+**El juego te avisa de** (todo es opcional):
+
+| Función | Cuándo |
+|---|---|
+| `init` / `shutdown` | Al cargar el mundo / al salir |
+| `tick` | Cada frame en que el mundo avanza (no en pausa) |
+| `command` | Una línea del chat que empieza por `/` y el juego no conoce |
+| `block_broken` / `block_placed` | El jugador rompe / coloca un bloque |
+
+**Y tú puedes:** leer y cambiar bloques, saber dónde está y qué mira el jugador, darle objetos, cambiar la hora, hacer aparecer musguitos, escribir en el chat y reproducir sonidos.
+
+**Reglas**
+- `KbxApi` solo es válido **durante la llamada** que lo recibe: no lo guardes.
+- Todo ocurre en el hilo principal. Un `tick` lento baja los FPS.
+- El juego rechaza los bloques inexistentes, las alturas imposibles y la capa 0 (devuelve 0), pero no puede protegerse de un puntero inválido: eso lo cierra.
+
+**Compatibilidad:** `api_version` debe coincidir con la del juego; si no, el mod se rechaza con un aviso. Las funciones nuevas se añaden siempre al final de `KbxApi`, así que un mod de la versión 1 seguirá funcionando mientras esta no cambie.

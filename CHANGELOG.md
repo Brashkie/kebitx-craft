@@ -6,6 +6,35 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.4.0] - 2026-12-11
+
+API de mods y geometría del render en C.
+
+### Añadido
+- **API de mods, versión 1** ([modding/kebitx_mod.h](modding/kebitx_mod.h), guía en [modding/README.md](modding/README.md)):
+  - Un mod es una biblioteca nativa que exporta una función C; se carga desde la carpeta `mods`, solo en mundos locales.
+  - Avisos al mod: inicio, fin, cada frame, comandos del chat y bloques rotos o colocados por el jugador.
+  - Funciones para el mod: leer y cambiar bloques, posición y mirada del jugador, objetos, hora, musguitos, chat y sonidos.
+  - Los mods con otra versión de la API, o dañados, se rechazan con un aviso sin parar el juego.
+- **Cuatro mods de ejemplo**, uno por lenguaje: C, Zig, Rust y ensamblador x86-64 (la misma fuente para Windows y Linux).
+- **Carga de bibliotecas** propia en `kbx_platform` (`LoadLibraryW` / `dlopen`).
+- `/mods` en el chat y `--no-mods`.
+- Las releases incluyen la carpeta `modding`.
+- **Tests (45 en total):** los cuatro mods de ejemplo se compilan, se cargan y se usan; la geometría en C da los mismos triángulos que el camino escalar, con recortes, agua y LOD.
+
+### Competición de lenguajes
+- **Ronda 9, geometría del render → C:** ×2,3 sobre el Rust anterior, ×1,2 sobre Rust SSE y ×1,09 sobre Zig, con triángulos idénticos. Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Rendimiento
+Binarios portables de la 1.3 y la 1.4, alternados:
+- 960×540 · 8 chunks: **+3,5–4,5% de FPS** en dos tandas (385 → 403 y 360 → 373).
+- 1280×720 · 16 chunks: **+2,7%** (153 → 158).
+
+### Cambiado
+- Las releases compilan las partes en C y Zig para x86-64-v2, como las de Rust (antes, para el nivel básico).
+
+---
+
 ## [1.3.0] - 2026-12-11
 
 Linux, con X11 hablado directamente, y las rondas 7 y 8 de la competición.

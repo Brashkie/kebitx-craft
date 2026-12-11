@@ -143,6 +143,23 @@ X11 no escala imágenes: cada frame se amplía en la CPU a la ventana. Ruta nuev
 
 ✅ **ASM ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar.** Al ampliar, 8 píxeles de salida salen siempre de 8 píxeles vecinos como mucho: una carga y un `vpermd` sustituyen 8 lecturas, sin *gather*. Zig no tiene una permutación con índices calculados en ejecución (`@shuffle` exige una máscara conocida al compilar). El bucle escalar de Rust queda como reserva para reducir la imagen y para CPUs sin AVX2.
 
+### Ronda 9: geometría del render (v1.4)
+
+Convertir los quads comprimidos de 16 bytes en triángulos de pantalla: transformar, descartar, proyectar y calcular el nivel de mipmap. La idea común a los tres retadores: un quad tiene **4 esquinas, justo lo que cabe en un registro SSE**, así que las 4 se calculan a la vez. Los raros quads que cruzan el plano cercano los recorta Rust, en su sitio dentro del orden.
+
+Terreno real (121 columnas, con LOD), 24 cámaras. Los cuatro dan los mismos 248.874 triángulos, bit a bit y en el mismo orden. Un hilo, tres ejecuciones:
+
+| Candidato | µs | Frente al titular |
+|---|---:|---:|
+| 🦀 Rust escalar (titular) | 16.609–16.938 | — |
+| 🦀 Rust, intrínsecos SSE (regla 3) | 8.701–8.716 | ×1,9 |
+| ⚡ Zig, `@Vector(4, f32)` | 7.912–7.982 | ×2,1 |
+| 🔧 **C, vectores de clang** | **7.240–7.268** | **×2,3** |
+
+✅ **C** (Zig y Rust SSE borrados; el escalar queda para el recorte y para los quads sueltos de entidades).
+
+**En el juego**, alternando los binarios portables de la 1.3 y la 1.4: la geometría baja de 0,33 a 0,22 ms a 960×540 (**+3,5–4,5% de FPS**) y de 1,41 a 1,21 ms a 1280×720 con 16 chunks (+2,7%). Es menos de lo que sugiere el ×2,3 porque la fase incluye también repartir los triángulos por franjas de pantalla y escribirlos en memoria.
+
 ---
 
 ## Dónde vive hoy cada lenguaje
@@ -151,13 +168,13 @@ X11 no escala imágenes: cada frame se amplía en la CPU a la ventana. Ruta nuev
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, shader de spans AVX2 (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/light.c`, `c/post.c` |
+| 🔧 **C** | Geometría del render, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
 | ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Geometría del render:** 1,3 ms por frame a 1280×720 con 16 chunks (transformar, recortar y clasificar ~107.000 quads); retador en Zig con los quads por lotes.
+- **Preparación de triángulos en el raster:** lo más caro del frame (~4,3 ms a 1280×720 con 16 chunks). Los triángulos son pequeños, así que pesa más calcular sus bordes y pendientes que pintar píxeles.
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
 
 ## Reproducir

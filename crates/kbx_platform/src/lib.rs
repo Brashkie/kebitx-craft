@@ -6,6 +6,7 @@
 #[cfg(not(any(windows, target_os = "linux")))]
 compile_error!("kbx_platform implements Windows (Win32) and Linux (X11).");
 
+mod library;
 #[cfg(windows)]
 mod win32;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,7 @@ mod x11;
 #[cfg(any(target_os = "linux", test))]
 mod xproto;
 
+pub use library::Library;
 #[cfg(windows)]
 pub use win32::{Window, process_memory};
 #[cfg(target_os = "linux")]

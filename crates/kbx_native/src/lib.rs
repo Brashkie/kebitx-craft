@@ -251,3 +251,81 @@ pub mod blit {
         }
     }
 }
+
+/// Geometry: compressed quads to screen-space triangles (C, round 9 winner:
+/// x2.3 over scalar Rust).
+pub mod geom {
+    /// Camera, screen and section, as the kernels read them.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GeomCtx {
+        pub pos: [f32; 3],
+        pub r: [f32; 3],
+        pub u: [f32; 3],
+        pub f: [f32; 3],
+        pub fpx: f32,
+        pub cx: f32,
+        pub cy: f32,
+        pub tan_x: f32,
+        pub tan_y: f32,
+        pub w: f32,
+        pub h: f32,
+        pub mip_scale: f32,
+        pub origin: [f32; 3],
+        pub scale: f32,
+        /// 1 for water blocks, by block id.
+        pub water: &'static [u8; 256],
+        pub face_shade: [u16; 6],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq)]
+    pub struct Vert {
+        pub x: f32,
+        pub y: f32,
+        pub iw: f32,
+        pub uw: f32,
+        pub vw: f32,
+        pub sw: f32,
+        pub bw: f32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tri {
+        pub v: [Vert; 3],
+        /// Texels per pixel at view depth 1 (mip selection), 0 = mips off.
+        pub lod_k: f32,
+        pub tex: u16,
+        pub shade: u16,
+        /// Inclusive range of pixel rows covered.
+        pub y0: i16,
+        pub y1: i16,
+    }
+
+    unsafe extern "C" {
+        fn kbx_geom(c: *const GeomCtx, q: *const [u8; 16], n: usize, o: *mut Tri, on: *mut usize, w: *mut Tri, wn: *mut usize) -> usize;
+    }
+
+    /// Appends the triangles of `quads` (16-byte `kbx_voxel::Quad`s) in
+    /// order, water to its own list. Returns how many quads were processed:
+    /// fewer than all means the next one crosses the near plane, and the
+    /// caller must clip it and continue after it.
+    ///
+    /// # Safety
+    /// Every quad's face (byte 5) must be in 0..=5.
+    pub unsafe fn setup(c: &GeomCtx, quads: &[[u8; 16]], out: &mut Vec<Tri>, water: &mut Vec<Tri>) -> usize {
+        debug_assert!(quads.iter().all(|q| q[5] < 6));
+        out.reserve(quads.len() * 2);
+        water.reserve(quads.len() * 2);
+        let (mut no, mut nw) = (out.len(), water.len());
+        // SAFETY: a quad makes at most two triangles and both vectors have
+        // room for them; the kernel initialises every triangle it counts.
+        unsafe {
+            let done = kbx_geom(c, quads.as_ptr(), quads.len(), out.as_mut_ptr(), &mut no, water.as_mut_ptr(), &mut nw);
+            out.set_len(no);
+            water.set_len(nw);
+            done
+        }
+    }
+}

@@ -19,7 +19,7 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.3.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.4.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -90,6 +90,20 @@ Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de pu
 
 ---
 
+## 🧩 Mods
+
+Un mod es una biblioteca nativa con una interfaz C, así que se escribe en **cualquiera de los cuatro lenguajes del motor**. Hay un ejemplo de cada uno: una esfera con `/sphere` en C, un pregonero en Zig, un pastor de musguitos en Rust y un minero con suerte en ensamblador.
+
+```c
+static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); }
+```
+
+Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos y cambiar la hora. Se copian en la carpeta `mods` y funcionan en mundos locales.
+
+📄 Guía, ejemplos e instrucciones en **[modding/README.md](modding/README.md)**.
+
+---
+
 ## 🌐 Multijugador
 
 <img src="docs/images/multiplayer.png" alt="Otro jugador visto en línea, con su nombre encima" width="100%">
@@ -109,7 +123,7 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
   - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `save` y `stop`).
 - **Solo viaja lo necesario:** el terreno es determinista a partir de la semilla, así que el servidor envía **únicamente las columnas modificadas**, comprimidas con el formato `.kbxc` (~1–3 KB cada una). Todo lo demás lo genera cada cliente.
 - **Jugadores visibles:** avatar con cabeza, cuerpo, brazos y piernas que se balancean al caminar, movimiento interpolado, nombre flotante y hora del día sincronizada.
-- **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos` y `/time`.
+- **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos`, `/time` y `/mods`.
 - **Probado de punta a punta:** un test arranca un servidor real y tres clientes sobre TCP local y comprueba entradas y salidas, nombres duplicados, ediciones compartidas, correcciones, posiciones, chat, el límite de spam y la entrega de columnas modificadas a quien entra tarde.
 
 ---
@@ -158,6 +172,7 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
 | Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
+| Geometría del render | 🔧 **C** | ×2,3 sobre el Rust anterior, ×1,2 sobre Rust SSE, ×1,09 sobre Zig |
 | Luz por vértice y AO | ⚡ **Zig** | ×1,2 sobre Rust; C muy cerca |
 | Escalador de ventana (Linux) | ⚙️ **ASM** (`vpermd`) | ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar |
 | Compresión RLE | 🦀 **Rust** | empate con C, Zig y ASM AVX2; ×4,3 sobre la versión anterior |
@@ -196,7 +211,7 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (luz, gradación) y **ASM** (CRC-32, escalador), todos compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación) y **ASM** (CRC-32, escalador), todos compilados con el toolchain de Zig |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo y FFI a `winmm` |
@@ -280,6 +295,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.1 | 386 / 200 | 163 / 110 | Ronda 5 (CRC en ASM ×50, gradación en C), criaturas en línea, estéreo |
 | 1.2 | = 1.1 | = 1.1 | Ronda 6 (RLE ×4,3 en Rust), CI y releases automáticas |
 | 1.3 | = 1.2 | = 1.2 | Linux, ronda 7 (luz por vértice en Zig), ronda 8 (escalador en ASM) |
+| 1.4 | +3,5–4,5% | +2,7% | Ronda 9 (geometría en C), API de mods |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -305,7 +321,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 43 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 45 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -346,6 +362,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
 | `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
 | `--mute` | Sin sonido |
+| `--no-mods` | No cargar los mods de la carpeta `mods` |
 | `--sound-test FILE.wav` | Escribe todos los sonidos sintetizados en un WAV y sale |
 | `--bench N` | Benchmark reproducible de N frames (no guarda, salvo que se pase `--world`) |
 | `--shot FILE.png` | Con `--bench`, captura del último frame |
@@ -371,14 +388,16 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.1**: Ronda 5 de la competición (CRC-32 en ASM, gradación en C), criaturas en el multijugador simuladas por el servidor, sonido estéreo con panorama
 - [x] **1.2**: Ronda 6 (compresión RLE), CI en Windows y Linux, releases automáticas por tag
 - [x] **1.3**: Linux con X11 directo por socket, sin `libX11`; ronda 7 (luz por vértice en Zig) y ronda 8 (escalador en ASM)
-- [ ] **1.4**: API de extensiones
-- [ ] **Más adelante**: más fauna; sonido en Linux; ronda 9 (geometría del render en Zig por lotes)
+- [x] **1.4**: API de mods en C, Zig, Rust y ASM; ronda 9 (geometría del render en C, ×2,3)
+- [ ] **1.5**: Sonido en Linux; ronda 10 (preparación de triángulos en el raster)
+- [ ] **Más adelante**: más fauna; mods en el servidor dedicado
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
+- **Mods:** son código nativo sin aislamiento, y solo funcionan en mundos locales.
 - **Linux:**
   - Todavía sin sonido.
   - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.

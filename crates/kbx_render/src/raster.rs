@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use kbx_jobs::{JobPool, SyncPtr};
 use kbx_math::Vec3;
 use kbx_voxel::Quad;
+use kbx_native::geom::{GeomCtx, Tri, Vert};
 use kbx_voxel::mesh::FACE_NORMALS;
 
 use crate::span::{Attr, LightColors, Shading, span_blend, span_scalar};
@@ -87,29 +88,6 @@ struct ClipVert {
     /// Sky and block light, 0..=255.
     ls: f32,
     lb: f32,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Vert {
-    x: f32,
-    y: f32,
-    iw: f32,
-    uw: f32,
-    vw: f32,
-    sw: f32,
-    bw: f32,
-}
-
-#[derive(Clone, Copy)]
-struct Tri {
-    v: [Vert; 3],
-    /// Texels per pixel at view depth 1 (mip selection), 0 = mips off.
-    lod_k: f32,
-    tex: u16,
-    shade: u16,
-    /// Inclusive range of pixel rows covered.
-    y0: i16,
-    y1: i16,
 }
 
 struct View {
@@ -427,7 +405,7 @@ impl Renderer {
                 }
                 for item in &visible[bounds[t]..bounds[t + 1]] {
                     let origin = [item.origin.x, item.origin.y, item.origin.z];
-                    setup_quads(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
+                    setup_batch(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
                 }
                 // Binning: record every band each triangle touches, so a band
                 // only visits its own triangles.
@@ -647,6 +625,62 @@ fn clip_near(input: &[ClipVert], out: &mut [ClipVert; 8]) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
+static WATER: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = kbx_voxel::block::is_water(i as u8) as u8;
+        i += 1;
+    }
+    t
+};
+
+/// Triangles of a whole section: the C kernel does every quad in front of
+/// the camera; the few that cross the near plane go through the scalar
+/// clipper, in their place in the order.
+fn setup_batch(
+    view: &View,
+    lighting: &Lighting,
+    quads: &[Quad],
+    origin: [f32; 3],
+    scale: f32,
+    out: &mut Vec<Tri>,
+    water: &mut Vec<Tri>,
+) {
+    let v3 = |v: Vec3| [v.x, v.y, v.z];
+    let ctx = GeomCtx {
+        pos: v3(view.pos),
+        r: v3(view.r),
+        u: v3(view.u),
+        f: v3(view.f),
+        fpx: view.fpx,
+        cx: view.cx,
+        cy: view.cy,
+        tan_x: view.tan_x,
+        tan_y: view.tan_y,
+        w: view.w,
+        h: view.h,
+        mip_scale: lighting.mip_scale,
+        origin,
+        scale,
+        water: &WATER,
+        face_shade: lighting.face_shade,
+    };
+    // SAFETY: `Quad` is `repr(C)`, made of 16 `u8`s.
+    let raw: &[[u8; 16]] = unsafe { std::slice::from_raw_parts(quads.as_ptr() as *const [u8; 16], quads.len()) };
+    let mut i = 0;
+    loop {
+        // SAFETY: the mesher only makes faces 0..=5.
+        i += unsafe { kbx_native::geom::setup(&ctx, &raw[i..], out, water) };
+        if i >= quads.len() {
+            break;
+        }
+        setup_quads(view, lighting, &quads[i..i + 1], origin, scale, out, water);
+        i += 1;
+    }
+}
+
+/// One quad at a time, with near-plane clipping.
 fn setup_quads(
     view: &View,
     lighting: &Lighting,
@@ -910,6 +944,39 @@ fn raster_tri(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The C kernel gives exactly the triangles of the scalar path, in
+    /// order, on real terrain: near-plane crossings, water and LOD included.
+    #[test]
+    fn batch_geometry_matches_scalar() {
+        use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
+        let g = WorldGen::new(1337);
+        let (mut clipped, mut wet) = (0, 0);
+        for lod in [0u8, 1] {
+            let mut cols: Vec<_> = (0..9).map(|n| g.generate(n % 3 - 1, n / 3 - 1)).collect();
+            for i in 0..64 {
+                cols[4].set(4 + i % 8, 53, 4 + i / 8, kbx_voxel::block::WATER); // a pool in the air
+            }
+            let mesh = mesh_column(std::array::from_fn(|i| &cols[i]), lod);
+            for k in 0..40 {
+                let pos = Vec3::new(1.3 + (k % 7) as f32 * 2.0, 44.2 + (k % 9) as f32, 3.1 + (k % 5) as f32 * 2.3);
+                let cam = Camera { pos, yaw: k as f32 * 0.8, pitch: (k % 6) as f32 * 0.4 - 1.0, fov_y: 1.2 };
+                let view = View::new(&cam, 960, 540);
+                let lighting = Lighting { mip_scale: if k % 4 == 0 { 0.0 } else { 0.03 }, face_shade: DEFAULT_FACE_SHADE };
+                for (sy, quads) in mesh.sections.iter().enumerate() {
+                    let o = [0.0, sy as f32 * 16.0, 0.0];
+                    let scale = (1 << lod) as f32;
+                    let (mut a, mut b, mut c, mut d) = (vec![], vec![], vec![], vec![]);
+                    setup_quads(&view, &lighting, quads, o, scale, &mut a, &mut b);
+                    setup_batch(&view, &lighting, quads, o, scale, &mut c, &mut d);
+                    assert!(a == c && b == d, "lod {lod}, camera {k}, section {sy}");
+                    wet += b.len();
+                    clipped += a.iter().filter(|t| t.v.iter().any(|v| v.iw == 1.0 / NEAR)).count();
+                }
+            }
+        }
+        assert!(clipped > 0 && wet > 0, "not exercised: clipped {clipped}, water {wet}");
+    }
 
     /// The packed grading pass equals the plain per-channel formula for every
     /// channel value and every vignette weight.

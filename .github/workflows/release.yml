@@ -61,6 +61,7 @@ jobs:
           $dir = "kebitx-craft-$env:GITHUB_REF_NAME-windows-x64"
           New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target/release/kebitx-craft.exe, README.md, CHANGELOG.md, LICENSE $dir
+          Copy-Item -Recurse modding $dir
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower() + "  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
 
@@ -100,7 +101,7 @@ jobs:
         run: |
           dir="kebitx-craft-$GITHUB_REF_NAME-linux-x64"
           mkdir "$dir"
-          cp target/release/kebitx-craft README.md CHANGELOG.md LICENSE "$dir"
+          cp -r target/release/kebitx-craft README.md CHANGELOG.md LICENSE modding "$dir"
           tar -czf "$dir.tar.gz" "$dir"
           sha256sum "$dir.tar.gz" > "$dir.tar.gz.sha256"
 

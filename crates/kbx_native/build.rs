@@ -28,9 +28,15 @@ fn main() {
         t => panic!("kbx_native: unsupported target {t}"),
     };
     // Same CPU baseline as the Rust code: `target-cpu=native` if rustc uses it.
-    let native = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default().contains("target-cpu=native");
-    // (zig cc spells the portable x86-64 baseline `-mcpu=baseline`, not `-march=x86-64`.)
-    let (zig_cpu, cc_arch) = if native { ("native", "-march=native") } else { ("baseline", "-mcpu=baseline") };
+    let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    // (zig cc spells the portable levels `-mcpu=...`, not `-march=x86-64`.)
+    let (zig_cpu, cc_arch) = if flags.contains("target-cpu=native") {
+        ("native", "-march=native")
+    } else if flags.contains("target-cpu=x86-64-v2") {
+        ("x86_64_v2", "-mcpu=x86_64_v2")
+    } else {
+        ("baseline", "-mcpu=baseline")
+    };
 
     // Linux executables are position-independent; Windows needs no flag.
     let pic: &[&str] = if zig_target.contains("linux") { &["-fPIC"] } else { &[] };
@@ -43,6 +49,7 @@ fn main() {
         "zig/vlight.zig",
         "c/light.c",
         "c/post.c",
+        "c/geom.c",
         "asm/abi.h",
         "asm/crc32.S",
         "asm/scale.S",
@@ -67,7 +74,7 @@ fn main() {
 
     // C -> objects -> one archive. `-ffp-contract=off`: clang would otherwise
     // fuse a*b+c into FMA and round differently from the Rust reference.
-    let c_sources = ["light", "post"];
+    let c_sources = ["light", "post", "geom"];
     for name in c_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-O3", cc_arch, "-ffp-contract=off", "-fno-stack-protector", "-c"])
