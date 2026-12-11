@@ -1,5 +1,7 @@
 # 🧩 Mods para Kebitx Craft
 
+> 📄 **¿No programas, o quieres algo rápido y seguro?** Empieza por los [add-ons en JSON](addons/README.md): un archivo de texto que el juego compila a código máquina. Esta página es para los mods nativos, el nivel con control total.
+
 Un mod es una **biblioteca nativa** (`.dll` en Windows, `.so` en Linux) que exporta una sola función C. Sirve cualquier lenguaje que sepa hacer eso: aquí hay un ejemplo en cada uno de los cuatro del motor.
 
 | Ejemplo | Lenguaje | Qué hace |

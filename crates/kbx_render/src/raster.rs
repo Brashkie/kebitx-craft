@@ -249,7 +249,7 @@ pub struct Clouds {
 }
 
 /// Translucency of water, out of 256.
-const WATER_ALPHA: u32 = 150;
+pub(crate) const WATER_ALPHA: u32 = 150;
 
 pub struct Renderer {
     pub width: usize,
@@ -541,7 +541,7 @@ impl Renderer {
                     // indices were made from `out.tris` for this band.
                     unsafe {
                         for out in &done[pass] {
-                            crate::band::draw(&band, &out.tris, &out.bins[b]);
+                            crate::band::draw::<false>(&band, &out.tris, &out.bins[b]);
                         }
                         if pass == 0 {
                             // Which items are hidden behind all this? If a
@@ -563,6 +563,10 @@ impl Renderer {
                                 return;
                             }
                         }
+                        // Translucent water over the finished opaque image.
+                        for out in done.iter().flatten() {
+                            crate::band::draw::<true>(&band, &out.water, &out.water_bins[b]);
+                        }
                     }
                 }
                 if !simd {
@@ -573,13 +577,12 @@ impl Renderer {
                             raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque);
                         }
                     }
-                }
-                // Translucent water over the finished opaque image.
-                for out in done.iter().flatten() {
-                    for &i in &out.water_bins[b] {
-                        let t = &out.water[i as usize];
-                        let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                        raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                    for out in done.iter().flatten() {
+                        for &i in &out.water_bins[b] {
+                            let t = &out.water[i as usize];
+                            let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
+                            raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                        }
                     }
                 }
                 if let Some(cl) = clouds {
@@ -1075,10 +1078,22 @@ mod tests {
             return;
         }
         use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
+        use kbx_voxel::block::{AIR, WATER};
         let g = WorldGen::new(1337);
+        // Terrain with a lake up to height 52.
+        let flooded = |cx, cz| {
+            let mut c = g.generate(cx, cz);
+            for i in 0..256 * 12 {
+                let (x, y, z) = (i % 16, 41 + i / 256, i / 16 % 16);
+                if c.get(x, y, z) == AIR {
+                    c.set(x, y, z, WATER);
+                }
+            }
+            c
+        };
         let mut meshes = Vec::new();
         for (cx, cz) in [(0, 0), (0, 1), (1, 0), (-1, 0), (0, -1), (1, 1), (-1, -1), (2, 1), (1, 2)] {
-            let cols: Vec<_> = (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
+            let cols: Vec<_> = (0..9).map(|n| flooded(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
             meshes.push((cx, cz, mesh_column(std::array::from_fn(|i| &cols[i]), (cx == 2) as u8)));
         }
         let mut items = Vec::new();
@@ -1089,7 +1104,7 @@ mod tests {
             }
         }
         let (textures, pool) = (Textures::generate(), JobPool::new(2));
-        let (mut hidden, mut late) = (0, 0);
+        let (mut hidden, mut late, mut wet) = (0, 0, 0);
         // Widths that are and are not multiples of the 8-pixel tiles.
         for (w, h) in [(320, 200), (333, 187), (5, 9)] {
             let (mut a, mut b) = (Renderer::new(w, h), Renderer::new(w, h));
@@ -1111,11 +1126,12 @@ mod tests {
                 b.render(&cam, &items, &[], &textures, &pool);
                 hidden += a.stats.items_hidden;
                 late += a.stats.items_late;
+                wet += a.lists.iter().flatten().map(|l| l.lock().unwrap().water.len()).sum::<usize>();
                 assert!(a.color == b.color, "{w}x{h}, camera {k}: colour");
                 assert!(a.depth.iter().zip(&b.depth).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}, camera {k}: depth");
             }
         }
-        assert!(hidden > 100 && late > 10, "not exercised: {hidden} hidden, {late} late");
+        assert!(hidden > 100 && late > 10 && wet > 5_000, "not exercised: {hidden} hidden, {late} late, {wet} water");
     }
 
     /// The C kernel gives exactly the triangles of the scalar path, in

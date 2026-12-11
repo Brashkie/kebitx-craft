@@ -1,4 +1,4 @@
-//! Opaque rasterizer for one screen band, AVX2: triangle set-up, exact
+//! Rasterizer for one screen band, AVX2: triangle set-up, exact
 //! spans and the pixel shader together, 8 pixels at a time. Same pixels and
 //! depths, bit for bit, as the scalar path in `raster` and `span`.
 //!
@@ -16,6 +16,7 @@ use std::ops::RangeInclusive;
 use kbx_native::geom::{Tri, Vert};
 
 use crate::cull::BoxRect;
+use crate::raster::WATER_ALPHA;
 use crate::texture::TEX_STRIDE;
 
 /// The band's buffers (rows `y_lo..y_hi`) and the frame's constants.
@@ -104,14 +105,15 @@ unsafe fn tiles_hide(c: &Band, nearest: f32, txs: RangeInclusive<u32>, tys: Rang
     true
 }
 
-/// Draws `tris[i]` for every `i` in `idx`, in order.
+/// Draws `tris[i]` for every `i` in `idx`, in order. `WATER`: blended over
+/// what is there, leaving the depths alone.
 ///
 /// # Safety
 /// The CPU must support AVX2 and FMA, the buffers of `c` must be valid and
 /// exclusively ours, `idx` inside `tris`, the triangles' rows must touch the
 /// band and their texture ids lie inside `textures`.
 #[target_feature(enable = "avx2,fma")]
-pub unsafe fn draw(c: &Band, tris: &[Tri], idx: &[u32]) {
+pub unsafe fn draw<const WATER: bool>(c: &Band, tris: &[Tri], idx: &[u32]) {
     unsafe {
         let lanes_f = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
         let lanes_i = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
@@ -125,6 +127,7 @@ pub unsafe fn draw(c: &Band, tris: &[Tri], idx: &[u32]) {
         let skyc = c.sky.map(|v| ep(v as i32));
         let lamp = c.lamp.map(|v| ep(v as i32));
         let fogc = [16, 8, 0].map(|s| ep((c.fog_color >> s & 255) as i32));
+        let (alpha, keep) = (ep(WATER_ALPHA as i32), ep(256 - WATER_ALPHA as i32));
         let wmax = c.width as f32 - 1.0;
         macro_rules! lane {
             ($v:expr, $k:expr) => {
@@ -254,6 +257,8 @@ pub unsafe fn draw(c: &Band, tris: &[Tri], idx: &[u32]) {
                     let clamp = |v: __m256| _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255);
                     let (sky, blk) = (clamp(at!(5, dsw)), clamp(at!(6, dbw)));
                     let s2 = _mm256_srli_epi32::<8>(_mm256_mullo_epi32(sky, sky));
+                    // (Lanes that do not write are 0, also past the end of the row.)
+                    let below = if WATER { _mm256_maskload_epi32(cp.add(o), write) } else { i0 };
                     let mut rgb = i0;
                     for k in 0..3 {
                         let sh = _mm_cvtsi32_si128(16 - 8 * k as i32);
@@ -265,11 +270,19 @@ pub unsafe fn draw(c: &Band, tris: &[Tri], idx: &[u32]) {
                         let tc = _mm256_and_si256(_mm256_srl_epi32(texel, sh), i255);
                         let col = _mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(tc, mul)), i255);
                         let out = _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(col, inv), _mm256_mullo_epi32(fogc[k], fog)));
+                        let out = if WATER {
+                            let under = _mm256_and_si256(_mm256_srl_epi32(below, sh), i255);
+                            _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(out, alpha), _mm256_mullo_epi32(under, keep)))
+                        } else {
+                            out
+                        };
                         rgb = _mm256_or_si256(rgb, _mm256_sll_epi32(out, sh));
                     }
-                    wrote = true;
                     _mm256_maskstore_epi32(cp.add(o), write, rgb);
-                    _mm256_maskstore_ps(dp.add(o), write, iw);
+                    if !WATER {
+                        wrote = true;
+                        _mm256_maskstore_ps(dp.add(o), write, iw);
+                    }
                 }
             }
             if wrote {

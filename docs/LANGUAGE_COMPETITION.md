@@ -229,21 +229,49 @@ Terreno real, 16 vistas, mismas secciones y en el mismo orden. Compilado como la
 
 **En el juego**, alternando la 1.5 y la 1.6: **+17% de FPS** a ras de suelo con 16 chunks (214 → 249) y +7% volando (195 → 209).
 
+### Ronda 13: agua translúcida (v1.7)
+
+El agua era la última parte del dibujo que iba píxel a píxel. Mirando al mar costaba cerca de la mitad del raster.
+
+Los tres candidatos dibujan 8 píxeles a la vez y usan el mapa de profundidad grueso de la ronda 10 para saltarse el agua tapada. Mar abierto real, 16 vistas, imagen idéntica bit a bit. Suma de todos los hilos, µs por vista:
+
+| Candidato | 960×540 | 1280×720 | 960×540, portable | 1280×720, portable |
+|---|---:|---:|---:|---:|
+| 🦀 **Rust AVX2** | **925–954** | **1.593–1.599** | **898–911** | **1.559–1.574** |
+| 🔧 C AVX2 | 1.196–1.214 | 2.068–2.094 | 991–1.006 | 1.715–1.766 |
+| ⚡ Zig | 1.483–1.493 | 2.549–2.564 | 1.971–1.988 | 3.400–3.427 |
+
+✅ **Rust AVX2**, entre un 10% y un 30% por delante de C. Comparte el código con el rasterizador opaco de la ronda 10: es la misma función con la mezcla activada. Se borraron C y Zig. No se escribió una versión en ASM: en la ronda 1, el shader en ASM perdió por un 54% por el mismo motivo que aquí, demasiados valores vivos para 16 registros.
+
+**En el juego**, mirando al mar: **+47% de FPS** a 1280×720 con 16 chunks (216 → 318) y +45% a 960×540 (392 → 567).
+
+### Fuera de concurso: el código que genera el propio juego (v1.7)
+
+Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
+
+| | µs |
+|---|---:|
+| C, `zig cc -O2` | 312 |
+| **Add-on JSON compilado** | **476** |
+| C, `zig cc -O0` | 761 |
+| Un intérprete de las mismas reglas | 6.922 |
+
+Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el generador es sencillo y guarda las variables en memoria, no en registros. Para lo que hace un add-on sobra; quien necesite más tiene los mods nativos.
+
 ---
 
 ## Dónde vive hoy cada lenguaje
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua) y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
 | 🔧 **C** | Geometría del render, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
-| ⚙️ **ASM** | Recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
+| ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Agua:** la pasada translúcida sigue siendo escalar, píxel a píxel; mirando al mar se nota.
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
 
 ## Reproducir

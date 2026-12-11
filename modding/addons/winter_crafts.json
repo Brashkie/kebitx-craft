@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "winter crafts",
+  "recipes": [
+    { "in": { "snow": 4 }, "out": { "glass": 1 } },
+    { "in": { "snow": 2, "cobblestone": 2 }, "out": { "brick": 2 } },
+    { "in": { "leaves": 4, "dirt": 1 }, "out": { "grass": 1 } }
+  ]
+}

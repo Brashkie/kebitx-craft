@@ -6,6 +6,38 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.7.0] - 2026-12-11
+
+Add-ons en JSON que se compilan a código máquina, y hasta un 47% más de FPS con agua.
+
+### Añadido
+- **Add-ons en JSON** ([guía](modding/addons/README.md)): reglas, comandos del chat y recetas nuevas sin saber programar ni instalar nada. Se copian en la carpeta `addons`.
+  - Un compilador propio, sin dependencias, los convierte en **código x86-64** al abrir el mundo: los ejemplos tardan menos de 0,2 ms cada uno.
+  - El código llama a las mismas funciones que los mods nativos (`KbxApi`).
+  - Los errores se avisan con archivo, línea y columna.
+  - Cada evento tiene un presupuesto de trabajo: un add-on no puede colgar el juego.
+- **Cuatro add-ons de ejemplo:** torres, lucernas de noche, búsqueda del tesoro y recetas de invierno.
+- `--check-addon ARCHIVO.json` compila un add-on y muestra sus errores sin abrir el juego.
+- La lista de recetas se desplaza cuando no caben todas.
+- **CI:** la prueba en Linux carga los add-ons de ejemplo en el juego.
+- **Tests (58 en total):** 4.000 programas al azar, compilados e interpretados, hacen exactamente lo mismo; los add-ons de ejemplo se usan en un mundo real; y el test del rasterizador incluye ahora un lago.
+
+### Rendimiento
+- **Add-ons:** en un bucle de 99.999 vueltas con condiciones y cuentas, el código compilado tarda 476 µs. Un intérprete de las mismas reglas tarda 6.922 µs (×14,5), y el mismo bucle en C con `-O2`, 312 µs.
+- **Agua:** binarios portables de la 1.6 y la 1.7, alternados (4 ejecuciones de cada uno):
+
+| | 1.6 | 1.7 | |
+|---|---:|---:|---:|
+| Mar abierto · 1280×720 · 16 chunks | 216 FPS | 318 FPS | **+47%** |
+| Mar abierto · 960×540 · 8 chunks | 392 FPS | 567 FPS | **+45%** |
+| Tierra · 1280×720 · 16 chunks | 206 FPS | 213 FPS | +3% |
+| Tierra · 960×540 · 8 chunks | 434 FPS | 437 FPS | igual |
+
+### Competición de lenguajes
+- **Ronda 13, agua translúcida → Rust AVX2:** C iba entre un 10% y un 30% por detrás, y Zig entre un 60% y un 120%. Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+---
+
 ## [1.6.0] - 2026-12-11
 
 Tres criaturas nuevas, y hasta un 17% más de FPS a ras de suelo.

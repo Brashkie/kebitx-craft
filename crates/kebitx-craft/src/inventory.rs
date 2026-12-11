@@ -1,5 +1,7 @@
 //! Inventory (36 stacks, first 9 = hotbar) and crafting recipes.
 
+use std::borrow::Cow;
+
 use kbx_voxel::Block;
 use kbx_voxel::block::*;
 
@@ -19,19 +21,20 @@ impl Stack {
     }
 }
 
+#[derive(Clone)]
 pub struct Recipe {
-    pub inputs: &'static [(Block, u16)],
+    pub inputs: Cow<'static, [(Block, u16)]>,
     pub output: (Block, u16),
 }
 
 /// Kebitx's own recipe book (no crafting grid: ingredients and counts).
 pub const RECIPES: &[Recipe] = &[
-    Recipe { inputs: &[(LOG, 1)], output: (PLANKS, 4) },
-    Recipe { inputs: &[(COBBLE, 1)], output: (STONE, 1) },
-    Recipe { inputs: &[(SAND, 2)], output: (GLASS, 1) },
-    Recipe { inputs: &[(DIRT, 2), (SAND, 2)], output: (BRICK, 2) },
-    Recipe { inputs: &[(GLASS, 1), (LOG, 1)], output: (LAMP, 1) },
-    Recipe { inputs: &[(PLANKS, 3)], output: (LOG, 1) },
+    Recipe { inputs: Cow::Borrowed(&[(LOG, 1)]), output: (PLANKS, 4) },
+    Recipe { inputs: Cow::Borrowed(&[(COBBLE, 1)]), output: (STONE, 1) },
+    Recipe { inputs: Cow::Borrowed(&[(SAND, 2)]), output: (GLASS, 1) },
+    Recipe { inputs: Cow::Borrowed(&[(DIRT, 2), (SAND, 2)]), output: (BRICK, 2) },
+    Recipe { inputs: Cow::Borrowed(&[(GLASS, 1), (LOG, 1)]), output: (LAMP, 1) },
+    Recipe { inputs: Cow::Borrowed(&[(PLANKS, 3)]), output: (LOG, 1) },
 ];
 
 #[derive(Clone)]
@@ -119,7 +122,7 @@ impl Inventory {
             return false;
         }
         let backup = self.slots;
-        for &(b, n) in r.inputs {
+        for &(b, n) in r.inputs.iter() {
             self.take(b, n);
         }
         if self.add(r.output.0, r.output.1) > 0 {

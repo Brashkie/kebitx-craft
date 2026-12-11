@@ -12,7 +12,8 @@ use kbx_platform::Library;
 use kbx_voxel::World;
 use kbx_voxel::block::{Block, CACTUS, GRASS};
 
-use crate::inventory::Inventory;
+use crate::addon::{self, Addon};
+use crate::inventory::{Inventory, Recipe};
 use crate::sound::Sfx;
 
 pub const API_VERSION: u32 = 1;
@@ -35,22 +36,22 @@ type Ctx = *mut c_void;
 
 #[repr(C)]
 pub struct Api {
-    version: u32,
-    size: u32,
-    ctx: Ctx,
-    log: unsafe extern "C" fn(Ctx, *const c_char),
-    get_block: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
-    set_block: unsafe extern "C" fn(Ctx, i32, i32, i32, i32) -> i32,
-    surface_y: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
-    player_pos: unsafe extern "C" fn(Ctx, *mut f32),
-    player_dir: unsafe extern "C" fn(Ctx, *mut f32),
-    player_target: unsafe extern "C" fn(Ctx, *mut i32) -> i32,
-    give: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
-    get_time: unsafe extern "C" fn(Ctx) -> f32,
-    set_time: unsafe extern "C" fn(Ctx, f32),
-    spawn_mossling: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
-    play_sound: unsafe extern "C" fn(Ctx, i32),
-    spawn_creature: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
+    pub version: u32,
+    pub size: u32,
+    pub ctx: Ctx,
+    pub log: unsafe extern "C" fn(Ctx, *const c_char),
+    pub get_block: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
+    pub set_block: unsafe extern "C" fn(Ctx, i32, i32, i32, i32) -> i32,
+    pub surface_y: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
+    pub player_pos: unsafe extern "C" fn(Ctx, *mut f32),
+    pub player_dir: unsafe extern "C" fn(Ctx, *mut f32),
+    pub player_target: unsafe extern "C" fn(Ctx, *mut i32) -> i32,
+    pub give: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
+    pub get_time: unsafe extern "C" fn(Ctx) -> f32,
+    pub set_time: unsafe extern "C" fn(Ctx, f32),
+    pub spawn_mossling: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
+    pub play_sound: unsafe extern "C" fn(Ctx, i32),
+    pub spawn_creature: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
 }
 
 #[repr(C)]
@@ -179,7 +180,7 @@ unsafe extern "C" fn play_sound(ctx: Ctx, sound: i32) {
 }
 
 /// Runs `f` with an `Api` bound to `h`.
-fn with_api<R>(h: &mut Host, f: impl FnOnce(*const Api) -> R) -> R {
+pub fn with_api<R>(h: &mut Host, f: impl FnOnce(*const Api) -> R) -> R {
     let api = Api {
         version: API_VERSION,
         size: size_of::<Api>() as u32,
@@ -211,12 +212,13 @@ struct Mod {
 #[derive(Default)]
 pub struct Mods {
     list: Vec<Mod>,
+    addons: Vec<Addon>,
 }
 
 impl Mods {
-    /// Loads every library of `dir`, in name order. A broken one is
-    /// reported and skipped.
-    pub fn load(dir: &Path, h: &mut Host) -> Mods {
+    /// Loads every library of `dir` and compiles every add-on of `addons`,
+    /// in name order. A broken one is reported and skipped.
+    pub fn load(dir: &Path, addons: &Path, h: &mut Host) -> Mods {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
@@ -237,34 +239,54 @@ impl Mods {
                 Err(e) => eprintln!("mod {} not loaded: {e}", p.display()),
             }
         }
+        mods.addons = addon::load(addons, &mut h.lines);
+        for a in &mut mods.addons {
+            a.start(h);
+        }
         mods
     }
 
+    /// Native mods first, then add-ons.
     pub fn names(&self) -> Vec<&str> {
-        self.list.iter().map(|m| m.name.as_str()).collect()
+        self.list.iter().map(|m| m.name.as_str()).chain(self.addons.iter().map(|a| a.name.as_str())).collect()
     }
 
-    pub fn tick(&self, h: &mut Host, dt: f32) {
+    /// The recipes the add-ons bring.
+    pub fn take_recipes(&mut self) -> Vec<Recipe> {
+        self.addons.iter_mut().flat_map(|a| std::mem::take(&mut a.recipes)).collect()
+    }
+
+    pub fn tick(&mut self, h: &mut Host, dt: f32) {
         for f in self.list.iter().filter_map(|m| m.info.tick) {
             with_api(h, |a| unsafe { f(a, dt) });
+        }
+        for a in &mut self.addons {
+            a.tick(h, dt);
         }
     }
 
     /// Offers a `/command` to the mods in order; true if one took it.
-    pub fn command(&self, h: &mut Host, line: &str) -> bool {
-        let Ok(line) = CString::new(line) else { return false };
-        self.list.iter().filter_map(|m| m.info.command).any(|f| with_api(h, |a| unsafe { f(a, line.as_ptr()) }) != 0)
+    pub fn command(&mut self, h: &mut Host, line: &str) -> bool {
+        let Ok(text) = CString::new(line) else { return false };
+        self.list.iter().filter_map(|m| m.info.command).any(|f| with_api(h, |a| unsafe { f(a, text.as_ptr()) }) != 0)
+            || self.addons.iter_mut().any(|a| a.command(h, line))
     }
 
-    pub fn block_broken(&self, h: &mut Host, [x, y, z]: [i32; 3], b: Block) {
+    pub fn block_broken(&mut self, h: &mut Host, [x, y, z]: [i32; 3], b: Block) {
         for f in self.list.iter().filter_map(|m| m.info.block_broken) {
             with_api(h, |a| unsafe { f(a, x, y, z, b as i32) });
         }
+        for a in &mut self.addons {
+            a.block_broken(h, [x, y, z], b);
+        }
     }
 
-    pub fn block_placed(&self, h: &mut Host, [x, y, z]: [i32; 3], b: Block) {
+    pub fn block_placed(&mut self, h: &mut Host, [x, y, z]: [i32; 3], b: Block) {
         for f in self.list.iter().filter_map(|m| m.info.block_placed) {
             with_api(h, |a| unsafe { f(a, x, y, z, b as i32) });
+        }
+        for a in &mut self.addons {
+            a.block_placed(h, [x, y, z], b);
         }
     }
 
@@ -354,7 +376,7 @@ mod tests {
             sfx: &sfx,
             lines: Vec::new(),
         };
-        let mut mods = Mods::load(&dir, &mut h);
+        let mut mods = Mods::load(&dir, &dir.join("none"), &mut h);
         assert_eq!(mods.names(), ["builder (C)", "lucky miner (ASM)", "shepherd (Rust)", "town crier (Zig)"]);
 
         // C: a hollow glass ball on the block under the player.

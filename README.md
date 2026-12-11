@@ -19,7 +19,7 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.6.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.7.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -100,6 +100,26 @@ Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de pu
 
 ## 🧩 Mods
 
+Hay **dos niveles**, y los dos acaban en código máquina:
+
+| | 📄 Add-ons en JSON | ⚙️ Mods nativos |
+|---|---|---|
+| Para | Cualquiera, con un editor de texto | Quien quiere control total del hardware |
+| Se escribe en | Reglas: "cuando pase esto, haz aquello" | C, Zig, Rust o ensamblador |
+| Seguridad | Solo hace lo que el motor permite y no puede colgar el juego | Permisos completos: instala solo lo que sea de confianza |
+
+### 📄 Add-ons en JSON
+
+```json
+{ "event": "broken", "if": "block == stone && y < 40", "do": { "give": "lamp" } }
+```
+
+Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado. Añaden reglas, comandos del chat y recetas. Los errores se avisan con su línea y columna.
+
+📄 Guía completa y cuatro ejemplos en **[modding/addons/README.md](modding/addons/README.md)**.
+
+### ⚙️ Mods nativos
+
 Un mod es una biblioteca nativa con una interfaz C, así que se escribe en **cualquiera de los cuatro lenguajes del motor**. Hay un ejemplo de cada uno: una esfera con `/sphere` en C, un pregonero en Zig, un pastor de musguitos en Rust y un minero con suerte en ensamblador.
 
 ```c
@@ -176,6 +196,7 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
+| Agua translúcida | 🦀 **Rust** AVX2 | C un 10–30% por detrás, Zig un 60–120% |
 | Rasterizador (AVX2) | 🦀 **Rust** | C a menos del 5% estable, Zig −50%; ×1,4 sobre el anterior gracias a un nuevo descarte |
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
@@ -261,7 +282,7 @@ flowchart LR
 - **Luz de color:** cada vértice lleva su luz de cielo y de bloque por separado, y el color final se mezcla por píxel con los colores del sol, del cielo y de las lámparas de esa hora.
 - **Descarte por profundidad gruesa:** tres de cada cuatro triángulos quedan tapados; un mínimo por bloque de 8×8 píxeles los elimina sin prepararlos.
 - **Secciones tapadas:** lo que el terreno ocultaba en el frame anterior se aplaza; cada franja comprueba al final que sigue oculto, con la profundidad de ese mismo frame, y ni se transforma.
-- Por franja: opacos → agua con mezcla alfa → nubes sobre los píxeles de cielo → gradación de color.
+- Por franja: opacos → agua con mezcla alfa, también en AVX2 → nubes sobre los píxeles de cielo → gradación de color.
 
 **Agua**
 - Autómata celular con niveles 1–8.
@@ -310,6 +331,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.4 | +3,5–4,5% | +2,7% | Ronda 9 (geometría en C), API de mods |
 | 1.5 | **+14%** | **+24%** | Ronda 10 (descarte por profundidad gruesa), sonido en Linux |
 | 1.6 | +3% (suelo: **+7%**) | +7% (suelo: **+17%**) | Rondas 11 y 12 (secciones tapadas, visibilidad en ASM), tres criaturas |
+| 1.7 | = 1.6 (mar: **+45%**) | +3% (mar: **+47%**) | Ronda 13 (agua en AVX2), add-ons en JSON |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -335,7 +357,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 53 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 58 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -376,7 +398,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
 | `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
 | `--mute` | Sin sonido |
-| `--no-mods` | No cargar los mods de la carpeta `mods` |
+| `--no-mods` | No cargar los mods de `mods` ni los add-ons de `addons` |
+| `--check-addon FILE.json` | Compila un add-on, muestra sus errores y sale |
 | `--sound-test FILE.wav` | Escribe todos los sonidos sintetizados en un WAV y sale |
 | `--bench N` | Benchmark reproducible de N frames (no guarda, salvo que se pase `--world`) |
 | `--shot FILE.png` | Con `--bench`, captura del último frame |
@@ -405,14 +428,15 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.4**: API de mods en C, Zig, Rust y ASM; ronda 9 (geometría del render en C, ×2,3)
 - [x] **1.5**: Sonido en Linux sin `libpulse`; ronda 10 (descarte por profundidad gruesa, hasta +24% de FPS)
 - [x] **1.6**: Saltadunas, cuernoescarchas y lucernas; ronda 11 (secciones tapadas) y ronda 12 (visibilidad en ASM), hasta +17% de FPS
-- [ ] **1.7**: Mods en el servidor dedicado; ronda 13 (agua translúcida)
+- [x] **1.7**: Add-ons en JSON compilados a x86-64; ronda 13 (agua en AVX2), hasta +47% de FPS en el mar
+- [ ] **1.8**: Bloques nuevos desde un add-on, con su textura; mods y add-ons en el servidor dedicado
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
-- **Mods:** son código nativo sin aislamiento, y solo funcionan en mundos locales.
+- **Mods y add-ons:** solo funcionan en mundos locales. Los mods son código nativo sin aislamiento; los add-ons en JSON sí están limitados, pero sus variables no se guardan al salir.
 - **Linux:**
   - El sonido necesita PulseAudio o PipeWire; no habla con ALSA directamente.
   - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.

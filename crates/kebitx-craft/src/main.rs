@@ -1,5 +1,6 @@
 //! Kebitx Craft — native voxel sandbox with a CPU-only renderer.
 
+mod addon;
 mod creature;
 mod daycycle;
 mod entity;
@@ -56,6 +57,8 @@ struct Config {
     mute: bool,
     no_mods: bool,
     sound_test: Option<String>,
+    /// Compile an add-on, report its mistakes, and exit.
+    check_addon: Option<String>,
     /// `--dist` was given (it then overrides the saved setting).
     dist_set: bool,
     /// Chunks beyond which columns use half-resolution meshes (0 = off).
@@ -92,6 +95,7 @@ fn parse_args() -> Config {
         mute: false,
         no_mods: false,
         sound_test: None,
+        check_addon: None,
         dist_set: false,
         lod: None,
         world: None,
@@ -111,7 +115,7 @@ fn parse_args() -> Config {
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
              \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
              \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--mute] [--no-mods]\n\
-             \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav]\n\
+             \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav] [--check-addon FILE.json]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
         std::process::exit(2);
@@ -158,6 +162,7 @@ fn parse_args() -> Config {
             "--bench" => c.bench_frames = Some(val.parse().unwrap_or_else(|_| usage())),
             "--shot" => c.shot = Some(val),
             "--sound-test" => c.sound_test = Some(val),
+            "--check-addon" => c.check_addon = Some(val),
             "--view" => {
                 let v: Vec<f32> = val.split(',').filter_map(|p| p.trim().parse().ok()).collect();
                 if v.len() != 5 {
@@ -219,6 +224,8 @@ const CHAT_KEEP: usize = 50;
 /// Inventory / crafting screen state and on-screen messages.
 struct Ui {
     open: bool,
+    /// The game's own and those of the add-ons.
+    recipes: Vec<inventory::Recipe>,
     recipe: usize,
     message: String,
     message_time: f32,
@@ -258,6 +265,13 @@ fn chat_command(cmd: &str, mods: &mods::Mods, seed: u32, pos: Vec3, time: f32) -
 fn main() {
     let mut cfg = parse_args();
     let bench = cfg.bench_frames.is_some();
+    if let Some(path) = &cfg.check_addon {
+        if let Err(e) = addon::check(std::path::Path::new(path)) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(path) = &cfg.sound_test {
         match sound::write_sound_test(path) {
             Ok(n) => println!("sound test: {n} sounds x 2 variants written to {path}"),
@@ -414,7 +428,7 @@ fn main() {
 
     let mut entities = Entities::default();
     let mut free_quads: Vec<FreeQuad> = Vec::new();
-    let mut ui = Ui { open: false, recipe: 0, message: String::new(), message_time: 0.0, chat: Vec::new(), typing: None, blink: 0.0 };
+    let mut ui = Ui { open: false, recipes: RECIPES.to_vec(), recipe: 0, message: String::new(), message_time: 0.0, chat: Vec::new(), typing: None, blink: 0.0 };
     if let Some(demo) = &cfg.demo {
         cam.pos = player.eye();
         setup_demo(demo, &mut world, &cam, &mut inv, &mut entities, &mut ui);
@@ -482,8 +496,9 @@ fn main() {
     let mut game_mods = mods::Mods::default();
     if online.is_none() && !bench && !cfg.no_mods {
         let mut h = host!();
-        game_mods = mods::Mods::load(std::path::Path::new("mods"), &mut h);
+        game_mods = mods::Mods::load(std::path::Path::new("mods"), std::path::Path::new("addons"), &mut h);
         mod_lines = h.lines;
+        ui.recipes.extend(game_mods.take_recipes());
     }
 
     while window.pump() {
@@ -636,17 +651,17 @@ fn main() {
         }
         if ui.open {
             if keys.pressed(keys::UP) {
-                ui.recipe = (ui.recipe + RECIPES.len() - 1) % RECIPES.len();
+                ui.recipe = (ui.recipe + ui.recipes.len() - 1) % ui.recipes.len();
             }
             if keys.pressed(keys::DOWN) {
-                ui.recipe = (ui.recipe + 1) % RECIPES.len();
+                ui.recipe = (ui.recipe + 1) % ui.recipes.len();
             }
             if keys.pressed(keys::ENTER) {
-                let r = &RECIPES[ui.recipe];
-                if inv.craft(r) {
+                let r = ui.recipes[ui.recipe].clone();
+                if inv.craft(&r) {
                     ui.say(format!("CRAFTED {} {}", r.output.1, block::name(r.output.0)));
                     sfx.play(kbx_audio::Sound::Place(kbx_audio::Material::Wood), 0.8);
-                } else if !inv.can_craft(r) {
+                } else if !inv.can_craft(&r) {
                     ui.say("MISSING INGREDIENTS");
                 } else {
                     ui.say("INVENTORY FULL");
@@ -1195,8 +1210,11 @@ fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
     }
     c.text(rx, py + 10, s, 0xFFFFFF, "CRAFTING");
     let line = 16 * s + 8;
-    for (i, r) in RECIPES.iter().enumerate() {
-        let y = gy + i as i32 * line;
+    // As many as fit, with the chosen one always in sight.
+    let rows = ((py + ph - 9 * s - 6 - gy) / line).max(1) as usize;
+    let first = (ui.recipe + 1).saturating_sub(rows);
+    for (i, r) in ui.recipes.iter().enumerate().skip(first).take(rows) {
+        let y = gy + (i - first) as i32 * line;
         let ok = inv.can_craft(r);
         if i == ui.recipe {
             c.fill(rx - 4, y - 3, px + pw - rx - 4, line - 2, 0x30405A);

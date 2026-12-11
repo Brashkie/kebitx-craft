@@ -1,0 +1,445 @@
+//! The compiled code against an interpreter of the same programs, on random
+//! programs and a fake game that records every call; then the example
+//! add-ons in a real world.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::path::PathBuf;
+
+use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, apply};
+use super::run::{Env, FUEL};
+use super::*;
+use crate::inventory::Inventory;
+use crate::mods::Api;
+use crate::sound::Sfx;
+use kbx_life::fauna::{Herd, Kind};
+use kbx_math::Vec3;
+use kbx_voxel::World;
+use kbx_voxel::block::{AIR, GLASS, LAMP, SNOW, STONE};
+
+// ---- a fake game --------------------------------------------------------------
+
+/// Answers with a hash of the question, and writes everything down.
+#[derive(Default)]
+struct Fake {
+    calls: Vec<String>,
+}
+
+impl Fake {
+    fn ask(&mut self, what: String) -> i32 {
+        let h = what.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        self.calls.push(what);
+        (h >> 7) as i32 % 200 - 60
+    }
+}
+
+unsafe fn fake<'a>(c: *mut c_void) -> &'a mut Fake {
+    unsafe { &mut *(c as *mut Fake) }
+}
+
+unsafe extern "C" fn log(c: *mut c_void, t: *const c_char) {
+    let t = unsafe { CStr::from_ptr(t) }.to_str().unwrap().to_string();
+    unsafe { fake(c) }.ask(format!("log {t}"));
+}
+unsafe extern "C" fn get_block(c: *mut c_void, x: i32, y: i32, z: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("get {x} {y} {z}"))
+}
+unsafe extern "C" fn set_block(c: *mut c_void, x: i32, y: i32, z: i32, b: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("set {x} {y} {z} {b}"))
+}
+unsafe extern "C" fn surface_y(c: *mut c_void, x: i32, z: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("surface {x} {z}"))
+}
+unsafe extern "C" fn player_pos(c: *mut c_void, out: *mut f32) {
+    unsafe { fake(c) }.ask("pos".into());
+    unsafe { std::ptr::copy_nonoverlapping([-3.25f32, 71.999, 1e6].as_ptr(), out, 3) };
+}
+unsafe extern "C" fn player_dir(_: *mut c_void, _: *mut f32) {}
+unsafe extern "C" fn player_target(c: *mut c_void, out: *mut i32) -> i32 {
+    // Sometimes nothing is in sight: `out` stays as it was.
+    let n = unsafe { fake(c) }.calls.len();
+    unsafe { fake(c) }.ask("target".into());
+    if n % 3 == 0 {
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping([n as i32, -7, 12].as_ptr(), out, 3) };
+    1
+}
+unsafe extern "C" fn give(c: *mut c_void, b: i32, n: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("give {b} {n}"))
+}
+unsafe extern "C" fn get_time(c: *mut c_void) -> f32 {
+    let n = unsafe { fake(c) }.calls.len();
+    unsafe { fake(c) }.ask("time".into());
+    (n % 97) as f32 / 97.0
+}
+unsafe extern "C" fn set_time(c: *mut c_void, t: f32) {
+    unsafe { fake(c) }.ask(format!("set time {:08x}", t.to_bits()));
+}
+unsafe extern "C" fn spawn_mossling(_: *mut c_void, _: i32, _: i32) -> i32 {
+    unreachable!()
+}
+unsafe extern "C" fn play_sound(c: *mut c_void, s: i32) {
+    unsafe { fake(c) }.ask(format!("sound {s}"));
+}
+unsafe extern "C" fn spawn_creature(c: *mut c_void, k: i32, x: i32, z: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("spawn {k} {x} {z}"))
+}
+
+fn fake_api(f: &mut Fake) -> Api {
+    Api {
+        version: 1,
+        size: size_of::<Api>() as u32,
+        ctx: f as *mut Fake as *mut c_void,
+        log,
+        get_block,
+        set_block,
+        surface_y,
+        player_pos,
+        player_dir,
+        player_target,
+        give,
+        get_time,
+        set_time,
+        spawn_mossling,
+        play_sound,
+        spawn_creature,
+    }
+}
+
+// ---- the reference --------------------------------------------------------------
+
+/// Runs a program directly. `Err` = out of fuel.
+struct Interpreter<'a> {
+    env: &'a mut Env,
+    vars: &'a mut [i32],
+    locals: Vec<i32>,
+}
+
+impl Interpreter<'_> {
+    fn eval(&mut self, e: &Expr) -> i32 {
+        let api = self.env.api;
+        let env: *mut Env = self.env;
+        match e {
+            Expr::Const(v) => *v,
+            Expr::Var(k) => self.vars[*k],
+            Expr::Local(k) => self.locals[*k],
+            Expr::Not(a) => (self.eval(a) == 0) as i32,
+            Expr::Neg(a) => self.eval(a).wrapping_neg(),
+            Expr::Bin(Op::And, a, b) => (self.eval(a) != 0 && self.eval(b) != 0) as i32,
+            Expr::Bin(Op::Or, a, b) => (self.eval(a) != 0 || self.eval(b) != 0) as i32,
+            Expr::Bin(op, a, b) => {
+                let a = self.eval(a);
+                apply(*op, a, self.eval(b))
+            }
+            Expr::Call(f, args) => {
+                let v: Vec<i32> = args.iter().map(|a| self.eval(a)).collect();
+                let (mut pos, mut target) = ([0f32; 3], [0i32; 3]);
+                unsafe {
+                    let ctx = (*api).ctx;
+                    match f {
+                        Func::Block => ((*api).get_block)(ctx, v[0], v[1], v[2]),
+                        Func::Surface => ((*api).surface_y)(ctx, v[0], v[1]),
+                        Func::Random => ((*env).random)(env, v[0]),
+                        Func::Min => v[0].min(v[1]),
+                        Func::Max => v[0].max(v[1]),
+                        Func::Abs => v[0].wrapping_abs(),
+                        Func::Player(a) => {
+                            ((*api).player_pos)(ctx, pos.as_mut_ptr());
+                            pos[*a as usize].floor() as i32
+                        }
+                        Func::Hour => (((*api).get_time)(ctx) * 24.0 + 6.0) as i32 % 24,
+                        Func::Target => ((*api).player_target)(ctx, target.as_mut_ptr()),
+                        Func::TargetAt(a) => {
+                            ((*api).player_target)(ctx, target.as_mut_ptr());
+                            target[*a as usize]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, body: &[Stmt]) -> Result<(), ()> {
+        for s in body {
+            let (api, env): (_, *mut Env) = (self.env.api, self.env);
+            unsafe {
+                let ctx = (*api).ctx;
+                match s {
+                    Stmt::Set(k, e) => self.vars[*k] = self.eval(e),
+                    Stmt::Say(pieces) => {
+                        for p in pieces {
+                            match p {
+                                Piece::Text(t) => ((*env).text)(env, t.as_ptr(), t.len() as u32),
+                                Piece::Number(e) => {
+                                    let n = self.eval(e);
+                                    ((*env).number)(env, n);
+                                }
+                            }
+                        }
+                        ((*env).say)(env);
+                    }
+                    Stmt::Place { block, at: [x, y, z] } => {
+                        let (x, y, z) = (self.eval(x), self.eval(y), self.eval(z));
+                        ((*api).set_block)(ctx, x, y, z, self.eval(block));
+                    }
+                    Stmt::Give { block, count } => {
+                        let b = self.eval(block);
+                        ((*api).give)(ctx, b, self.eval(count));
+                    }
+                    Stmt::Spawn { kind, at: [x, z] } => {
+                        let x = self.eval(x);
+                        ((*api).spawn_creature)(ctx, *kind, x, self.eval(z));
+                    }
+                    Stmt::Sound(n) => ((*api).play_sound)(ctx, *n),
+                    Stmt::Hour(e) => ((*api).set_time)(ctx, self.eval(e).wrapping_sub(6) as f32 / 24.0),
+                    Stmt::If(t, yes, no) => {
+                        let body = if self.eval(t) != 0 { yes } else { no };
+                        self.run(body)?;
+                    }
+                    Stmt::Repeat { times, counter, body } => {
+                        let n = self.eval(times);
+                        self.locals[*counter] = 0;
+                        while self.locals[*counter] < n {
+                            self.env.fuel -= 1;
+                            if self.env.fuel < 0 {
+                                return Err(());
+                            }
+                            self.run(body)?;
+                            self.locals[*counter] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---- random programs ---------------------------------------------------------------
+
+struct Rng(u64);
+
+impl Rng {
+    fn n(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) % n
+    }
+}
+
+const VARS: usize = 5;
+
+fn expr(r: &mut Rng, depth: u64, locals: usize) -> Expr {
+    const EDGES: [i32; 12] = [0, 1, -1, 2, -2, 7, 16, -16, 100, i32::MAX, i32::MIN, 255];
+    let sub = |r: &mut Rng| Box::new(expr(r, depth - 1, locals));
+    if depth == 0 || r.n(5) == 0 {
+        return match r.n(3) {
+            0 => Expr::Const(EDGES[r.n(12) as usize]),
+            1 if locals > 0 => Expr::Local(r.n(locals as u64) as usize),
+            _ => Expr::Var(r.n(VARS as u64) as usize),
+        };
+    }
+    const OPS: [Op; 13] = [Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::And, Op::Or];
+    match r.n(16) {
+        0 => Expr::Not(sub(r)),
+        1 => Expr::Neg(sub(r)),
+        2..=4 => {
+            let (f, n) = [
+                (Func::Block, 3),
+                (Func::Surface, 2),
+                (Func::Random, 1),
+                (Func::Min, 2),
+                (Func::Max, 2),
+                (Func::Abs, 1),
+                (Func::Player(0), 0),
+                (Func::Player(1), 0),
+                (Func::Player(2), 0),
+                (Func::Hour, 0),
+                (Func::Target, 0),
+                (Func::TargetAt(0), 0),
+                (Func::TargetAt(2), 0),
+            ][r.n(13) as usize];
+            Expr::Call(f, (0..n).map(|_| *sub(r)).collect())
+        }
+        _ => Expr::Bin(OPS[r.n(13) as usize], sub(r), sub(r)),
+    }
+}
+
+/// `locals` in scope; `most` grows with the loops.
+fn body(r: &mut Rng, depth: u64, locals: usize, most: &mut usize) -> Vec<Stmt> {
+    (0..1 + r.n(4))
+        .map(|_| {
+            let e = |r: &mut Rng| expr(r, 3, locals);
+            match r.n(if depth == 0 { 8 } else { 11 }) {
+                0 | 1 | 2 => Stmt::Set(r.n(VARS as u64) as usize, e(r)),
+                3 => Stmt::Say(vec![Piece::Text("ñ=".into()), Piece::Number(e(r)), Piece::Text("; ".into()), Piece::Number(e(r))]),
+                4 => Stmt::Place { block: e(r), at: [e(r), e(r), e(r)] },
+                5 => Stmt::Give { block: e(r), count: e(r) },
+                6 => Stmt::Spawn { kind: r.n(4) as i32, at: [e(r), e(r)] },
+                7 => if r.n(2) == 0 { Stmt::Sound(r.n(8) as i32) } else { Stmt::Hour(e(r)) },
+                8 | 9 => {
+                    let test = e(r);
+                    let then = body(r, depth - 1, locals, most);
+                    let other = if r.n(2) == 0 { Vec::new() } else { body(r, depth - 1, locals, most) };
+                    Stmt::If(test, then, other)
+                }
+                _ => {
+                    *most = (*most).max(locals + 1);
+                    let times = if r.n(20) == 0 { e(r) } else { Expr::Const(r.n(5) as i32) };
+                    Stmt::Repeat { times, counter: locals, body: body(r, depth - 1, locals + 1, most) }
+                }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn compiled_code_matches_the_interpreter() {
+    let mut r = Rng(0x2026_1211_D00D_F00D);
+    let (mut calls, mut cut) = (0, 0);
+    for k in 0..4000 {
+        let mut most = MAX_ARGS;
+        let b = body(&mut r, 3, MAX_ARGS, &mut most);
+        let program = Entry { locals: most, body: b };
+        let args = [r.n(50) as i32 - 25, i32::MIN, 3, r.n(16) as i32];
+        let start: Vec<i32> = (0..VARS).map(|_| r.n(200) as i32 - 100).collect();
+
+        let mut a = x64::Assembler::new();
+        let first = a.entry(&Entry { locals: 0, body: vec![Stmt::Say(vec![Piece::Text("decoy".into())])] }, 0).unwrap();
+        let at = a.entry(&program, MAX_ARGS).unwrap();
+        assert!(first == 0 && at % 16 == 0);
+        let code = Code::new(&a.finish()).unwrap();
+
+        let (mut f1, mut f2) = (Fake::default(), Fake::default());
+        let (mut v1, mut v2) = (start.clone(), start);
+        let (api1, api2) = (fake_api(&mut f1), fake_api(&mut f2));
+        let fuel = 20;
+        let mut e1 = Env::new(&api1, v1.as_mut_ptr(), 77);
+        e1.fuel = fuel;
+        unsafe { std::mem::transmute::<*const c_void, EntryFn>(code.at(at))(&mut e1, args.as_ptr()) };
+        let mut e2 = Env::new(&api2, std::ptr::null_mut(), 77);
+        e2.fuel = fuel;
+        let mut locals = args.to_vec();
+        locals.resize(most, 0);
+        let stopped = Interpreter { env: &mut e2, vars: &mut v2, locals }.run(&program.body).is_err();
+        // A line left half written does not count.
+        assert_eq!(f1.calls, f2.calls, "program {k}: {program:?}");
+        assert_eq!((&v1, e1.fuel, e1.seed, e1.stopped != 0), (&v2, e2.fuel, e2.seed, stopped), "program {k}: {program:?}");
+        calls += f1.calls.len();
+        cut += stopped as usize;
+    }
+    assert!(calls > 20_000 && cut > 10, "not exercised: {calls} calls, {cut} cut short");
+}
+
+/// How fast the compiled code is, next to the interpreter:
+/// `cargo test --release -p kebitx-craft addon_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn addon_speed() {
+    let source = r#"{ "format": 1, "name": "t", "vars": { "s": 0 }, "on": [ { "event": "start", "do":
+        { "repeat": 99999, "as": "i", "do": { "if": "i % 3 == 0 && s < 1000000 || i * 7 > s", "then": "s += i / 2", "else": "s -= i + 1" } } } ] }"#;
+    let p = ir::load(source).unwrap();
+    let addon = Addon::compile(source).unwrap();
+    let mut f = Fake::default();
+    let api = fake_api(&mut f);
+    let mut best = [f64::MAX; 2];
+    let (mut v1, mut v2) = ([0], [0]);
+    for _ in 0..50 {
+        let t = std::time::Instant::now();
+        let mut env = Env::new(&api, v1.as_mut_ptr(), 1);
+        unsafe { std::mem::transmute::<*const c_void, EntryFn>(addon.code.at(addon.on[0].1))(&mut env, [0; 4].as_ptr()) };
+        best[0] = best[0].min(t.elapsed().as_secs_f64());
+        let t = std::time::Instant::now();
+        let mut env = Env::new(&api, std::ptr::null_mut(), 1);
+        Interpreter { env: &mut env, vars: &mut v2, locals: vec![0; 1] }.run(&p.on[0].1.body).unwrap();
+        best[1] = best[1].min(t.elapsed().as_secs_f64());
+    }
+    assert_eq!(v1, v2);
+    println!("99999 turns: compiled {:.0} us, interpreted {:.0} us (x{:.1})", best[0] * 1e6, best[1] * 1e6, best[1] / best[0]);
+}
+
+// ---- the real game ------------------------------------------------------------------
+
+#[test]
+fn example_addons_play() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding/addons");
+    let mut errors = Vec::new();
+    let mut list = load(&dir, &mut errors);
+    assert_eq!(errors, [""; 0]);
+    let names: Vec<&str> = list.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["architect", "fireflies", "treasure hunt", "winter crafts"]);
+
+    let mut world = World::new(1337, 2, None);
+    world.headless = true;
+    while world.stream(0, 0, 4).pending > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let ground = world.surface_y(8, 8).unwrap();
+    let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
+    let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.25f32);
+    let sfx = Sfx::new(false);
+    let mut h = Host {
+        world: &mut world,
+        inv: &mut inv,
+        herd: &mut herd,
+        time: &mut time,
+        pos,
+        eye: pos + Vec3::new(0.0, 1.6, 0.0),
+        dir: Vec3::new(0.0, -1.0, 0.0),
+        sfx: &sfx,
+        lines: Vec::new(),
+    };
+    for a in &mut list {
+        a.start(&mut h);
+    }
+    let [architect, fireflies, treasure, winter] = &mut list[..] else { unreachable!() };
+
+    // A tower of the asked height where the player looks, with a lamp on top.
+    assert!(architect.command(&mut h, "/tower 6"));
+    assert_eq!(h.world.get_block(10, ground + 1, 8), STONE, "wall");
+    assert_eq!(h.world.get_block(8, ground + 3, 8), AIR, "hollow");
+    assert_eq!(h.world.get_block(8, ground + 7, 8), LAMP, "lamp on top");
+    assert!(!architect.command(&mut h, "/towers"));
+    h.lines.clear();
+    assert!(architect.command(&mut h, "/tower six"));
+    assert_eq!(h.lines.pop().unwrap(), "usage: /tower [height] (whole numbers)");
+
+    // Glimmers only at night.
+    fireflies.tick(&mut h, 60.0);
+    assert!(h.herd.mobs.is_empty());
+    *h.time = 0.75;
+    for _ in 0..20 {
+        fireflies.tick(&mut h, 60.0);
+    }
+    assert!(h.herd.mobs.len() > 3 && h.herd.mobs.iter().all(|m| m.kind == Kind::Glimmer), "{} glimmers", h.herd.mobs.len());
+
+    // Only deep stone counts, and the tenth gives a lamp.
+    h.lines.clear();
+    for k in 0..9 {
+        treasure.block_broken(&mut h, [k, 20, 0], STONE);
+        treasure.block_broken(&mut h, [k, 90, 0], STONE);
+    }
+    assert_eq!(h.inv.count(LAMP), 0);
+    treasure.block_broken(&mut h, [9, 20, 0], STONE);
+    assert!(h.inv.count(LAMP) == 1 && h.lines.iter().any(|l| l.contains("10")), "{:?}", h.lines);
+
+    let r = winter.recipes.iter().find(|r| r.output.0 == GLASS).unwrap();
+    assert!(!h.inv.craft(r));
+    h.inv.add(SNOW, 64);
+    assert!(h.inv.craft(r) && h.inv.count(GLASS) > 0);
+
+    // An endless add-on is cut short, says so once, and the game goes on.
+    let mut endless = Addon::compile(
+        r#"{ "format": 1, "name": "endless", "vars": { "n": 0 },
+             "on": [ { "event": "placed", "do": { "repeat": 2000000000, "do": { "repeat": 2000000000, "do": "n += 1" } } } ],
+             "commands": { "n": { "do": { "say": "{n}" } } } }"#,
+    )
+    .unwrap();
+    h.lines.clear();
+    endless.block_placed(&mut h, [0, 70, 0], STONE);
+    endless.block_placed(&mut h, [0, 70, 0], STONE);
+    assert!(endless.command(&mut h, "/n"));
+    assert_eq!(h.lines.len(), 2, "{:?}", h.lines);
+    assert!(h.lines[0].contains("cut short") && h.lines[1] == (2 * (FUEL - 1)).to_string(), "{:?}", h.lines);
+}
