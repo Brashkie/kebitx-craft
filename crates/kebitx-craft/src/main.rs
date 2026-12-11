@@ -459,7 +459,7 @@ fn main() {
         let spots = [(5.6, -3.4), (7.2, -4.6), (5.0, 2.0), (5.6, 2.6), (6.0, -0.8), (9.5, -4.5), (4.0, -1.0), (6.5, 2.0)];
         for (i, (a, b)) in spots.into_iter().enumerate() {
             let p = cam.pos + f * a + r * b;
-            if let Some(id) = herd.place(Kind::ALL[i / 2], &world, p.x.floor() as i32, p.z.floor() as i32) {
+            if let Some(id) = herd.place(Kind::GAME[i / 2], &world, p.x.floor() as i32, p.z.floor() as i32) {
                 herd.face(id, cam.pos - r * 2.0);
             }
         }
@@ -907,7 +907,7 @@ fn main() {
                 let (f, u) = (cam.forward(), Vec3::UP);
                 v.lights.push(PointLight { pos: cam.pos + f * 0.5 - u * 0.3, radius: 13.0, color: [1.5, 0.8, 0.33] });
             }
-            for g in creature::glimmers(&herd, online.as_ref()) {
+            for g in creature::lights(&herd, online.as_ref()) {
                 v.lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
             }
             entities.lights(&mut v.lights);

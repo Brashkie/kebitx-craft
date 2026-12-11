@@ -53,6 +53,8 @@ pub const CUSTOM_SOLID: std::ops::Range<Block> = 64..128;
 pub const CUSTOM_GLOWING: std::ops::Range<Block> = 128..192;
 pub const CUSTOM_CLEAR: std::ops::Range<Block> = 192..208;
 pub const CUSTOM_LOOSE: std::ops::Range<Block> = 208..224;
+/// Texture-only ids for the bodies of add-ons' creatures.
+pub const CREATURE_TEXTURES: std::ops::Range<Block> = 224..255;
 
 const fn within(b: Block, r: std::ops::Range<Block>) -> bool {
     b >= r.start && b < r.end

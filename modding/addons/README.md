@@ -1,6 +1,6 @@
 # 📄 Add-ons en YAML y TOML
 
-Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada.
+Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura, **criaturas nuevas** con su cuerpo, y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada.
 
 Se escribe en **YAML** (`.yaml`, `.yml`) o en **TOML** (`.toml`), lo que te resulte más cómodo. Los dos dan exactamente el mismo código máquina. Los add-ons en JSON de las versiones 1.7 y 1.8 (`.json`) siguen funcionando: todo JSON es YAML válido.
 
@@ -22,6 +22,7 @@ Crea una carpeta `addons` en el directorio **desde el que arrancas el juego** (o
 
 | Ejemplo | Formato | Qué hace |
 |---|:-:|---|
+| [`critters.yaml`](critters.yaml) | YAML | **Dos criaturas nuevas:** el pompón (curioso, de día) y el murciélago de brasa (vuela de noche y brilla); `/puffs` llama a tres pompones |
 | [`gems.yaml`](gems.yaml) | YAML | **Cuatro bloques nuevos** (rubí, piedra lunar que brilla, cristal escarchado con agujeros, grava que cae) y sus recetas |
 | [`architect.yaml`](architect.yaml) | YAML | `/tower ALTURA` levanta una torre hueca con una lámpara donde miras |
 | [`treasure_hunt.toml`](treasure_hunt.toml) | TOML | Cada 10 piedras de las profundidades, una lámpara; `/treasure` dice cuántas llevas |
@@ -84,6 +85,7 @@ do = ["rotos += 1", { say = "llevas {rotos} piedras del fondo" }]
 | `format` | Siempre `1` (obligatorio) |
 | `name` | Nombre del add-on (obligatorio) |
 | `blocks` | Bloques nuevos |
+| `creatures` | Criaturas nuevas |
 | `vars` | Variables propias y su valor inicial. Duran mientras el mundo está abierto |
 | `on` | Lista de reglas |
 | `commands` | Comandos del chat |
@@ -147,6 +149,34 @@ texture:
 
 Cada mundo recuerda qué número interno tiene cada bloque (el archivo `blocks.txt` de su carpeta), así que puedes añadir y quitar add-ons sin que se mezclen. Si quitas un add-on, sus bloques siguen en el mundo con una textura de cuadros violetas hasta que lo vuelvas a poner.
 
+## Criaturas nuevas
+
+```yaml
+creatures:
+  puffball:
+    behaviour: curious      # curious, shy, herd o flying
+    lives_on: [grass]       # dónde aparece (bloques del juego o de add-ons)
+    time: day               # day o night
+    voice: mossling         # la llamada de una de las criaturas del juego
+    glows: false            # si brilla (ilumina lo que tiene cerca en Vivid)
+    speed: 1.1              # bloques por segundo al pasear
+    parts:
+      - at: [0, 0.42, 0]          # centro, desde los pies: x derecha, y arriba, z adelante
+        size: [0.62, 0.56, 0.62]  # tamaño en bloques
+        texture: {pattern: stone, colors: ["#f0d8e8"]}
+        face: {pattern: plain, colors: ["#302028"]}   # la cara de delante (opcional)
+        moves: head
+```
+
+| Forma de ser | Qué hace |
+|---|---|
+| `curious` | Pasea y mira a quien se acerca; si le pegas, huye |
+| `shy` | Avanza a saltos y escapa antes de que llegues |
+| `herd` | Vuelve con los de su especie; si le pegas, no huye |
+| `flying` | Vuela sobre el suelo y acude a las lámparas; las de noche se van al amanecer |
+
+Cada pieza es una caja con su textura (como las de los bloques, también con `top`, `side` y `bottom`) y una forma de moverse: `still`, `leg` (las esquinas opuestas a la vez, como al andar), `wing`, `head` o `tail`. Su tamaño para chocar sale de las piezas. Caben hasta 24 piezas, 8 texturas distintas por criatura y 60 especies nuevas.
+
 ## Acciones
 
 | Acción | YAML |
@@ -161,7 +191,7 @@ Cada mundo recuerda qué número interno tiene cada bloque (el archivo `blocks.t
 | Decidir | `if: n > 3`, `then: [...]`, `else: [...]` |
 | Repetir | `repeat: 10`, `as: i`, `do: [...]` (`i` va de 0 a 9) |
 
-- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`.
+- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`, y las de cualquier add-on.
 - **Sonidos:** `pickup`, `click`, `splash`, `chat`, y el nombre de cada criatura para su voz.
 
 ## Expresiones
@@ -187,4 +217,4 @@ Las divisiones están pensadas para coordenadas: `%` nunca da un resultado negat
 - **No puede colgar el juego:** cada evento tiene un presupuesto de 100.000 vueltas de bucle. Si lo gasta, se corta ahí y se avisa en el chat.
 - Un add-on con errores no se carga: el aviso dice el archivo, la línea y la columna.
 - En cada mundo caben 64 bloques sólidos, 64 que brillan (8 por nivel de luz), 16 transparentes y 16 que caen.
-- Todavía no puede crear criaturas nuevas.
+- Las criaturas nuevas solo pueden ser pacíficas, como las del juego.

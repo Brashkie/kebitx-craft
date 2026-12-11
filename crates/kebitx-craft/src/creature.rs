@@ -4,6 +4,7 @@
 
 use kbx_audio::Sound;
 use kbx_life::fauna::{Herd, Kind};
+use kbx_life::species::{Motion, Part};
 use kbx_math::Vec3;
 use kbx_render::texture::Slot;
 use kbx_render::{FreeQuad, Textures};
@@ -12,21 +13,19 @@ use kbx_voxel::block::{self, Block, GLIMMER, GLIMMER_WING, HOPPER_FACE, HOPPER_F
 
 use crate::entity::{light_at, push_box};
 
+/// The calls of the game's four, which every kind borrows one of.
+const VOICES: [Sound; 4] = [Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime];
+
 pub fn call_of(kind: Kind) -> Sound {
-    match kind {
-        Kind::Mossling => Sound::Critter,
-        Kind::Dunehopper => Sound::Yip,
-        Kind::Frosthorn => Sound::Horn,
-        Kind::Glimmer => Sound::Chime,
-    }
+    VOICES[kind.species().voice as usize % VOICES.len()]
 }
 
-/// Where each glimmer is, to light what is around it.
-pub fn glimmers(herd: &Herd, online: Option<&crate::netplay::Online>) -> Vec<Vec3> {
-    let up = Vec3::new(0.0, 0.15, 0.0);
+/// Where each creature that shines is, to light what is around it.
+pub fn lights(herd: &Herd, online: Option<&crate::netplay::Online>) -> Vec<Vec3> {
+    let middle = |k: Kind| Vec3::new(0.0, k.species().height * 0.5, 0.0);
     match online {
-        Some(o) => o.mobs().filter(|m| m.0 == Kind::Glimmer).map(|m| m.1 + up).collect(),
-        None => herd.mobs.iter().filter(|m| m.kind == Kind::Glimmer).map(|m| m.pos + up).collect(),
+        Some(o) => o.mobs().filter(|m| m.0.species().glows).map(|m| m.1 + middle(m.0)).collect(),
+        None => herd.mobs.iter().filter(|m| m.kind.species().glows).map(|m| m.pos + middle(m.kind)).collect(),
     }
 }
 
@@ -41,12 +40,39 @@ pub fn herd_quads(herd: &Herd, world: &World, out: &mut Vec<FreeQuad>) {
 /// as in `Kind::animate`.
 pub fn push_creature(out: &mut Vec<FreeQuad>, kind: Kind, world: &World, feet: Vec3, yaw: f32, walk: f32, swing: f32) {
     let light = light_at(world, feet + Vec3::new(0.0, 0.5, 0.0));
+    let first = out.len();
     let mut body = Body { out, feet, yaw, light };
     match kind {
-        Kind::Mossling => push_mossling(body.out, feet, yaw, walk, swing, light),
-        Kind::Dunehopper => dunehopper(&mut body, walk, swing),
-        Kind::Frosthorn => frosthorn(&mut body, walk, swing),
-        Kind::Glimmer => glimmer(&mut body, walk),
+        Kind::MOSSLING => push_mossling(body.out, feet, yaw, walk, swing, light),
+        Kind::DUNEHOPPER => dunehopper(&mut body, walk, swing),
+        Kind::FROSTHORN => frosthorn(&mut body, walk, swing),
+        Kind::GLIMMER => glimmer(&mut body, walk),
+        _ => described(&mut body, &kind.species().parts, walk, swing),
+    }
+    if kind.species().glows {
+        out[first..].iter_mut().for_each(|q| q.glow = 255.0);
+    }
+}
+
+/// A body an add-on describes: boxes, and how each moves.
+fn described(b: &mut Body, parts: &[Part], walk: f32, swing: f32) {
+    for p in parts {
+        let half = p.size.map(|v| v * 0.5);
+        let side = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+        match p.motion {
+            Motion::Leg => {
+                // Diagonal corners together, as animals walk.
+                let angle = walk.sin() * 0.7 * swing * side(p.at[0]) * side(p.at[2]);
+                b.leg([p.at[0], p.at[1] + half[1], p.at[2]], half, angle, p.texture);
+            }
+            Motion::Wing => b.part(p.at, half, [0.0, side(p.at[0]) * walk.sin() * 0.9 * swing], p.texture, p.face),
+            Motion::Head => {
+                let nod = (walk * 0.5).sin() * 0.06 * swing;
+                b.part([p.at[0], p.at[1] + nod, p.at[2]], half, [nod, 0.0], p.texture, p.face);
+            }
+            Motion::Tail => b.part(p.at, half, [0.3, (walk * 1.7).sin() * 0.35], p.texture, p.face),
+            Motion::Still => b.part(p.at, half, [0.0, 0.0], p.texture, p.face),
+        }
     }
 }
 
@@ -120,9 +146,8 @@ fn frosthorn(b: &mut Body, walk: f32, swing: f32) {
     }
 }
 
-/// A lantern with wings: it carries its own light.
+/// A lantern with wings (its light: `Species::glows`).
 fn glimmer(b: &mut Body, walk: f32) {
-    let first = b.out.len();
     let flap = walk.sin() * 0.9;
     b.part([0.0, 0.17, 0.11], [0.05, 0.05, 0.06], [0.0, 0.0], GLIMMER_WING, Some(GLIMMER)); // head
     b.part([0.0, 0.14, -0.04], [0.085, 0.085, 0.1], [0.0, 0.0], GLIMMER, None); // lantern
@@ -130,9 +155,6 @@ fn glimmer(b: &mut Body, walk: f32) {
         let reach = flap.cos() * 0.15;
         b.part([x * (0.05 + reach), 0.22 + flap.sin() * 0.15, 0.03], [0.15, 0.004, 0.1], [0.0, x * flap], GLIMMER_WING, None);
         b.part([x * 0.03, 0.25, 0.17], [0.006, 0.05, 0.006], [-0.5, -x * 0.3], GLIMMER, None); // antennae
-    }
-    for q in &mut b.out[first..] {
-        q.glow = 255.0;
     }
 }
 

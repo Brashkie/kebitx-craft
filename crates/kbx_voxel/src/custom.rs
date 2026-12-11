@@ -46,6 +46,31 @@ pub fn register(id: Block, c: Custom) {
     }
 }
 
+/// Textures of creatures (ids in `CREATURE_TEXTURES`): never blocks.
+static TEXTURES: RwLock<[Option<&'static [Face; 3]>; 256]> = RwLock::new([None; 256]);
+
+pub fn register_texture(id: Block, faces: [Face; 3]) {
+    if crate::block::CREATURE_TEXTURES.contains(&id) {
+        TEXTURES.write().unwrap()[id as usize] = Some(Box::leak(Box::new(faces)));
+    }
+}
+
+pub fn texture(id: Block) -> Option<&'static [Face; 3]> {
+    TEXTURES.read().unwrap()[id as usize]
+}
+
+/// Every registered creature texture, by id.
+pub fn textures() -> Vec<(Block, &'static [Face; 3])> {
+    TEXTURES.read().unwrap().iter().enumerate().filter_map(|(i, t)| Some((i as Block, (*t)?))).collect()
+}
+
+/// The id for these faces: the one they already have, or a free one.
+pub fn texture_id(faces: &[Face; 3]) -> Option<Block> {
+    let all = TEXTURES.read().unwrap();
+    let ids = crate::block::CREATURE_TEXTURES;
+    ids.clone().find(|&i| all[i as usize].is_some_and(|f| f == faces)).or_else(|| ids.clone().find(|&i| all[i as usize].is_none()))
+}
+
 pub fn get(id: Block) -> Option<&'static Custom> {
     REGISTRY.read().unwrap()[id as usize]
 }

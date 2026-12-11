@@ -147,11 +147,11 @@ fn round5() {
         img.copy_from_slice(&frame);
         for y in 0..h {
             let u = (y as i32) << 14;
-            kbx_render::post::clouds_row(&mut img[y * w..][..w], &depth[y * w..][..w], &cov, size, u, -u, 23_000, -9_000, 200, 0xF4E8FF);
+            kbx_native::post::clouds_row(&mut img[y * w..][..w], &depth[y * w..][..w], &cov, size, (u, -u), (23_000, -9_000), 200, 0xF4E8FF);
         }
         black_box(&img);
     });
-    println!("clouds 960x540, all sky (Rust)       {us:>9.1} us");
+    println!("clouds 960x540, all sky (C)          {us:>9.1} us");
 
     let voices: Vec<(Vec<i16>, i32)> = (0..12).map(|_| ((0..256).map(|_| rng.next() as i16).collect(), (rng.next() % 257) as i32)).collect();
     let mut acc = vec![0i32; 512];

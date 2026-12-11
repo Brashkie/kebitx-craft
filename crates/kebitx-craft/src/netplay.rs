@@ -157,10 +157,12 @@ fn start_mods(server: &mut Server, save_dir: Option<&Path>, root: &Path) -> Mods
         .into_iter()
         .map(|(id, c)| NetBlock { id, name: c.name.clone(), sounds_like: c.sounds_like, drops: c.drops, faces: c.faces.clone() })
         .collect();
-    if !blocks.is_empty() || !recipes.is_empty() {
-        println!("content for players: {} blocks, {} recipes", blocks.len(), recipes.len());
+    let creatures: Vec<(u8, kbx_life::species::Species)> = kbx_life::species::all().iter().enumerate().skip(Kind::GAME.len()).map(|(i, s)| (i as u8, (*s).clone())).collect();
+    let textures = kbx_voxel::custom::textures().into_iter().map(|(id, f)| (id, Box::new(*f))).collect::<Vec<_>>();
+    if !blocks.is_empty() || !recipes.is_empty() || !creatures.is_empty() {
+        println!("content for players: {} blocks, {} recipes, {} creatures", blocks.len(), recipes.len(), creatures.len());
         let recipes = recipes.into_iter().map(|r| (r.inputs.to_vec(), r.output)).collect();
-        server.content = Some(ServerMsg::Content { blocks, recipes });
+        server.content = Some(ServerMsg::Content { blocks, recipes, creatures, textures });
     }
     mods
 }
@@ -296,7 +298,13 @@ impl Online {
                     }
                 }
                 ServerMsg::Falls(list) => list.into_iter().filter(|f| kbx_voxel::block::falls(f.1)).for_each(|(p, b)| world.show_fall(p, b)),
-                ServerMsg::Content { blocks, recipes } => {
+                ServerMsg::Content { blocks, recipes, creatures, textures } => {
+                    for (id, faces) in textures {
+                        kbx_voxel::custom::register_texture(id, *faces);
+                    }
+                    for (id, s) in creatures {
+                        kbx_life::species::register_at(id, s);
+                    }
                     for b in blocks.into_iter().filter(|b| b.name.len() <= kbx_voxel::custom::MAX_NAME) {
                         let drops = b.drops.filter(|&d| d <= kbx_voxel::block::CACTUS || d == b.id);
                         kbx_voxel::custom::register(b.id, Custom { name: b.name, sounds_like: b.sounds_like.min(kbx_voxel::block::CACTUS), drops, faces: b.faces });
@@ -496,7 +504,9 @@ mod tests {
             while start.elapsed() < Duration::from_secs(10) && seen != (true, true, true) {
                 for m in c.poll() {
                     match m {
-                        ServerMsg::Content { blocks, recipes } => {
+                        ServerMsg::Content { blocks, recipes, creatures, textures } => {
+                            assert!(creatures.iter().any(|c| c.1.name == "puffball" && c.1.parts.len() == 4));
+                            assert!(textures.len() >= 5);
                             assert!(blocks.iter().any(|b| b.id == ruby && b.name == "ruby" && b.faces[1][0] != 0));
                             assert!(recipes.iter().any(|r| r.1.0 == moonstone));
                             seen.0 = true;

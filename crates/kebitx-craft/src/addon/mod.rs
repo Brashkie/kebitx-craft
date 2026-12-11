@@ -200,10 +200,12 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
             Language::Toml => toml::parse,
         };
         let r = parse(&text).and_then(|v| Ok((ir::blocks(&v)?, v))).map_err(|e| at(&name, &text, e));
+        // Creatures are read after every block is known: they live on them.
         read.push((name, text, r));
     }
     // 2. Ids and registration; a name taken twice stops the second add-on.
     let mut taken: Vec<String> = Vec::new();
+    let mut creatures: Vec<String> = Vec::new();
     for (name, text, r) in &mut read {
         let Ok((defs, _)) = r else { continue };
         let clash = defs.iter().find(|d| taken.contains(&d.name)).map(|d| (d.at, d.name.clone()));
@@ -243,6 +245,47 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
         }
     }
     palette.register_missing();
+    // Creatures, which may stand on the blocks of any add-on.
+    for (name, text, r) in &mut read {
+        let Ok((_, v)) = r else { continue };
+        let defs = match ir::creatures(v) {
+            Ok(d) => d,
+            Err(e) => {
+                *r = Err(at(name, text, e));
+                continue;
+            }
+        };
+        for mut d in defs {
+            if creatures.contains(&d.species.name) {
+                *r = Err(at(name, text, value::Error { at: d.at, what: format!("another add-on already has a creature \"{}\"", d.species.name) }));
+                break;
+            }
+            // Textures get their ids now: parts said which of theirs.
+            let mut ids = Vec::new();
+            for t in &d.textures {
+                match kbx_voxel::custom::texture_id(t) {
+                    Some(id) => {
+                        kbx_voxel::custom::register_texture(id, *t);
+                        ids.push(id);
+                    }
+                    None => break,
+                }
+            }
+            if ids.len() < d.textures.len() {
+                *r = Err(at(name, text, value::Error { at: d.at, what: "there is no room for more creature textures".into() }));
+                break;
+            }
+            for p in &mut d.species.parts {
+                p.texture = ids[p.texture as usize];
+                p.face = p.face.map(|f| ids[f as usize]);
+            }
+            creatures.push(d.species.name.clone());
+            if kbx_life::species::register(d.species).is_none() {
+                *r = Err(at(name, text, value::Error { at: d.at, what: "too many kinds of creatures".into() }));
+                break;
+            }
+        }
+    }
     // 3. Compile.
     read.into_iter()
         .map(|(name, text, r)| {

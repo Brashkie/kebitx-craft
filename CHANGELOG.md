@@ -6,6 +6,34 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.10.0] - 2026-12-11
+
+Criaturas nuevas desde un add-on, y ASM y Fortran compitiendo en dos rutas más.
+
+### Añadido
+- **Criaturas desde un add-on:** un cuerpo hecho de piezas (cajas con textura de patrón o píxel a píxel, y cara), cómo se mueve cada pieza (patas, alas, cabeza, cola), su forma de ser (curiosa, tímida, en manada o voladora), dónde vive, si sale de día o de noche, su voz y si brilla.
+  - Aparecen solas donde viven, como las del juego. `spawn` en un add-on y `spawn_creature` en un mod nativo las crean por su nombre.
+  - **En un servidor**, cada jugador recibe al entrar las especies nuevas con sus cuerpos y texturas, sin instalar nada.
+  - Si brillan, iluminan lo que tienen cerca en modo Vivid.
+- Las criaturas del juego son ahora las cuatro primeras de un **registro de especies**: el juego y los add-ons usan el mismo código, sin casos aparte.
+- Ejemplo nuevo: [`critters.yaml`](modding/addons/critters.yaml), con el pompón (curioso, de día) y el murciélago de brasa (vuela de noche y brilla), y el comando `/puffs`.
+- **Tests (75 en total):** una especie que solo son datos vive donde dice; el ejemplo se compila, se dibuja con sus piezas y aparece con `/puffs`; el servidor reparte las especies; las nubes siguen su fórmula píxel a píxel.
+
+### Rendimiento
+- **Resplandor de Vivid ×2,3 más rápido:** saltar los grupos de 8 píxeles donde es tan débil que no cambiaría ni un bit (el 80% de un frame típico).
+- **Nubes en C**, ×1,11 frente a Rust.
+- En el frame entero se nota poco porque los dos pasos van repartidos entre los hilos. 1280×720, 16 chunks, binarios portables alternados (4 ejecuciones de cada uno): suelo 245 → 249 FPS, suelo con Vivid 178 → 179, cielo con Vivid 155 → 159.
+
+### Competición de lenguajes
+- **Ronda 18, resplandor de Vivid → C se queda:** ASM a un 7%, Rust a un 3%, Fortran ×1,8 más lento, Zig ×1,6–2.
+- **Ronda 19, nubes → C gana:** ×1,11 sobre Rust (borrado); Fortran a un 4–8% de C y ASM escalar a un 3–11%.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Cambiado
+- **Multijugador:** protocolo versión 7. Cliente y servidor deben ser ambos de la 1.10.
+
+---
+
 ## [1.9.0] - 2026-12-11
 
 Add-ons en YAML y TOML, bloques nuevos con su textura, y mods y add-ons en el servidor.

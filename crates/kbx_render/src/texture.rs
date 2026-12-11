@@ -82,6 +82,7 @@ impl Textures {
                         t[y * TEX_SIZE + x] = match added {
                             _ if (block as usize) < BLOCK_COUNT => texel(block, slot, x, y),
                             Some(c) => c.faces[slot as usize][y * TEX_SIZE + x],
+                            None if custom::texture(block).is_some() => custom::texture(block).unwrap()[slot as usize][y * TEX_SIZE + x],
                             None => missing[y * TEX_SIZE + x],
                         };
                     }

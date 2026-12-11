@@ -1,0 +1,110 @@
+# Two new creatures: one for the day, one for the night.
+format: 1
+name: critters
+
+creatures:
+  puffball:
+    # A round, fluffy thing that waddles around and stares at you.
+    behaviour: curious
+    lives_on: [grass]
+    time: day
+    voice: mossling
+    speed: 1.1
+    parts:
+      - at: [0, 0.42, 0]          # body
+        size: [0.62, 0.56, 0.62]
+        texture:
+          side: {pattern: stone, colors: ["#f0d8e8"]}
+          top: {pattern: plain, colors: ["#f8e8f0"]}
+        face:
+          colors:
+            "p": "#f0d8e8"
+            "k": "#302028"
+            "w": "#ffffff"
+            "r": "#e89aa8"
+          pixels: |
+            pppppppppppppppp
+            pppppppppppppppp
+            pppppppppppppppp
+            pppppppppppppppp
+            ppppkkpppppkkppp
+            pppkwkkpppkwkkpp
+            pppkkkkpppkkkkpp
+            ppppkkpppppkkppp
+            pppppppppppppppp
+            prrppppkkpppprrp
+            prrppppppppppprr
+            pppppppppppppppp
+            pppppppppppppppp
+            pppppppppppppppp
+            pppppppppppppppp
+            pppppppppppppppp
+        moves: head
+      - at: [-0.17, 0.08, 0.12]    # feet
+        size: [0.14, 0.16, 0.2]
+        texture: {pattern: plain, colors: ["#d0a0b8"]}
+        moves: leg
+      - at: [0.17, 0.08, 0.12]
+        size: [0.14, 0.16, 0.2]
+        texture: {pattern: plain, colors: ["#d0a0b8"]}
+        moves: leg
+      - at: [0, 0.78, -0.05]       # a tuft on top
+        size: [0.12, 0.18, 0.12]
+        texture: {pattern: plain, colors: ["#e8a8c0"]}
+        moves: tail
+
+  ember_bat:
+    # Comes out at night, flies around lamps, and glows like a coal.
+    behaviour: flying
+    lives_on: [grass, leaves, stone]
+    time: night
+    voice: glimmer
+    glows: true
+    parts:
+      - at: [0, 0.15, 0]
+        size: [0.16, 0.16, 0.22]
+        texture: {pattern: crystal, colors: ["#802010", "#ffa040"]}
+        face:
+          colors: {"b": "#802010", "y": "#ffe060"}
+          pixels: |
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbyyybbbbyyybbb
+            bbbyyybbbbyyybbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+            bbbbbbbbbbbbbbbb
+      - at: [-0.2, 0.2, 0]
+        size: [0.26, 0.02, 0.18]
+        texture: {pattern: stripes, colors: ["#401008", "#902818"]}
+        moves: wing
+      - at: [0.2, 0.2, 0]
+        size: [0.26, 0.02, 0.18]
+        texture: {pattern: stripes, colors: ["#401008", "#902818"]}
+        moves: wing
+
+on:
+  # /puffs: three puffballs where you look.
+  - event: start
+    do: {say: "critters: try /puffs"}
+
+commands:
+  puffs:
+    do:
+      - if: "!target"
+        then: {say: look at the ground}
+        else:
+          repeat: 3
+          as: i
+          do:
+            spawn: puffball
+            at: [target.x + i - 1, target.z]

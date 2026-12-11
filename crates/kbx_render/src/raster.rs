@@ -791,7 +791,7 @@ fn draw_clouds(cl: &Clouds, v: &View, y_lo: usize, y_hi: usize, width: usize, co
         let u = fix(((v.pos.x + dx0 * t + cl.offset[0]) * inv).rem_euclid(size_f));
         let w = fix(((v.pos.z + dz0 * t + cl.offset[1]) * inv).rem_euclid(size_f));
         let (du, dw) = (fix((dx1 - dx0) * t * inv), fix((dz1 - dz0) * t * inv));
-        crate::post::clouds_row(row, drow, cov, cl.size, u, w, du, dw, k, cl.color);
+        kbx_native::post::clouds_row(row, drow, cov, cl.size, (u, w), (du, dw), k, cl.color);
     }
 }
 

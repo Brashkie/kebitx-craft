@@ -369,7 +369,7 @@ fn example_addons_play() {
     let mut list = load(&dir, &mut palette, &mut errors);
     assert_eq!(errors, [""; 0]);
     let names: Vec<&str> = list.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["architect", "fireflies", "gems", "treasure hunt", "winter crafts"]);
+    assert_eq!(names, ["architect", "critters", "fireflies", "gems", "treasure hunt", "winter crafts"]);
     // The blocks of gems, each in the range of what it does.
     use kbx_voxel::block::{emission, falls, is_clear, named};
     let id = |n: &str| named(n).unwrap_or_else(|| panic!("no {n}"));
@@ -396,7 +396,15 @@ fn example_addons_play() {
     for a in &mut list {
         a.start(&mut h);
     }
-    let [architect, fireflies, gems, treasure, winter] = &mut list[..] else { unreachable!() };
+    let [architect, critters, fireflies, gems, treasure, winter] = &mut list[..] else { unreachable!() };
+    // The creatures of critters: their own kinds, bodies and textures.
+    use kbx_life::species;
+    let (puff, bat) = (species::find("puffball").unwrap(), species::find("ember_bat").unwrap());
+    let (p, b) = (species::get(puff).unwrap(), species::get(bat).unwrap());
+    assert!(puff >= 4 && bat >= 4 && p.lives_on == [kbx_voxel::block::GRASS] && !p.night && b.night && b.glows);
+    assert!(p.parts.len() == 4 && p.parts.iter().all(|q| kbx_voxel::custom::texture(q.texture).is_some()));
+    assert!(p.parts[0].face.is_some_and(|f| kbx_voxel::custom::texture(f).unwrap()[1][0] == 0xF0D8E8), "the face");
+    assert!(p.height > 0.8 && p.height < 0.9 && p.half_width > 0.3, "size from the parts: {} {}", p.height, p.half_width);
     assert!(gems.recipes.iter().any(|r| r.output.0 == id("moonstone")));
 
     // A tower of the asked height where the player looks, with a lamp on top.
@@ -416,7 +424,7 @@ fn example_addons_play() {
     for _ in 0..20 {
         fireflies.tick(&mut h, 60.0);
     }
-    assert!(h.herd.mobs.len() > 3 && h.herd.mobs.iter().all(|m| m.kind == Kind::Glimmer), "{} glimmers", h.herd.mobs.len());
+    assert!(h.herd.mobs.len() > 3 && h.herd.mobs.iter().all(|m| m.kind == Kind::GLIMMER), "{} glimmers", h.herd.mobs.len());
 
     // Only deep stone counts, and the tenth gives a lamp.
     h.lines.clear();
@@ -428,6 +436,18 @@ fn example_addons_play() {
     treasure.block_broken(&mut h, [9, 20, 0], STONE);
     assert!(h.inv.count(LAMP) == 1 && h.lines.iter().any(|l| l.contains("10")), "{:?}", h.lines);
 
+    // /puffs: three of them where the player looks (down, at the ground).
+    let before = h.herd.mobs.len();
+    assert!(critters.command(&mut h, "/puffs"));
+    let puffs: Vec<_> = h.herd.mobs[before..].iter().map(|m| m.kind.0).collect();
+    assert!(!puffs.is_empty() && puffs.iter().all(|&k| k == puff), "{puffs:?}");
+    // Drawn from their parts, and a glowing one glows.
+    let mut quads = Vec::new();
+    crate::creature::push_creature(&mut quads, kbx_life::fauna::Kind(puff), h.world, pos, 0.0, 1.0, 1.0);
+    assert!(quads.len() == 4 * 6 && quads.iter().all(|q| q.glow == 0.0));
+    quads.clear();
+    crate::creature::push_creature(&mut quads, kbx_life::fauna::Kind(bat), h.world, pos, 0.0, 1.0, 1.0);
+    assert!(quads.len() == 3 * 6 && quads.iter().all(|q| q.glow == 255.0));
     let r = winter.recipes.iter().find(|r| r.output.0 == GLASS).unwrap();
     assert!(!h.inv.craft(r));
     h.inv.add(SNOW, 64);

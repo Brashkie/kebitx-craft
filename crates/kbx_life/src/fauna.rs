@@ -12,86 +12,51 @@
 
 use kbx_math::{Rng, Vec3, angle_to};
 use kbx_voxel::World;
-use kbx_voxel::block::{self, GRASS, LAMP, SAND, SNOW};
+use kbx_voxel::block::{self, LAMP};
 
+use crate::species::{self, Behaviour, Species};
 use crate::physics::{GRAVITY, box_collides, move_box, unbury};
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Mossling = 0,
-    Dunehopper = 1,
-    Frosthorn = 2,
-    Glimmer = 3,
-}
-
-/// What sets the kinds apart.
-pub struct Traits {
-    pub half_width: f32,
-    pub height: f32,
-    walk: f32,
-    run: f32,
-    /// Upward speed to get over a step.
-    jump: f32,
-    /// How far a hit sends it (1 = a mossling).
-    knock: f32,
-    /// How long it runs after a hit, in seconds.
-    flee: f32,
-    /// Seconds between calls: at least, and up to this much more.
-    call: [f32; 2],
-    /// Radians of the walking cycle per block.
-    stride: f32,
-}
+/// A kind of creature: an index into `species`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kind(pub u8);
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Mossling, Kind::Dunehopper, Kind::Frosthorn, Kind::Glimmer];
+    pub const MOSSLING: Kind = Kind(0);
+    pub const DUNEHOPPER: Kind = Kind(1);
+    pub const FROSTHORN: Kind = Kind(2);
+    pub const GLIMMER: Kind = Kind(3);
+    /// The game's own.
+    pub const GAME: [Kind; 4] = [Kind::MOSSLING, Kind::DUNEHOPPER, Kind::FROSTHORN, Kind::GLIMMER];
 
+    /// A kind that exists.
     pub fn from_u8(v: u8) -> Option<Kind> {
-        Kind::ALL.get(v as usize).copied()
+        species::get(v).map(|_| Kind(v))
     }
 
-    pub fn traits(self) -> &'static Traits {
-        match self {
-            Kind::Mossling => {
-                &Traits { half_width: 0.35, height: 0.9, walk: 1.4, run: 4.2, jump: 6.8, knock: 1.0, flee: 3.0, call: [8.0, 18.0], stride: 5.0 }
-            }
-            Kind::Dunehopper => {
-                &Traits { half_width: 0.25, height: 0.85, walk: 2.6, run: 6.5, jump: 7.6, knock: 1.2, flee: 4.0, call: [10.0, 20.0], stride: 3.0 }
-            }
-            Kind::Frosthorn => {
-                &Traits { half_width: 0.6, height: 1.5, walk: 0.9, run: 0.9, jump: 7.0, knock: 0.3, flee: 0.0, call: [14.0, 26.0], stride: 2.6 }
-            }
-            Kind::Glimmer => {
-                &Traits { half_width: 0.15, height: 0.3, walk: 1.6, run: 5.0, jump: 0.0, knock: 0.8, flee: 2.5, call: [9.0, 20.0], stride: 0.0 }
-            }
-        }
+    pub fn species(self) -> &'static Species {
+        species::get(self.0).unwrap_or_else(|| species::get(0).unwrap())
     }
 
-    /// The kind that lives on a block by day.
-    fn of_ground(b: block::Block) -> Option<Kind> {
-        match b {
-            GRASS => Some(Kind::Mossling),
-            SAND => Some(Kind::Dunehopper),
-            SNOW => Some(Kind::Frosthorn),
-            _ => None,
-        }
+    pub fn flies(self) -> bool {
+        self.species().behaviour == Behaviour::Flying
     }
 
     /// The box it fills with its feet at `pos`.
     pub fn bounds(self, pos: Vec3) -> (Vec3, Vec3) {
-        let t = self.traits();
+        let t = self.species();
         (pos - Vec3::new(t.half_width, 0.0, t.half_width), pos + Vec3::new(t.half_width, t.height, t.half_width))
     }
 
     /// Advances the limbs: the walking phase (radians) and how much they
     /// move (0..1), for `moved` blocks in `dt` seconds. Wings never rest.
     pub fn animate(self, walk: &mut f32, swing: &mut f32, moved: f32, dt: f32) {
-        if self == Kind::Glimmer {
+        if self.flies() {
             *walk = (*walk + dt * 45.0) % std::f32::consts::TAU;
             *swing = 1.0;
             return;
         }
-        *walk += moved * self.traits().stride;
+        *walk += moved * self.species().stride;
         *swing += (((moved / dt.max(1e-4)) / 2.0).min(1.0) - *swing) * (dt * 10.0).min(1.0);
     }
 }
@@ -161,19 +126,26 @@ impl Herd {
         }
     }
 
-    /// Places the animal that lives on the surface at `x, z`, if there is one
-    /// and it fits.
+    /// Places a creature that lives on the surface at `x, z` and comes out at
+    /// this time (night or day), if there is one and it fits.
     pub fn spawn_at(&mut self, world: &World, x: i32, z: i32) -> Option<u32> {
+        self.spawn_when(world, x, z, false)
+    }
+
+    fn spawn_when(&mut self, world: &World, x: i32, z: i32, night: bool) -> Option<u32> {
         let y = world.surface_y(x, z)?;
-        self.place(Kind::of_ground(world.get_block(x, y, z))?, world, x, z)
+        let ground = world.get_block(x, y, z);
+        let fit: Vec<u8> = species::all().iter().enumerate().filter(|(_, s)| s.night == night && s.lives_on.contains(&ground)).map(|(i, _)| i as u8).collect();
+        let pick = *fit.get((self.rand() * fit.len() as f32) as usize)?;
+        self.place(Kind(pick), world, x, z)
     }
 
     /// Places a creature of `kind` on the surface at `x, z`, whatever it is
     /// made of, if there is room above.
     pub fn place(&mut self, kind: Kind, world: &World, x: i32, z: i32) -> Option<u32> {
         let y = world.surface_y(x, z)?;
-        let t = kind.traits();
-        let above = if kind == Kind::Glimmer { 2.5 } else { 1.0 };
+        let t = kind.species();
+        let above = if kind.flies() { 2.5 } else { 1.0 };
         let pos = Vec3::new(x as f32 + 0.5, y as f32 + above, z as f32 + 0.5);
         if box_collides(world, pos, t.half_width, t.height) || block::is_water(world.get_block(x, y + 1, z)) {
             return None;
@@ -211,8 +183,8 @@ impl Herd {
         self.mobs.retain(|m| {
             let (x, z) = (m.pos.x.floor() as i32, m.pos.z.floor() as i32);
             let near = players.iter().any(|&p| horizontal(m.pos - p) < DESPAWN);
-            // Glimmers rise at dawn until they are lost from sight.
-            let gone = m.kind == Kind::Glimmer && daylight > DAWN && m.pos.y > world.surface_y(x, z).unwrap_or(0) as f32 + 24.0;
+            // Night creatures rise at dawn until they are lost from sight.
+            let gone = m.kind.species().night && daylight > DAWN && m.pos.y > world.surface_y(x, z).unwrap_or(0) as f32 + 24.0;
             near && !gone && world.is_loaded(x, z)
         });
         self.spawn_timer -= dt;
@@ -220,7 +192,7 @@ impl Herd {
             self.spawn_timer = 1.5 / players.len() as f32;
             let p = players[(self.rand() * players.len() as f32) as usize % players.len()];
             let night = daylight < DUSK;
-            let near = self.mobs.iter().filter(|m| (m.kind == Kind::Glimmer) == night && horizontal(m.pos - p) < SPAWN_MAX + 8.0).count();
+            let near = self.mobs.iter().filter(|m| m.kind.species().night == night && horizontal(m.pos - p) < SPAWN_MAX + 8.0).count();
             if night || daylight > DAWN {
                 let a = self.rand() * std::f32::consts::TAU;
                 let r = SPAWN_MIN + self.rand() * (SPAWN_MAX - SPAWN_MIN);
@@ -230,11 +202,7 @@ impl Herd {
                 for k in 0..herd {
                     if near + (k as usize) < PER_PLAYER {
                         let (x, z) = (x + k * 2, z + (k % 2) * 2);
-                        if !night {
-                            self.spawn_at(world, x, z);
-                        } else if world.surface_y(x, z).is_some_and(|y| matches!(world.get_block(x, y, z), GRASS | block::LEAVES)) {
-                            self.place(Kind::Glimmer, world, x, z);
-                        }
+                        self.spawn_when(world, x, z, night);
                     }
                 }
             }
@@ -244,19 +212,19 @@ impl Herd {
             let r = [self.rand(), self.rand(), self.rand()];
             // The rest of its herd: the nearest of its kind.
             let (kind, pos) = (self.mobs[i].kind, self.mobs[i].pos);
-            let mate = (kind == Kind::Frosthorn)
+            let mate = (kind.species().behaviour == Behaviour::Herd)
                 .then(|| self.mobs.iter().filter(|m| m.kind == kind && m.id != self.mobs[i].id).map(|m| m.pos))
                 .and_then(|others| others.min_by(|a, b| horizontal(*a - pos).total_cmp(&horizontal(*b - pos))));
             let m = &mut self.mobs[i];
             let nearest = players.iter().copied().min_by(|a, b| horizontal(*a - m.pos).total_cmp(&horizontal(*b - m.pos))).unwrap();
-            if kind == Kind::Glimmer {
+            if kind.flies() {
                 m.fly(world, nearest, daylight, r, dt);
             } else {
                 m.think(world, nearest, mate, r, dt);
             }
             m.call -= dt;
             if m.call <= 0.0 {
-                let [least, more] = kind.traits().call;
+                let [least, more] = kind.species().call;
                 m.call = least + r[0] * more;
                 calls.push(m.id);
             }
@@ -280,7 +248,7 @@ impl Herd {
     pub fn knock(&mut self, id: u32, dir: Vec3, from: Vec3) -> bool {
         let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else { return false };
         let push = Vec3::new(dir.x, 0.0, dir.z).normalize();
-        let t = m.kind.traits();
+        let t = m.kind.species();
         m.vel = (push * 7.0 + Vec3::new(0.0, 5.5, 0.0)) * t.knock;
         m.flee = t.flee;
         m.flee_from = from;
@@ -300,8 +268,8 @@ impl Herd {
 impl Mob {
     /// An animal on its feet. `mate`: the nearest of its herd.
     fn think(&mut self, world: &World, player: Vec3, mate: Option<Vec3>, r: [f32; 3], dt: f32) {
-        let t = self.kind.traits();
-        let hopper = self.kind == Kind::Dunehopper;
+        let t = self.kind.species();
+        let hopper = t.behaviour == Behaviour::Shy;
         let to_player = player - self.pos;
         if hopper && self.flee <= 0.0 && to_player.length() < 7.0 {
             (self.flee, self.flee_from) = (1.5, player); // shy: never lets you close
@@ -326,7 +294,7 @@ impl Mob {
             self.target_yaw = to_player.x.atan2(to_player.z); // curious: look at the player
         }
 
-        let fwd = self.turn(if self.kind == Kind::Frosthorn { 2.5 } else { 6.0 }, dt);
+        let fwd = self.turn(if t.behaviour == Behaviour::Herd { 2.5 } else { 6.0 }, dt);
 
         // Never walk into water or off a drop of more than two blocks.
         if self.walking && self.on_ground {
@@ -368,7 +336,7 @@ impl Mob {
     /// A glimmer: drifts over the ground, around a lamp if there is one near,
     /// or towards the player to have a look.
     fn fly(&mut self, world: &World, player: Vec3, daylight: f32, r: [f32; 3], dt: f32) {
-        let t = self.kind.traits();
+        let t = self.kind.species();
         self.timer -= dt;
         self.flee -= dt;
         let (x, y, z) = (self.pos.x.floor() as i32, self.pos.y.floor() as i32, self.pos.z.floor() as i32);
@@ -464,6 +432,7 @@ pub fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kbx_voxel::block::{GRASS, SAND, SNOW};
 
     #[test]
     fn ray_hits_the_box_in_front_only() {
@@ -498,15 +467,18 @@ mod tests {
 
     #[test]
     fn each_ground_has_its_animal() {
-        for (top, kind) in [(GRASS, Kind::Mossling), (SAND, Kind::Dunehopper), (SNOW, Kind::Frosthorn)] {
+        for (top, kind) in [(GRASS, Kind::MOSSLING), (SAND, Kind::DUNEHOPPER), (SNOW, Kind::FROSTHORN)] {
             let (w, mut h) = (plain(top), Herd::new(5));
             let player = Vec3::new(0.0, 101.0, 0.0);
             let calls = run(&mut h, &w, player, 1.0, 60.0);
             let here: Vec<_> = h.mobs.iter().filter(|m| m.pos.y > 99.0).collect();
             assert!(!here.is_empty() && calls > 0, "{kind:?}: {} alive, {calls} calls", here.len());
-            assert!(here.iter().all(|m| m.kind == kind), "{kind:?} expected");
+            // (Other tests may register kinds that live there too.)
+            assert!(here.iter().any(|m| m.kind == kind), "no {kind:?}");
             for m in &here {
-                assert!(!box_collides(&w, m.pos, kind.traits().half_width, kind.traits().height), "{kind:?} inside a block");
+                let t = m.kind.species();
+                assert!(t.lives_on.contains(&top) && !t.night, "{:?} does not live here by day", m.kind);
+                assert!(!box_collides(&w, m.pos, t.half_width, t.height), "{:?} inside a block", m.kind);
             }
         }
     }
@@ -516,8 +488,8 @@ mod tests {
         let w = plain(SAND);
         let player = Vec3::new(0.5, 101.0, 0.5);
         let mut h = Herd::new(9);
-        let hopper = h.place(Kind::Dunehopper, &w, 3, 0).unwrap();
-        let horn = h.place(Kind::Frosthorn, &w, -3, 0).unwrap();
+        let hopper = h.place(Kind::DUNEHOPPER, &w, 3, 0).unwrap();
+        let horn = h.place(Kind::FROSTHORN, &w, -3, 0).unwrap();
         h.knock(horn, Vec3::new(-1.0, 0.0, 0.0), player);
         run(&mut h, &w, player, 1.0, 2.0);
         let far = |h: &Herd, id| horizontal(h.get(id).unwrap().pos - player);
@@ -530,7 +502,7 @@ mod tests {
         let mut w = plain(GRASS);
         w.set_block(8, 102, 0, LAMP);
         let mut h = Herd::new(3);
-        let ids: Vec<u32> = (0..3).map(|k| h.place(Kind::Glimmer, &w, 4, k * 3 - 3).unwrap()).collect();
+        let ids: Vec<u32> = (0..3).map(|k| h.place(Kind::GLIMMER, &w, 4, k * 3 - 3).unwrap()).collect();
         let player = Vec3::new(-30.0, 101.0, 0.0);
         run(&mut h, &w, player, 0.0, 15.0);
         let lamp = Vec3::new(8.5, 102.5, 0.5);
@@ -538,8 +510,24 @@ mod tests {
             let d = (h.get(id).unwrap().pos - lamp).length();
             assert!(d < 5.0, "{d} blocks from the lamp");
         }
-        assert!(h.mobs.iter().all(|m| m.kind == Kind::Glimmer), "only glimmers at night");
+        assert!(h.mobs.iter().all(|m| m.kind == Kind::GLIMMER), "only glimmers at night");
         run(&mut h, &w, player, 1.0, 40.0);
-        assert!(h.mobs.iter().all(|m| m.kind != Kind::Glimmer), "still here by day");
+        assert!(h.mobs.iter().all(|m| m.kind != Kind::GLIMMER), "still here by day");
+    }
+
+    /// A kind that is only data (as an add-on makes them) lives where it
+    /// says and behaves as it says.
+    #[test]
+    fn kinds_of_add_ons_live_where_they_say() {
+        let mut fox = Kind::DUNEHOPPER.species().clone();
+        (fox.name, fox.lives_on, fox.behaviour) = ("test_snow_fox".into(), vec![SNOW], Behaviour::Shy);
+        let id = species::register(fox).unwrap();
+        assert!(id >= 4 && species::find("test_snow_fox") == Some(id));
+        assert_eq!(species::register(Kind(id).species().clone()), Some(id), "registered again, same id");
+        let (w, mut h) = (plain(SNOW), Herd::new(11));
+        run(&mut h, &w, Vec3::new(0.0, 101.0, 0.0), 1.0, 90.0);
+        let here: Vec<Kind> = h.mobs.iter().filter(|m| m.pos.y > 99.0).map(|m| m.kind).collect();
+        assert!(here.contains(&Kind(id)) && here.contains(&Kind::FROSTHORN), "{here:?}");
+        assert!(here.iter().all(|k| k.species().lives_on.contains(&SNOW)));
     }
 }

@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-compite-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.9.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.10.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -105,7 +105,7 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 
 <img src="docs/images/creatures.png" alt="Las cuatro criaturas de Kebitx: musguito, cuernoescarchas, saltadunas y lucernas" width="100%">
 
-**Cuatro criaturas originales**, todas pacíficas. Cada una vive en su terreno y tiene su carácter:
+**Cuatro criaturas originales**, todas pacíficas, y las que traigan los add-ons ([ejemplo](modding/addons/critters.yaml)). Cada una vive en su terreno y tiene su carácter:
 
 | | Criatura | Dónde | Cómo es |
 |:-:|---|---|---|
@@ -159,7 +159,7 @@ on:
 ```
 
 Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado.
-- Añaden reglas, comandos del chat, recetas y **bloques nuevos** con su textura, que pueden brillar, ser transparentes o caer.
+- Añaden reglas, comandos del chat, recetas, **bloques nuevos** con su textura (que pueden brillar, ser transparentes o caer) y **criaturas nuevas** con su propio cuerpo.
 - **En un servidor funcionan para todos:** cada jugador recibe los bloques y las recetas al entrar, sin instalar nada.
 - Los errores se avisan con su línea y columna, y los `.json` de antes siguen sirviendo.
 
@@ -250,7 +250,9 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Rasterizador (AVX2) | 🦀 **Rust** | C a menos del 5% estable, Zig −50%; ×1,4 sobre el anterior gracias a un nuevo descarte |
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
-| Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
+| Nubes | 🔧 **C** | ×1,11 sobre Rust; Fortran y ASM también por detrás (ronda 19) |
+| Mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% |
+| Resplandor de Vivid | 🔧 **C** | ASM a un 7%, Rust a un 3% (ronda 18) |
 | Geometría del render | 🔧 **C** | ×2,3 sobre el Rust anterior, ×1,2 sobre Rust SSE, ×1,09 sobre Zig |
 | Luz por vértice y AO | ⚡ **Zig** | ×1,2 sobre Rust; C muy cerca |
 | Recorrido de visibilidad | ⚙️ **ASM** (AVX + BMI) | ×1,17 sobre el mejor Rust, ×1,25 sobre C, ×1,35 sobre Zig |
@@ -384,6 +386,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.7 | = 1.6 (mar: **+45%**) | +3% (mar: **+47%**) | Ronda 13 (agua en AVX2), add-ons en JSON |
 | 1.8 | = 1.7 | = 1.7 | Modo Vivid opcional, rondas 14 y 15, física de bloques |
 | 1.9 | = 1.8 | = 1.8 | Bloques y add-ons en YAML/TOML, también en el servidor; rondas 16 y 17 (Fortran) |
+| 1.10 | = 1.9 | +1,7% | Criaturas desde un add-on; rondas 18 y 19 (nubes en C) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -409,7 +412,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 73 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 75 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -484,8 +487,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.7**: Add-ons en JSON compilados a x86-64; ronda 13 (agua en AVX2), hasta +47% de FPS en el mar
 - [x] **1.8**: Modo Vivid (sombras, luces dinámicas, reflejos, resplandor); rondas 14 y 15; arena con física, hierba y hojas vivas
 - [x] **1.9**: Add-ons en YAML y TOML con bloques nuevos; mods y add-ons en el servidor dedicado; Fortran entra en la competición
-- [ ] **2.0**: Criaturas nuevas desde un add-on; ASM y Fortran en las rutas nuevas
-- [ ] **Más adelante**: clima (lluvia y nieve)
+- [x] **1.10**: Criaturas desde un add-on; rondas 18 y 19 con ASM y Fortran
+- [ ] **1.11**: Clima (lluvia y nieve)
 
 ---
 

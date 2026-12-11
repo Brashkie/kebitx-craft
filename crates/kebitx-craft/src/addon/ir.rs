@@ -1,7 +1,7 @@
 //! From what an add-on says to a small typed program: names are resolved and
 //! every mistake is found here, before any code is made.
 
-use kbx_life::fauna;
+use kbx_life::species::{self, Motion, Part, Species};
 use kbx_render::texture::{PATTERNS, pattern};
 use kbx_voxel::custom::{Behaviour, CLEAR_TEXEL, Face, MAX_NAME};
 use kbx_voxel::block::{self, Block};
@@ -111,7 +111,6 @@ const MAX_VARS: usize = 256;
 /// Most levels of nesting in an expression or of actions inside actions.
 const MAX_DEPTH: usize = 40;
 const SOUNDS: [&str; 8] = ["pickup", "click", "splash", "chat", "mossling", "dunehopper", "frosthorn", "glimmer"];
-const CREATURES: [&str; 4] = ["mossling", "dunehopper", "frosthorn", "glimmer"];
 const FUNCTIONS: [(&str, Func, usize); 6] = [
     ("block", Func::Block, 3),
     ("surface", Func::Surface, 2),
@@ -204,18 +203,128 @@ pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
         let texture = need(v, f, "texture")?;
         let clear = behaviour == Behaviour::Clear;
         let seed = out.len() as i32 * 7919 + name.len() as i32;
-        let faces = match object(texture, &[]) {
-            Ok(t) if get(t, "side").is_some() => {
-                object(texture, &["top", "side", "bottom"])?;
-                let side = face(need(texture, t, "side")?, clear, seed)?;
-                let other = |k| get(t, k).map_or(Ok(side), |v| face(v, clear, seed + 1));
-                [other("top")?, side, other("bottom")?]
-            }
-            _ => [face(texture, clear, seed)?; 3],
-        };
+        let faces = texture_of(texture, clear, seed)?;
         out.push(BlockDef { at: *at, name: name.clone(), behaviour, sounds_like, drops, faces: Box::new(faces) });
     }
     Ok(out)
+}
+
+/// A creature of an add-on: its kind, with the textures of its parts still
+/// to get ids (parts point into `textures`).
+pub struct CreatureDef {
+    pub at: usize,
+    pub species: Species,
+    pub textures: Vec<[Face; 3]>,
+}
+
+const BEHAVIOURS: [&str; 4] = ["curious", "shy", "herd", "flying"];
+const MOTIONS: [&str; 5] = ["still", "leg", "wing", "head", "tail"];
+
+fn number(v: &Value, range: std::ops::RangeInclusive<f64>) -> Result<f32, Error> {
+    match v.kind {
+        Kind::Number(n) if range.contains(&n) => Ok(n as f32),
+        _ => err(v.at, format!("expected a number from {} to {}", range.start(), range.end())),
+    }
+}
+
+/// The `creatures` of an add-on.
+pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
+    let Some(all) = (match &root.kind {
+        Kind::Object(f) => get(f, "creatures"),
+        _ => None,
+    }) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (at, name, v) in object(all, &[])? {
+        let valid = !name.is_empty() && name.len() <= MAX_NAME && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid {
+            return err(*at, format!("a creature's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
+        }
+        if species::all()[..4].iter().any(|s| s.name == *name) {
+            return err(*at, format!("\"{name}\" is already a creature of the game"));
+        }
+        let f = object(v, &["behaviour", "lives_on", "time", "voice", "glows", "speed", "parts"])?;
+        let behaviour = species::Behaviour::ALL[index_of(&BEHAVIOURS, need(v, f, "behaviour")?, "behaviour")? as usize];
+        // What it does not say, it takes from the game's creature of its ways.
+        let mut s = species::get(behaviour as u8).unwrap().clone();
+        (s.name, s.behaviour, s.night, s.glows) = (name.clone(), behaviour, false, false);
+        s.lives_on = list(need(v, f, "lives_on")?)?
+            .iter()
+            .map(|b| block_named(text(b)?).filter(|&k| k != block::AIR && !block::is_water(k)).map_or_else(|| err(b.at, "not a block it can stand on"), Ok))
+            .collect::<Result<_, _>>()?;
+        if s.lives_on.is_empty() {
+            return err(v.at, "\"lives_on\" needs at least one block");
+        }
+        if let Some(t) = get(f, "time") {
+            s.night = index_of(&["day", "night"], t, "time")? == 1;
+        }
+        if let Some(vo) = get(f, "voice") {
+            s.voice = index_of(&["mossling", "dunehopper", "frosthorn", "glimmer"], vo, "voice")? as u8;
+        }
+        if let Some(g) = get(f, "glows") {
+            s.glows = matches!(g.kind, Kind::Bool(true));
+        }
+        if let Some(sp) = get(f, "speed") {
+            s.walk = number(sp, 0.2..=8.0)?;
+            s.run = s.run.max(s.walk * 2.5);
+        }
+        let mut textures: Vec<[Face; 3]> = Vec::new();
+        let mut texture = |faces: [Face; 3]| -> u8 {
+            let i = textures.iter().position(|t| *t == faces).unwrap_or_else(|| {
+                textures.push(faces);
+                textures.len() - 1
+            });
+            i as u8
+        };
+        let parts = list(need(v, f, "parts")?)?;
+        if parts.is_empty() || parts.len() > 24 {
+            return err(v.at, "a creature has 1 to 24 parts");
+        }
+        for (k, p) in parts.iter().enumerate() {
+            let pf = object(p, &["at", "size", "texture", "face", "moves"])?;
+            let xyz = |key: &str, range: std::ops::RangeInclusive<f64>| -> Result<[f32; 3], Error> {
+                let l = list(need(p, pf, key)?)?;
+                match l {
+                    [x, y, z] => Ok([number(x, range.clone())?, number(y, range.clone())?, number(z, range)?]),
+                    _ => err(need(p, pf, key)?.at, format!("\"{key}\" takes [x, y, z]")),
+                }
+            };
+            let faces = texture_of(need(p, pf, "texture")?, false, k as i32 * 31 + 7)?;
+            let face = get(pf, "face").map(|v| face(v, false, k as i32 * 31 + 8)).transpose()?;
+            let motion = match get(pf, "moves") {
+                None => Motion::Still,
+                Some(m) => Motion::ALL[index_of(&MOTIONS, m, "way to move")? as usize],
+            };
+            s.parts.push(Part {
+                at: xyz("at", -2.0..=3.0)?,
+                size: xyz("size", 0.01..=3.0)?,
+                texture: texture(faces),
+                face: face.map(|f| texture([f; 3])),
+                motion,
+            });
+        }
+        if textures.len() > 8 {
+            return err(v.at, "a creature has at most 8 different textures");
+        }
+        s.fit_to_parts();
+        out.push(CreatureDef { at: *at, species: s, textures });
+    }
+    Ok(out)
+}
+
+/// The textures of a block or a part: the same on every face, or `top`,
+/// `side` and `bottom`.
+fn texture_of(texture: &Value, clear: bool, seed: i32) -> Result<[Face; 3], Error> {
+    Ok(match object(texture, &[]) {
+        Ok(t) if get(t, "side").is_some() => {
+            object(texture, &["top", "side", "bottom"])?;
+            let side = face(need(texture, t, "side")?, clear, seed)?;
+            let other = |k| get(t, k).map_or(Ok(side), |v| face(v, clear, seed + 1));
+            [other("top")?, side, other("bottom")?]
+        }
+        _ => [face(texture, clear, seed)?; 3],
+    })
 }
 
 /// `#rrggbb`.
@@ -322,7 +431,7 @@ fn need<'a>(v: &Value, f: Fields<'a>, name: &str) -> Result<&'a Value, Error> {
 
 /// Checks an add-on already read from its file.
 pub fn load(root: &Value) -> Result<Program, Error> {
-    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks"])?;
+    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks", "creatures"])?;
     let format = need(root, f, "format")?;
     if integer(format)? != 1 {
         return err(format.at, "this game reads format 1");
@@ -478,8 +587,12 @@ impl Compiler {
             }
             "spawn" => {
                 fields(&["spawn", "at"])?;
-                let kind = index_of(&CREATURES, arg, "creature")?;
-                debug_assert!(CREATURES.len() == fauna::Kind::ALL.len());
+                let name = text(arg)?;
+                let Some(kind) = species::find(name) else {
+                    let all: Vec<String> = species::all().iter().map(|s| s.name.clone()).collect();
+                    return err(arg.at, format!("\"{name}\" is not a creature: use {}", all.join(", ")));
+                };
+                let kind = kind as i32;
                 Stmt::Spawn { kind, at: self.place_at(v, f)? }
             }
             "sound" => {

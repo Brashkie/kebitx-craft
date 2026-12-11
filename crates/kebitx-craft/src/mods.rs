@@ -168,7 +168,7 @@ unsafe extern "C" fn set_time(ctx: Ctx, time: f32) {
 unsafe extern "C" fn spawn_mossling(ctx: Ctx, x: i32, z: i32) -> i32 {
     let h = unsafe { host(ctx) };
     let grass = h.world.surface_y(x, z).is_some_and(|y| h.world.get_block(x, y, z) == GRASS);
-    if grass { unsafe { spawn_creature(ctx, Kind::Mossling as i32, x, z) } } else { 0 }
+    if grass { unsafe { spawn_creature(ctx, Kind::MOSSLING.0 as i32, x, z) } } else { 0 }
 }
 
 unsafe extern "C" fn spawn_creature(ctx: Ctx, kind: i32, x: i32, z: i32) -> i32 {
@@ -404,7 +404,7 @@ mod tests {
             assert_eq!(set_block(ctx, 8, 500, 8, 1), 0);
             assert_eq!(get_block(ctx, 1_000_000, 60, 0), -1);
             assert_eq!(give(ctx, -1, 5), 0);
-            assert_eq!(spawn_creature(ctx, 4, 8, 8), 0, "no such kind");
+            assert_eq!(spawn_creature(ctx, 200, 8, 8), 0, "no such kind");
             assert_eq!(spawn_creature(ctx, -1, 8, 8), 0);
             assert_eq!(spawn_creature(ctx, 2, 4, 12), 1);
             assert_eq!(give(ctx, 1, -5), 0);

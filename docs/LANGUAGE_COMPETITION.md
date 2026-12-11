@@ -305,6 +305,37 @@ Segunda oportunidad para Fortran, ahora en aritmética de arrays sin enteros: el
 
 **Fortran no ganó ninguna ronda**, así que no entra en el motor y no hace falta `gfortran` para compilar Kebitx. Se volverá a probar en las rutas nuevas.
 
+### Ronda 18: el resplandor de Vivid, píxel a píxel (v1.10)
+
+Sumar el resplandor (la luz que se extiende y los rayos de sol) a cada píxel, interpolando entre bloques de 8×8. Escrito en C en la 1.8 sin ronda propia, y recorre toda la pantalla en cada frame. Frame de 1280×720, un hilo, µs, imagen idéntica bit a bit:
+
+| Candidato | Primera versión | Saltando sin resplandor | Con máximo vectorial |
+|---|---:|---:|---:|
+| 🔧 **C** (titular) | 989–1.181 | 524–585 | **421–448** |
+| 🦀 Rust AVX2 | — | 533–571 | 432–463 |
+| ⚙️ ASM AVX2 | — | 921–1.009 | 461–479 |
+| ⚡ Zig | — | 687–1.024 | 692–995 |
+| 🟪 Fortran | — | 802–882 | 799–890 |
+
+**Primero el algoritmo, para todos:** en el 80% de un frame el resplandor es tan débil que no cambia ningún píxel (sumaría menos de un cuarto de paso), así que esos grupos de 8 se saltan. Eso duplicó la velocidad de C. ASM empezó lento porque leía los 9 valores uno a uno: con un máximo vectorial alcanzó a C. Ese truco se pasó después a C y a Rust, que volvieron a ir por delante.
+
+✅ **Se queda C:** ASM, aun con las constantes en registros, va un 7% por detrás en todas las ejecuciones. Rust a un 3%.
+
+### Ronda 19: las nubes (v1.10)
+
+Las nubes ya compitieron en la ronda 5, sin ASM ni Fortran. Aritmética entera de punto fijo, píxel a píxel, saltando lo que no es cielo. Frame de 960×540 con un tercio de cielo, un hilo, µs, imagen idéntica:
+
+| Candidato | `native` | `x86-64-v2` |
+|---|---:|---:|
+| 🦀 Rust (titular) | 1.492–1.655 | 1.519–1.561 |
+| 🔧 **C** | **1.330–1.457** | **1.358–1.384** |
+| 🟪 Fortran | 1.430–1.473 | 1.429–1.486 |
+| ⚙️ ASM escalar | 1.415–1.489 | 1.488–1.596 |
+
+✅ **C**, entre un 10% y un 12% por delante de Rust en todas las ejecuciones (en la ronda 5 no llegaba al 5%; los compiladores han cambiado). Rust se borró. ASM no puede usar SIMD aquí, porque cada píxel decide si es cielo y si hay nube, y escrito a mano no mejoró lo que hace el compilador de C. Fortran quedó cerca, pero por detrás de C.
+
+**Fortran sigue sin ganar ninguna ronda.** ASM tampoco ganó en esta versión: sus rutas siguen siendo el recorrido de visibilidad, el CRC-32 y el escalador.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -324,15 +355,16 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
-| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 y 17 | — |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), mezclador de audio | `crates/*` |
+| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 a 19 | — |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Geometría del render, iluminación, agua, resplandor y rayos de sol de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
+| 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
 | ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
 
 - **Agua de Vivid:** mirando al mar es lo más caro del frame, por los reflejos.
+- **Mallado:** el greedy meshing en Rust es lo más caro de cargar terreno nuevo.
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.

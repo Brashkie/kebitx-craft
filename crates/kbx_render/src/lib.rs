@@ -9,7 +9,6 @@ mod band;
 mod cull;
 #[cfg(target_arch = "x86_64")]
 mod shadow;
-pub mod post;
 pub mod span;
 pub mod texture;
 pub mod vivid;

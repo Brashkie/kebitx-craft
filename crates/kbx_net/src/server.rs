@@ -209,7 +209,7 @@ impl Server {
                     .mobs
                     .iter()
                     .filter(|m| (m.pos.x - p.pos[0]).hypot(m.pos.z - p.pos[2]) < MOB_RANGE)
-                    .map(|m| (m.id, m.kind as u8, [m.pos.x, m.pos.y, m.pos.z], m.yaw, calls.contains(&m.id) as u8))
+                    .map(|m| (m.id, m.kind.0, [m.pos.x, m.pos.y, m.pos.z], m.yaw, calls.contains(&m.id) as u8))
                     .collect();
                 p.send(&ServerMsg::Mobs(near));
             }
@@ -397,7 +397,7 @@ impl Server {
                 // Accepted only within reach of the hitter's eyes.
                 let p = &self.peers[i];
                 let eye = Vec3::new(p.pos[0], p.pos[1] + EYE, p.pos[2]);
-                let close = self.herd.get(mob).is_some_and(|m| (m.pos + Vec3::new(0.0, m.kind.traits().height * 0.5, 0.0) - eye).length() <= HIT_REACH);
+                let close = self.herd.get(mob).is_some_and(|m| (m.pos + Vec3::new(0.0, m.kind.species().height * 0.5, 0.0) - eye).length() <= HIT_REACH);
                 let d = Vec3::new(dir[0], dir[1], dir[2]);
                 if close && d.length() > 0.01 {
                     self.herd.knock(mob, d.normalize(), eye);

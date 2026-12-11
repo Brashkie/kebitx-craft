@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
@@ -53,12 +53,14 @@ pub enum ServerMsg {
     /// come in `Blocks`.
     Falls(Vec<([i32; 3], u8)>),
     /// What the server's add-ons bring, sent once after `Welcome`.
-    Content { blocks: Vec<NetBlock>, recipes: Vec<NetRecipe> },
+    Content { blocks: Vec<NetBlock>, recipes: Vec<NetRecipe>, creatures: Vec<(u8, Species)>, textures: Vec<(u8, Box<[[u32; 256]; 3]>)> },
     /// Items a mod or add-on gave this player.
     Give { block: u8, count: u16 },
     /// A sound for this player only (the sounds of the mod API).
     Sound(u8),
 }
+
+use kbx_life::species::{Behaviour, Motion, Part, Species};
 
 /// A block of an add-on: id, name, the block it sounds like, what it
 /// drops, and its top, side and bottom textures (16x16 each).
@@ -282,7 +284,7 @@ impl ServerMsg {
                 }
                 11
             }
-            ServerMsg::Content { blocks, recipes } => {
+            ServerMsg::Content { blocks, recipes, creatures, textures } => {
                 w.u32(blocks.len() as u32);
                 for b in blocks {
                     w.u8(b.id).str(&b.name).u8(b.sounds_like).u8(b.drops.is_some() as u8).u8(b.drops.unwrap_or(0));
@@ -297,6 +299,28 @@ impl ServerMsg {
                         w.u8(b).u16(n);
                     }
                     w.u8(*block).u16(*count);
+                }
+                w.u32(creatures.len() as u32);
+                for (id, s) in creatures {
+                    w.u8(*id).str(&s.name).u8(s.behaviour as u8).u8(s.night as u8 | (s.glows as u8) << 1).u8(s.voice);
+                    for v in [s.half_width, s.height, s.walk, s.run, s.jump, s.knock, s.flee, s.call[0], s.call[1], s.stride] {
+                        w.f32(v);
+                    }
+                    w.u8(s.lives_on.len() as u8);
+                    s.lives_on.iter().for_each(|&b| {
+                        w.u8(b);
+                    });
+                    w.u8(s.parts.len() as u8);
+                    for p in &s.parts {
+                        w.vec3(p.at).vec3(p.size).u8(p.texture).u8(p.face.is_some() as u8).u8(p.face.unwrap_or(0)).u8(p.motion as u8);
+                    }
+                }
+                w.u32(textures.len() as u32);
+                for (id, faces) in textures {
+                    w.u8(*id);
+                    faces.iter().flatten().for_each(|&t| {
+                        w.u32(t);
+                    });
                 }
                 12
             }
@@ -381,7 +405,58 @@ impl ServerMsg {
                     let inputs = (0..k).map(|_| Some((r.u8()?, r.u16()?))).collect::<Option<Vec<_>>>()?;
                     recipes.push((inputs, (r.u8()?, r.u16()?)));
                 }
-                ServerMsg::Content { blocks, recipes }
+                let n = r.u32()? as usize;
+                if n > MAX_CONTENT {
+                    return None;
+                }
+                let mut creatures = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, name, behaviour, flags, voice) = (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
+                    let mut v = [0f32; 10];
+                    for x in &mut v {
+                        *x = r.f32()?;
+                    }
+                    let lives_on = (0..r.u8()?).map(|_| r.u8()).collect::<Option<Vec<_>>>()?;
+                    let parts = (0..r.u8()?)
+                        .map(|_| {
+                            let (at, size, texture, has, face) = (r.vec3()?, r.vec3()?, r.u8()?, r.u8()?, r.u8()?);
+                            Some(Part { at, size, texture, face: (has != 0).then_some(face), motion: *Motion::ALL.get(r.u8()? as usize)? })
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    let [half_width, height, walk, run, jump, knock, flee, c0, c1, stride] = v;
+                    creatures.push((id, Species {
+                        name,
+                        behaviour: *Behaviour::ALL.get(behaviour as usize)?,
+                        half_width,
+                        height,
+                        walk,
+                        run,
+                        jump,
+                        knock,
+                        flee,
+                        call: [c0, c1],
+                        stride,
+                        lives_on,
+                        night: flags & 1 != 0,
+                        glows: flags & 2 != 0,
+                        voice,
+                        parts,
+                    }));
+                }
+                let n = r.u32()? as usize;
+                if n > MAX_CONTENT {
+                    return None;
+                }
+                let mut textures = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let id = r.u8()?;
+                    let mut faces = Box::new([[0u32; 256]; 3]);
+                    for t in faces.iter_mut().flatten() {
+                        *t = r.u32()?;
+                    }
+                    textures.push((id, faces));
+                }
+                ServerMsg::Content { blocks, recipes, creatures, textures }
             }
             13 => ServerMsg::Give { block: r.u8()?, count: r.u16()? },
             14 => ServerMsg::Sound(r.u8()?),
@@ -468,6 +543,12 @@ mod tests {
         roundtrip_server(ServerMsg::Content {
             blocks: vec![NetBlock { id: 64, name: "rubí".into(), sounds_like: 1, drops: None, faces }],
             recipes: vec![(vec![(4, 2), (64, 1)], (65, 3))],
+            creatures: vec![(4, {
+                let mut s = kbx_life::species::get(1).unwrap().clone();
+                s.parts.push(Part { at: [0.1, 0.5, -0.2], size: [0.3, 0.4, 0.5], texture: 230, face: Some(231), motion: Motion::Tail });
+                s
+            })],
+            textures: vec![(230, Box::new([[7; 256]; 3]))],
         });
         roundtrip_server(ServerMsg::Give { block: 64, count: 9 });
         roundtrip_server(ServerMsg::Sound(3));

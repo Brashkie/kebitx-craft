@@ -127,6 +127,20 @@ pub mod light {
 pub mod post {
     unsafe extern "C" {
         fn kbx_c_grade_row(row: *mut u32, n: usize, lut: *const u32, vig_x: *const u16, vy: u32);
+        #[allow(clippy::too_many_arguments)]
+        fn kbx_c_clouds_row(row: *mut u32, depth: *const f32, n: usize, cov: *const u8, size: usize, u: i32, w: i32, du: i32, dw: i32, k: u32, color: u32);
+    }
+
+    /// Clouds over the sky pixels (depth 0) of one row. `(u, w)` are the
+    /// 16.16 fixed-point texel coordinates of the first pixel and `(du, dw)`
+    /// the step per pixel; `k` the row strength (0..=256); `cov` the `size *
+    /// size` coverage map, `size` a power of two.
+    #[allow(clippy::too_many_arguments)]
+    pub fn clouds_row(row: &mut [u32], depth: &[f32], cov: &[u8], size: usize, (u, w): (i32, i32), (du, dw): (i32, i32), k: u32, color: u32) {
+        assert!(size.is_power_of_two() && cov.len() >= size * size);
+        let n = row.len().min(depth.len());
+        // SAFETY: lengths checked; every coverage index is masked into the map.
+        unsafe { kbx_c_clouds_row(row.as_mut_ptr(), depth.as_ptr(), n, cov.as_ptr(), size, u, w, du, dw, k, color) }
     }
 
     /// Tone curve (three pre-shifted channel tables) and vignette over one
@@ -135,6 +149,36 @@ pub mod post {
         let n = row.len().min(vig_x.len());
         // SAFETY: `row` and `vig_x` hold `n` elements, `lut` 768 contiguous u32.
         unsafe { kbx_c_grade_row(row.as_mut_ptr(), n, lut.as_ptr().cast(), vig_x.as_ptr(), vy) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// The clouds, pixel by pixel as their formula says: bilinear
+        /// coverage in 8-bit steps, blended over the sky pixels only.
+        #[test]
+        fn clouds_follow_their_formula() {
+            let size = 64usize;
+            let cov: Vec<u8> = (0..size * size).map(|i| ((i * 2_654_435_761) >> 24) as u8 & if i % 3 == 0 { 0 } else { 255 }).collect();
+            let depth: Vec<f32> = (0..500).map(|i| if i % 7 < 4 { 0.0 } else { 1.0 }).collect();
+            for (u, w, du, dw) in [(0, 0, 23_000, -9_000), (-3 << 20, 5 << 18, -70_001, 40_000), (i32::MAX - 1_000_000, 0, 1_000_003, 3)] {
+                let mut row: Vec<u32> = (0..500u32).map(|i| i.wrapping_mul(0x9E37_79B9) & 0xFF_FFFF).collect();
+                let before = row.clone();
+                super::clouds_row(&mut row, &depth, &cov, size, (u, w), (du, dw), 200, 0xF4E8FF);
+                let (mut u, mut w) = (u, w);
+                for i in 0..500 {
+                    let at = |a: i32, b: i32| cov[((b as usize) & (size - 1)) * size + ((a as usize) & (size - 1))] as u32;
+                    let (iu, iw) = (u >> 16, w >> 16);
+                    let (tu, tw) = ((u >> 8 & 255) as u32, (w >> 8 & 255) as u32);
+                    let top = at(iu, iw) * (256 - tu) + at(iu + 1, iw) * tu;
+                    let bot = at(iu, iw + 1) * (256 - tu) + at(iu + 1, iw + 1) * tu;
+                    let a = (((top * (256 - tw) + bot * tw) >> 16) * 200) >> 8;
+                    let mix = |s: u32, to: u32| (((before[i] >> s & 255) * (256 - a) + to * a) >> 8) << s;
+                    let want = if depth[i] == 0.0 { mix(16, 0xF4) | mix(8, 0xE8) | mix(0, 0xFF) } else { before[i] };
+                    assert_eq!(row[i], want, "pixel {i}");
+                    (u, w) = (u.wrapping_add(du), w.wrapping_add(dw));
+                }
+            }
+        }
     }
 }
 
