@@ -3,6 +3,7 @@
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
+use crate::MemoryInfo;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -115,16 +116,6 @@ unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     fn GetCurrentProcess() -> HANDLE;
     fn K32GetProcessMemoryInfo(process: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS, cb: u32) -> i32;
-}
-
-/// Memory used by this process, in bytes.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MemoryInfo {
-    /// Physical RAM currently mapped (working set).
-    pub working_set: usize,
-    pub peak_working_set: usize,
-    /// Private committed memory (what the process allocated itself).
-    pub private: usize,
 }
 
 pub fn process_memory() -> Option<MemoryInfo> {

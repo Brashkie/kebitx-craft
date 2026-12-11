@@ -276,8 +276,9 @@ pub trait Grid {
     }
     /// (sky light, block light), 0..=15.
     fn light_pair(&self, x: i32, y: i32, z: i32) -> (u8, u8);
-    /// Smooth lighting + AO (full resolution) or flat lighting (LOD).
-    fn smooth(&self) -> bool;
+    /// (sky, block) brightness at the 4 corners of the face whose front cell
+    /// is `f`: smooth light + AO at full resolution, flat for LOD.
+    fn vertex_light(&self, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]);
 }
 
 impl Grid for Region {
@@ -289,8 +290,13 @@ impl Grid for Region {
     fn light_pair(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
         Region::light_pair(self, x, y, z)
     }
-    fn smooth(&self) -> bool {
-        true
+    #[inline]
+    fn vertex_light(&self, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]) {
+        // Zig: won language-competition round 7 (x1.2 over Rust).
+        let ctx = native_ctx(self);
+        // SAFETY: the context points at this region's arrays and tables; the
+        // mesher only asks for faces of the centre column (+-1 stays inside).
+        unsafe { kbx_native::vlight::vertex_light(&ctx, f, ua, va) }
     }
 }
 
@@ -302,58 +308,36 @@ fn light_at(level: f32) -> f32 {
     LIGHT_CURVE[lo] + (LIGHT_CURVE[hi] - LIGHT_CURVE[lo]) * t
 }
 
-/// (sky, block) brightness at the 4 corners of a face whose front cell is `f`.
-/// Corner order matches `Quad::corners`: (0,0) (1,0) (1,1) (0,1) in the
-/// face's (u, v) axes.
-fn vertex_light<G: Grid>(g: &G, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]) {
-    let pair = |p: [i32; 3]| {
-        let (s, b) = g.light_pair(p[0], p[1], p[2]);
-        (s as f32, b as f32)
-    };
-    let base = pair(f);
-    if !g.smooth() {
-        let s = (light_at(base.0) * 255.0 + 0.5) as u8;
-        let b = (light_at(base.1) * 255.0 + 0.5) as u8;
-        return ([s; 4], [b; 4]);
-    }
-    let at = |d: [i32; 3]| [f[0] + d[0], f[1] + d[1], f[2] + d[2]];
-    let mut sky = [0u8; 4];
-    let mut blk = [0u8; 4];
-    for (c, (cu, cv)) in [(-1, -1), (1, -1), (1, 1), (-1, 1)].into_iter().enumerate() {
-        let mut du = [0i32; 3];
-        du[ua] = cu;
-        let mut dv = [0i32; 3];
-        dv[va] = cv;
-        let s1 = at(du);
-        let s2 = at(dv);
-        let cr = at([du[0] + dv[0], du[1] + dv[1], du[2] + dv[2]]);
-        let o1 = occludes(g.block(s1[0], s1[1], s1[2]));
-        let o2 = occludes(g.block(s2[0], s2[1], s2[2]));
-        let oc = occludes(g.block(cr[0], cr[1], cr[2]));
-        let ao = if o1 && o2 { 0 } else { 3 - o1 as usize - o2 as usize - oc as usize };
+/// Flat lighting of a LOD face: the light of its front cell at all 4 corners.
+pub(crate) fn flat_light<G: Grid>(g: &G, f: [i32; 3]) -> ([u8; 4], [u8; 4]) {
+    let (s, b) = g.light_pair(f[0], f[1], f[2]);
+    let s = (light_at(s as f32) * 255.0 + 0.5) as u8;
+    let b = (light_at(b as f32) * 255.0 + 0.5) as u8;
+    ([s; 4], [b; 4])
+}
 
-        let (mut ss, mut sb) = base;
-        let mut n = 1.0;
-        let mut add = |p: [i32; 3]| {
-            let (s, b) = pair(p);
-            ss += s;
-            sb += b;
-            n += 1.0;
-        };
-        if !o1 {
-            add(s1);
-        }
-        if !o2 {
-            add(s2);
-        }
-        if !oc && !(o1 && o2) {
-            add(cr);
-        }
-        let to_u8 = |level: f32| (light_at(level) * AO_CURVE[ao] * 255.0 + 0.5) as u8;
-        sky[c] = to_u8(ss / n);
-        blk[c] = to_u8(sb / n);
+/// Which blocks occlude, as bytes (for the native kernels).
+static OCCLUDES: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = occludes(i as u8) as u8;
+        i += 1;
     }
-    (sky, blk)
+    t
+};
+
+/// The region and the mesher's tables, for the native per-vertex light.
+pub fn native_ctx(r: &Region) -> kbx_native::vlight::VlCtx {
+    let (sky, blk) = r.light_arrays();
+    kbx_native::vlight::VlCtx {
+        blocks: r.blocks.as_ptr(),
+        sky: sky.as_ptr(),
+        blk: blk.as_ptr(),
+        occludes: OCCLUDES.as_ptr(),
+        light_curve: LIGHT_CURVE.as_ptr(),
+        ao_curve: AO_CURVE.as_ptr(),
+    }
 }
 
 /// Greedy-meshes one section of the centre column. `s` = section size in
@@ -499,7 +483,7 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                         let mut f = rp;
                         f[axis] += sign;
                         let (sky, blk) =
-                            if emission(b) > 0 { ([0; 4], [255; 4]) } else { vertex_light(g, f, ua, va) };
+                            if emission(b) > 0 { ([0; 4], [255; 4]) } else { g.vertex_light(f, ua, va) };
                         key = b as u128 | (u32::from_le_bytes(sky) as u128) << 8 | (u32::from_le_bytes(blk) as u128) << 40;
                     }
                     mask[j as usize * s + i as usize] = key;

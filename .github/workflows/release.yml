@@ -1,6 +1,6 @@
-# Kebitx Craft release: pushing a tag `vX.Y.Z` tests the code, builds a
-# portable Windows binary and publishes a GitHub release marked "Latest",
-# with the notes of that version taken from CHANGELOG.md.
+# Kebitx Craft release: pushing a tag `vX.Y.Z` tests the code, builds
+# portable Windows and Linux binaries and publishes a GitHub release marked
+# "Latest", with the notes of that version taken from CHANGELOG.md.
 name: Release
 
 on:
@@ -8,15 +8,15 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   ZIG_VERSION: "0.14.1"
 
 jobs:
-  release:
-    name: Build and publish
+  windows:
+    name: Windows binary
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +64,66 @@ jobs:
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower() + "  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: kebitx-craft-*-windows-x64.zip*
+          if-no-files-found: error
+
+  linux:
+    name: Linux binary
+    # The oldest supported image: its glibc decides where the binary runs.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        run: |
+          name="zig-x86_64-linux-$ZIG_VERSION"
+          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$name.tar.xz"
+          echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      - name: Build the game (portable)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: cargo build --release -p kebitx-craft
+
+      - name: Package
+        run: |
+          dir="kebitx-craft-$GITHUB_REF_NAME-linux-x64"
+          mkdir "$dir"
+          cp target/release/kebitx-craft README.md CHANGELOG.md LICENSE "$dir"
+          tar -czf "$dir.tar.gz" "$dir"
+          sha256sum "$dir.tar.gz" > "$dir.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: kebitx-craft-*-linux-x64.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Release notes from CHANGELOG.md
         shell: bash
         run: |
@@ -78,7 +138,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME"
-          kebitx-craft-*-windows-x64.zip kebitx-craft-*-windows-x64.zip.sha256
+          dist/kebitx-craft-*
           --title "Kebitx Craft $GITHUB_REF_NAME"
           --notes-file notes.md
           --latest

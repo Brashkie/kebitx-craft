@@ -6,4 +6,6 @@
 #define RODATA .section .rdata,"dr"
 #else
 #define RODATA .section .rodata
+/* Tell the linker this code does not need an executable stack. */
+.section .note.GNU-stack,"",@progbits
 #endif

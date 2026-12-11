@@ -19,7 +19,7 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.2.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.3.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -137,7 +137,7 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
 
 | Principio | En la práctica |
 |---|---|
-| **Zero-Dependency** | Cero crates de crates.io. Ventana, entrada y memoria con FFI escrita a mano contra `user32`, `gdi32` y `kernel32`. Encoder PNG, compresión, formato de mundo y fuente de texto propios. |
+| **Zero-Dependency** | Cero crates de crates.io. En Windows, ventana, entrada y memoria con FFI escrita a mano contra `user32`, `gdi32` y `kernel32`; en Linux, el protocolo X11 hablado directamente por el socket, sin `libX11`. Encoder PNG, compresión, formato de mundo y fuente de texto propios. |
 | **Native-First** | Sin Vulkan, OpenGL, DirectX ni wgpu. El renderizador es un rasterizador por CPU con AVX2. |
 | **Performance-First** | Nada entra sin medirse. Benchmark reproducible (`--bench`) con FPS medio, **1% low**, **0.1% low** y RAM. |
 | **Los lenguajes compiten** | Rust, Zig, C y Assembly (**nunca C++**) se enfrentan en cada ruta crítica. Gana el más rápido con salida idéntica bit a bit, y **el perdedor se borra**. |
@@ -158,6 +158,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
 | Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
+| Luz por vértice y AO | ⚡ **Zig** | ×1,2 sobre Rust; C muy cerca |
+| Escalador de ventana (Linux) | ⚙️ **ASM** (`vpermd`) | ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar |
 | Compresión RLE | 🦀 **Rust** | empate con C, Zig y ASM AVX2; ×4,3 sobre la versión anterior |
 | Greedy meshing | 🦀 **Rust** | empate con C; luego binary meshing ×2,4 en el propio Rust |
 
@@ -183,7 +185,7 @@ flowchart LR
         VIS["Cave culling<br/>BFS de secciones"] --> GEO["Geometría<br/>culling · clip · binning"]
         GEO --> RAS["Rasterizado por franjas<br/>🦀 AVX2 · luz de color · mipmaps · niebla"]
         RAS --> POST["Agua translúcida · nubes<br/>gradación 🔧 C y viñeta"]
-        POST --> WIN["Ventana Win32<br/>FFI propia"]
+        POST --> WIN["Ventana<br/>Win32 (FFI) · X11 (socket)"]
     end
 
     MESH -- "quads de 16 bytes" --> VIS
@@ -194,11 +196,11 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD), **C** (luz, gradación) y **ASM** (CRC-32), todos compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (luz, gradación) y **ASM** (CRC-32, escalador), todos compilados con el toolchain de Zig |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo y FFI a `winmm` |
-| `kbx_platform` | Ventana, entrada y memoria con FFI Win32 propia |
+| `kbx_platform` | Ventana, entrada y memoria: FFI Win32 propia en Windows; protocolo X11 propio por socket en Linux |
 | `kbx_jobs` | Pool de hilos persistente |
 | `kbx_math` | Vectores |
 | `kbx_bench` | Perfilador de subsistemas |
@@ -277,6 +279,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.0 | 387 / 200 | 165 / 112 | Criaturas, sonido sintetizado, menú de ajustes (sin coste medible) |
 | 1.1 | 386 / 200 | 163 / 110 | Ronda 5 (CRC en ASM ×50, gradación en C), criaturas en línea, estéreo |
 | 1.2 | = 1.1 | = 1.1 | Ronda 6 (RLE ×4,3 en Rust), CI y releases automáticas |
+| 1.3 | = 1.2 | = 1.2 | Linux, ronda 7 (luz por vértice en Zig), ronda 8 (escalador en ASM) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -286,11 +289,13 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 ## 🚀 Empezar
 
-**Descargar:** la última versión para Windows está en [Releases → Latest](https://github.com/Brashkie/kebitx-craft/releases/latest). Es un `.zip` con `kebitx-craft.exe` y su suma SHA-256; no hay que instalar nada.
+**Descargar:** la última versión está en [Releases → Latest](https://github.com/Brashkie/kebitx-craft/releases/latest), con su suma SHA-256. No hay que instalar nada.
+- **Windows:** `.zip` con `kebitx-craft.exe`.
+- **Linux (x86-64):** `.tar.gz` con `kebitx-craft`. Necesita una sesión X11, o Wayland con XWayland. El servidor dedicado (`--server`) funciona sin pantalla.
 
 **Compilar desde el código:**
 
-**Requisitos (Windows)**
+**Requisitos (Windows o Linux x86-64)**
 - [Rust](https://rustup.rs) estable ≥ 1.85.
 - [Zig 0.14](https://ziglang.org/download/) en el `PATH`. Compila las partes en Zig y en C; no hace falta Visual C++ ni MinGW para eso.
 
@@ -300,7 +305,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 36 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 43 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -365,16 +370,19 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.0**: Primera versión estable: criaturas originales, sonido sintetizado propio, menú de pausa y ajustes
 - [x] **1.1**: Ronda 5 de la competición (CRC-32 en ASM, gradación en C), criaturas en el multijugador simuladas por el servidor, sonido estéreo con panorama
 - [x] **1.2**: Ronda 6 (compresión RLE), CI en Windows y Linux, releases automáticas por tag
-- [ ] **1.3**: Linux (X11 directo, sin bibliotecas intermedias); el CI ya compila y prueba en Linux las partes portables
+- [x] **1.3**: Linux con X11 directo por socket, sin `libX11`; ronda 7 (luz por vértice en Zig) y ronda 8 (escalador en ASM)
 - [ ] **1.4**: API de extensiones
-- [ ] **Más adelante**: más fauna; ronda 7 (luz por vértice del mesher, shader de spans sin *gathers*)
+- [ ] **Más adelante**: más fauna; sonido en Linux; ronda 9 (geometría del render en Zig por lotes)
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
-- **Plataforma:** de momento solo Windows.
+- **Linux:**
+  - Todavía sin sonido.
+  - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.
+  - Solo pantallas locales de 24 bits.
 - **Multijugador:**
   - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
   - El inventario y los objetos caídos son de cada jugador.

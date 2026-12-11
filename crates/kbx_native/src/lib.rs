@@ -168,3 +168,86 @@ pub mod crc {
         !tail(state, rest)
     }
 }
+
+/// Smooth per-vertex light + ambient occlusion of one mesher face (Zig,
+/// round 7 winner: x1.2 over Rust, which was deleted; C was close behind
+/// and was deleted too).
+pub mod vlight {
+    /// Read-only view of a full-resolution 48 x 128 x 48 region, plus the
+    /// mesher's tables (passed in so the results match bit for bit).
+    #[repr(C)]
+    pub struct VlCtx {
+        pub blocks: *const u8,
+        pub sky: *const u8,
+        pub blk: *const u8,
+        pub occludes: *const u8,
+        pub light_curve: *const f32,
+        pub ao_curve: *const f32,
+    }
+
+    unsafe extern "C" {
+        fn kbx_zig_vertex_light(g: *const VlCtx, fx: i32, fy: i32, fz: i32, ua: u32, va: u32, sky: *mut [u8; 4], blk: *mut [u8; 4]);
+    }
+
+    /// (sky, block) brightness 0..=255 at the 4 corners of the face whose
+    /// front cell is `f`, corners ordered (0,0) (1,0) (1,1) (0,1) in (ua, va).
+    ///
+    /// # Safety
+    /// `g` must point at valid arrays of a 48 x 128 x 48 region (tables of
+    /// 256 / 16 / 4 entries) and `f` +- 1 must lie inside it horizontally.
+    pub unsafe fn vertex_light(g: &VlCtx, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]) {
+        let (mut s, mut b) = ([0u8; 4], [0u8; 4]);
+        unsafe { kbx_zig_vertex_light(g, f[0], f[1], f[2], ua as u32, va as u32, &mut s, &mut b) };
+        (s, b)
+    }
+}
+
+/// Nearest-neighbour scaling of pixel rows (x86-64 assembly, round 8 winner:
+/// x1.17 over C and Rust intrinsics, x4.6 over scalar Rust).
+pub mod blit {
+    unsafe extern "C" {
+        fn kbx_asm_scale_row(dst: *mut u32, n: usize, src: *const u32, src_w: usize, step: u32);
+    }
+
+    /// `dst[i] = src[(i * step) >> 16]` with `step = src.len() * 65536 /
+    /// dst.len()`: fills `dst` with the whole of `src`. Rows up to 32767
+    /// pixels. Shrinking, and CPUs without AVX2, use the scalar loop.
+    pub fn scale_row(dst: &mut [u32], src: &[u32]) {
+        if dst.is_empty() || src.is_empty() {
+            return;
+        }
+        assert!(dst.len() < 32768 && src.len() < 32768);
+        let step = ((src.len() << 16) / dst.len()) as u32;
+        if dst.len() >= src.len() && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is present; every index is below `src.len()`
+            // and the kernel checks that its 8-pixel loads fit in `src`.
+            unsafe { kbx_asm_scale_row(dst.as_mut_ptr(), dst.len(), src.as_ptr(), src.len(), step) }
+        } else {
+            scale_row_scalar(dst, src, step);
+        }
+    }
+
+    fn scale_row_scalar(dst: &mut [u32], src: &[u32], step: u32) {
+        for (i, d) in dst.iter_mut().enumerate() {
+            *d = src[((i as u64 * step as u64) >> 16) as usize];
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn assembly_scaling_matches_scalar() {
+            let src: Vec<u32> = (0..1300u32).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+            for sw in [1usize, 7, 8, 9, 31, 320, 960, 1277] {
+                for dw in [1, 5, sw, sw + 1, sw + 8, sw + 100, sw * 2, 1920] {
+                    let (mut a, mut b) = (vec![0; dw], vec![0; dw]);
+                    scale_row(&mut a, &src[..sw]);
+                    scale_row_scalar(&mut b, &src[..sw], ((sw << 16) / dw) as u32);
+                    assert!(a == b, "{sw} -> {dw}");
+                }
+            }
+        }
+    }
+}

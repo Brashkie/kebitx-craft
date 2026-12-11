@@ -138,7 +138,7 @@ impl Grid for LodGrid {
         }
     }
 
-    fn smooth(&self) -> bool {
-        false
+    fn vertex_light(&self, f: [i32; 3], _ua: usize, _va: usize) -> ([u8; 4], [u8; 4]) {
+        crate::mesh::flat_light(self, f)
     }
 }

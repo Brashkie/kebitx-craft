@@ -32,15 +32,20 @@ fn main() {
     // (zig cc spells the portable x86-64 baseline `-mcpu=baseline`, not `-march=x86-64`.)
     let (zig_cpu, cc_arch) = if native { ("native", "-march=native") } else { ("baseline", "-mcpu=baseline") };
 
+    // Linux executables are position-independent; Windows needs no flag.
+    let pic: &[&str] = if zig_target.contains("linux") { &["-fPIC"] } else { &[] };
+
     let src = |p: &str| manifest.join(p);
     for p in [
         "zig/kbx.zig",
         "zig/noise.zig",
         "zig/lod.zig",
+        "zig/vlight.zig",
         "c/light.c",
         "c/post.c",
         "asm/abi.h",
         "asm/crc32.S",
+        "asm/scale.S",
     ] {
         println!("cargo:rerun-if-changed={}", src(p).display());
     }
@@ -55,6 +60,7 @@ fn main() {
     // Zig -> static library.
     run(zig()
         .args(["build-lib", "-target", zig_target, "-O", "ReleaseFast", "-mcpu", zig_cpu, "-fstrip"])
+        .args(pic)
         .args(["--name", "kbx_zig"])
         .arg(format!("-femit-bin={}", path(&out.join(lib_name("kbx_zig", zig_target)))))
         .arg(src("zig/kbx.zig")));
@@ -65,6 +71,7 @@ fn main() {
     for name in c_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-O3", cc_arch, "-ffp-contract=off", "-fno-stack-protector", "-c"])
+            .args(pic)
             .arg(src(&format!("c/{name}.c")))
             .arg("-o")
             .arg(obj(&format!("{name}.o"))));
@@ -74,7 +81,7 @@ fn main() {
     run(zig().args(["ar", "rcs"]).arg(&archive).args(c_sources.map(|n| obj(&format!("{n}.o")))));
 
     // Assembly (.S, preprocessed for the Win64 / System V prologues) -> archive.
-    let asm_sources = ["crc32"];
+    let asm_sources = ["crc32", "scale"];
     for name in asm_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-c", "-I"])

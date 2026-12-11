@@ -7,3 +7,6 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kbx_native = { path = "../kbx_native" }

@@ -6,6 +6,33 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.3.0] - 2026-12-11
+
+Linux, con X11 hablado directamente, y las rondas 7 y 8 de la competición.
+
+### Añadido
+- **Linux (x86-64):**
+  - Ventana, teclado, ratón y presentación con el **protocolo X11 por su socket Unix**, sin `libX11` ni `libxcb` (`x11.rs`, y `xproto.rs` con la parte pura). También funciona en Wayland a través de XWayland.
+  - Autorización `MIT-MAGIC-COOKIE-1`, cursor invisible propio, captura del ratón y cierre desde el gestor de ventanas.
+  - El servidor dedicado funciona sin pantalla.
+  - Sin sonido por ahora.
+- **CI en Linux de verdad:** compila y prueba todo el proyecto, y luego **juega bajo un servidor X virtual** (`.github/linux-smoke.sh`). Comprueba en la pantalla X que se ve el mundo, que Esc abre el menú y que "Save and quit" termina bien, y guarda las capturas.
+- **Releases para Linux:** cada tag publica también un `.tar.gz`.
+- **Tests (43 en total):** peticiones, autorización, respuesta inicial (también truncada), eventos y teclado de X11; escalador ASM contra el escalar.
+
+### Competición de lenguajes
+- **Ronda 7, luz por vértice y AO → Zig:** ×1,2 sobre Rust; C quedó muy cerca. Mallar una columna baja un ~4%. Sustituir el *gather* del shader por lecturas escalares fue un empate.
+- **Ronda 8, escalador de filas → ASM** (`vpermd`): ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Corregido
+- **Enlazado en Linux:** las partes en Zig y C se compilan ahora con `-fPIC`. Sin ello, el ejecutable no enlazaba al añadir la luz por vértice en Zig.
+
+### Rendimiento
+- **FPS en Windows sin cambios**, medidos alternando los binarios portables de la 1.2 y la 1.3: 319 frente a 317 a 960×540 (5 ejecuciones de cada uno) y 140 frente a 141 a 1280×720 con 16 chunks (3 de cada uno).
+
+---
+
 ## [1.2.0] - 2026-12-09
 
 Ronda 6 de la competición, CI en Windows y Linux, y releases automáticas.

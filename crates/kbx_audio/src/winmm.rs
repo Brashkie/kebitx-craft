@@ -42,6 +42,8 @@ unsafe extern "system" {
     fn waveOutWrite(hwo: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
     fn waveOutReset(hwo: HWaveOut) -> u32;
     fn waveOutClose(hwo: HWaveOut) -> u32;
+    fn timeBeginPeriod(ms: u32) -> u32;
+    fn timeEndPeriod(ms: u32) -> u32;
 }
 
 /// An open stereo 16-bit output with `count` buffers of `len` frames
@@ -72,6 +74,8 @@ impl Device {
         if unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) } != MMSYSERR_NOERROR {
             return None;
         }
+        // 1 ms timer resolution so the short buffer ring never runs dry.
+        unsafe { timeBeginPeriod(1) };
         let mut dev = Device { hwo, bufs: Vec::new(), hdrs: Vec::new(), queued: vec![false; count] };
         for _ in 0..count {
             let mut buf = vec![0i16; len * 2].into_boxed_slice();
@@ -125,6 +129,7 @@ impl Drop for Device {
                 waveOutUnprepareHeader(self.hwo, &mut **h, size_of::<WaveHdr>() as u32);
             }
             waveOutClose(self.hwo);
+            timeEndPeriod(1);
         }
     }
 }

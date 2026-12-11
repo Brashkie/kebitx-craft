@@ -1,7 +1,6 @@
 # Kebitx Craft CI: builds and tests on every push to main and every pull
-# request. Windows runs everything; Linux runs the portable crates (world,
-# renderer, network, simulation and the Zig / C / ASM parts, including the
-# System V paths of the assembly), until the Linux platform layer lands.
+# request, on Windows and Linux. Linux also plays the game on a virtual X
+# server: the window, the keyboard and a clean exit are checked for real.
 name: CI
 
 on:
@@ -54,8 +53,10 @@ jobs:
         run: cargo run --release -p kbx_bench
 
   linux:
-    name: Linux (portable crates)
+    name: Linux (build, test, play under Xvfb)
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-C target-cpu=native -D warnings"
     steps:
       - uses: actions/checkout@v4
 
@@ -70,8 +71,23 @@ jobs:
       - name: Install Rust (stable)
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Test the portable crates
-        run: >
-          cargo test --release
-          -p kbx_math -p kbx_jobs -p kbx_native -p kbx_voxel
-          -p kbx_render -p kbx_life -p kbx_net
+      - name: Build (whole workspace, no warnings allowed)
+        run: cargo build --release --workspace
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      # Test tools only: the game itself links nothing but libc.
+      - name: Install the virtual X server
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick
+
+      - name: Play under Xvfb
+        run: bash .github/linux-smoke.sh
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-screenshots
+          path: smoke/
+          if-no-files-found: ignore

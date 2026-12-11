@@ -3,12 +3,31 @@
 //! Talks to the operating system directly through hand-written FFI declarations.
 //! No `windows`/`winapi` crates, no SDL, no GLFW: only the system DLLs.
 
-#[cfg(not(windows))]
-compile_error!("kbx_platform currently implements only Win32. Linux (X11/Wayland) is on the roadmap.");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("kbx_platform implements Windows (Win32) and Linux (X11).");
 
+#[cfg(windows)]
 mod win32;
+#[cfg(target_os = "linux")]
+mod x11;
+// Pure X11 encoding / decoding: also built for tests on every system.
+#[cfg(any(target_os = "linux", test))]
+mod xproto;
 
-pub use win32::{MemoryInfo, Window, process_memory};
+#[cfg(windows)]
+pub use win32::{Window, process_memory};
+#[cfg(target_os = "linux")]
+pub use x11::{Window, process_memory};
+
+/// Memory used by this process, in bytes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryInfo {
+    /// Physical RAM currently mapped (working set).
+    pub working_set: usize,
+    pub peak_working_set: usize,
+    /// Private committed memory (what the process allocated itself).
+    pub private: usize,
+}
 
 /// Virtual-key codes used by the game.
 pub mod keys {

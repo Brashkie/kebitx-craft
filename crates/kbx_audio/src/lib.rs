@@ -2,11 +2,13 @@
 //! no sound files). A mixer thread keeps a short ring of 16-bit PCM buffers
 //! queued; the game only calls `play`.
 
-#[cfg(not(windows))]
-compile_error!("kbx_audio currently implements only Windows (winmm).");
-
 pub mod synth;
-mod winmm;
+#[cfg(windows)]
+#[path = "winmm.rs"]
+mod device;
+#[cfg(not(windows))]
+#[path = "silent.rs"]
+mod device;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -77,17 +79,11 @@ pub struct Audio {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn timeBeginPeriod(ms: u32) -> u32;
-    fn timeEndPeriod(ms: u32) -> u32;
-}
-
 impl Audio {
     /// Opens the default output and synthesises the sound bank. `None` if
     /// there is no audio device (the game then runs silent).
     pub fn new() -> Option<Audio> {
-        let mut device = winmm::Device::open(RATE, BUF_COUNT, BUF_LEN)?;
+        let mut device = device::Device::open(RATE, BUF_COUNT, BUF_LEN)?;
         let bank = Sound::all()
             .into_iter()
             .map(|s| (s, (0..VARIANTS).map(|v| Arc::from(synth::render(s, v))).collect()))
@@ -98,13 +94,10 @@ impl Audio {
         let thread = std::thread::Builder::new()
             .name("kbx-audio".into())
             .spawn(move || {
-                // 1 ms timer resolution so the short buffer ring never runs dry.
-                unsafe { timeBeginPeriod(1) };
                 while !st.load(Ordering::Relaxed) {
                     device.pump(|buf| m.lock().unwrap().mix(buf));
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                unsafe { timeEndPeriod(1) };
             })
             .ok()?;
         Some(Audio { mixer, bank, next: AtomicU32::new(0), stop, thread: Some(thread) })

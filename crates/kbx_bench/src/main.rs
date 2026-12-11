@@ -103,6 +103,14 @@ fn main() {
         println!("span shader AVX2 (Rust intrinsics)   {simd:>9.2} ns/px");
     }
     round5();
+    let src = vec![7u32; 960];
+    let mut dst = vec![0u32; 1280];
+    let us = time_us(301, || {
+        for _ in 0..540 {
+            kbx_native::blit::scale_row(black_box(&mut dst), black_box(&src));
+        }
+    });
+    println!("scale 540 rows 960 -> 1280 (ASM)     {us:>9.1} us");
 }
 
 /// xorshift32

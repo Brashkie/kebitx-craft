@@ -115,6 +115,34 @@ La compresión es, junto con el CRC (ya en ASM), el coste de guardar, cargar y e
 
 **Primera medición injusta, corregida:** el envoltorio de los retadores rellenaba con ceros un búfer de 64 KB en cada llamada, y Rust no pagaba ese coste. Daba 5,9 µs a los retadores; sin ese relleno bajaron a ~4,7 µs.
 
+### Ronda 7: lectura de texels y luz por vértice (v1.3)
+
+**Lectura de texels en el shader de spans.** Tras lo visto con *Downfall* en la ronda 5, se probó a sustituir `vpgatherdd` por 8 lecturas escalares (Rust contra Rust, mismos píxeles): 3,58–4,35 ns/px con *gather* y 3,69–3,74 sin él. ⚖️ **Empate → se queda el *gather***. En este shader la lectura de texels no es el cuello de botella.
+
+**Luz por vértice y AO de cada cara visible (`vertex_light`).** Verificado bit a bit en las 6.260 caras visibles de 6 regiones reales. Las tablas se pasan desde Rust para que todos usen los mismos valores.
+
+| Candidato | ns por cara |
+|---|---:|
+| 🦀 Rust | 118,6–121,7 |
+| 🔧 C | 103,3–103,9 |
+| ⚡ **Zig** | **99,2–102,0** |
+
+✅ **Zig ×1,2** (Rust y C borrados; el más rápido de los dos retadores en las tres ejecuciones). Mallar una columna completa baja solo un ~4% (704 → 675 µs): la luz por vértice es una parte pequeña del total.
+
+### Ronda 8: escalador de filas para Linux (v1.3)
+
+X11 no escala imágenes: cada frame se amplía en la CPU a la ventana. Ruta nueva, con competición desde el primer día. `dst[i] = src[(i · paso) >> 16]`; µs por 540 filas.
+
+| Candidato | 960 → 1280 | 960 → 1920 |
+|---|---:|---:|
+| ⚙️ **ASM** (`vpermd`) | **84–87** | **122–124** |
+| 🦀 Rust AVX2 (`vpermd`) | 99–177 | 143–146 |
+| 🔧 C AVX2 (`vpermd`) | 100–103 | 144–146 |
+| 🦀 Rust escalar | 386–396 | 591–597 |
+| ⚡ Zig (posiciones vectoriales, lecturas escalares) | 698–704 | 1.047–1.049 |
+
+✅ **ASM ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar.** Al ampliar, 8 píxeles de salida salen siempre de 8 píxeles vecinos como mucho: una carga y un `vpermd` sustituyen 8 lecturas, sin *gather*. Zig no tiene una permutación con índices calculados en ejecución (`@shuffle` exige una máscara conocida al compilar). El bucle escalar de Rust queda como reserva para reducir la imagen y para CPUs sin AVX2.
+
 ---
 
 ## Dónde vive hoy cada lenguaje
@@ -122,15 +150,15 @@ La compresión es, junto con el CRC (ya en ASM), el coste de guardar, cargar y e
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, shader de spans AVX2 (intrínsecos), nubes, mezclador de audio | `crates/*` |
-| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD | `crates/kbx_native/zig/` |
+| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
 | 🔧 **C** | Propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/light.c`, `c/post.c` |
-| ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red) | `crates/kbx_native/asm/crc32.S` |
+| ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Luz por vértice del mesher:** calcularla una vez por vértice y compartirla entre caras, y luego un retador.
-- **Sombreado sin *gathers*:** dado el efecto del parche de *Downfall*, una variante del shader de spans que lea los texels de otra forma.
+- **Geometría del render:** 1,3 ms por frame a 1280×720 con 16 chunks (transformar, recortar y clasificar ~107.000 quads); retador en Zig con los quads por lotes.
+- **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
 
 ## Reproducir
 

@@ -37,7 +37,7 @@ impl Sfx {
     }
 
     pub fn describe(&self) -> &'static str {
-        if self.audio.is_some() { "winmm 44.1 kHz, synthesised" } else { "off" }
+        if self.audio.is_some() { "winmm 44.1 kHz, synthesised" } else { "off (muted, or no audio device)" }
     }
 
     pub fn play(&self, s: Sound, gain: f32) {
