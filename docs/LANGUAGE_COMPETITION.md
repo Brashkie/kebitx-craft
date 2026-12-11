@@ -187,21 +187,63 @@ Apenas nada: la hipótesis era falsa. Contar el trabajo lo explicó: por vista h
 
 **En el juego**, alternando la 1.4 y la 1.5: **+14% de FPS** a 960×540 (370 → 421) y **+24%** a 1280×720 con 16 chunks (155 → 192).
 
+### Ronda 11: secciones tapadas (v1.6)
+
+La ronda 10 dejó una pista: tres de cada cuatro triángulos se transforman para nada. Lo ideal es descartar la sección entera antes de tocar sus quads.
+
+**Primer intento: dos pasadas.** Dibujar lo cercano, y comprobar lo lejano contra esa profundidad. Imagen idéntica, pero **más lento**: 192 → 175–186 FPS a 1280×720. Ahorraba 0,15 ms de geometría y pagaba 0,3–0,6 ms en sincronizar los hilos otra vez y releer la imagen.
+
+**Segundo intento: aplazar.** Lo que estaba tapado en el frame anterior casi seguro lo sigue estando. Se deja para el final, y cada franja comprueba, con su propia profundidad ya terminada, que sigue tapado. Si algo asoma, solo se repiten las franjas donde asoma. Sin sincronización extra, y con la misma imagen.
+
+La pieza que compite es proyectar las cajas de las secciones a la pantalla: 8 esquinas, un registro AVX. µs por vista (16 vistas, ~490 cajas de media), un hilo:
+
+| Candidato | Primera versión | Con el truco de ASM |
+|---|---:|---:|
+| 🦀 Rust escalar | 14,2–14,5 | 14,2–14,6 |
+| 🦀 **Rust AVX2** | 8,5–8,8 | **4,1–4,2** |
+| ⚙️ ASM AVX2 | **4,4–4,5** | 4,4–4,5 |
+| 🔧 C AVX2 | 6,3–6,5 | 4,6–4,7 |
+| ⚡ Zig | 14,5–14,9 | 10,3–10,5 |
+
+✅ **Rust AVX2.** En la primera versión ASM ganaba por un 44%, pero no por el lenguaje: reducía a la vez los mínimos de `x` y de `y`. Con la regla 3 aplicada (mismo algoritmo para todos), Rust queda un 8% por delante de ASM. Se borraron C, Zig y ASM.
+
+### Ronda 12: el recorrido de visibilidad (v1.6)
+
+Un recorrido en anchura por las secciones, desde la cámara y a través del espacio abierto, decide qué se dibuja. Iba en un solo hilo y costaba 160 µs por frame: consultas al mapa de columnas y 8 esquinas por caja.
+
+Primero, el algoritmo (regla 3), para todos:
+- Una rejilla plana que **se conserva entre frames**, en lugar de buscar cada columna.
+- La distancia a los 5 planos de la cámara, separada por ejes en tablas: dos sumas por sección.
+- Un bucle interior **sin saltos impredecibles**: el vecino se escribe siempre al final de la cola, y la cola solo crece si cuenta.
+
+Terreno real, 16 vistas, mismas secciones y en el mismo orden. Compilado como las releases (`x86-64-v2`), µs por vista, un hilo:
+
+| Candidato | Con saltos | Sin saltos |
+|---|---:|---:|
+| ⚙️ **ASM** (AVX + BMI) | — | **16,1–16,8** |
+| 🦀 Rust | 22,0–22,6 | 19,0–19,6 |
+| 🔧 C | 21,0–21,7 | 20,1–20,9 |
+| ⚡ Zig | 21,8–22,5 | 22,2–23,0 |
+
+✅ **ASM ×1,17 sobre el mejor Rust, ×1,25 sobre C y ×1,35 sobre Zig.** Antes de aceptarlo se probó en Rust y en C lo único que ASM hacía distinto, manejar cada nodo como un entero de 64 bits; la ventaja se mantuvo. Queda una versión escalar en Rust para CPUs sin AVX o BMI, y un test que las compara.
+
+**En el juego**, alternando la 1.5 y la 1.6: **+17% de FPS** a ras de suelo con 16 chunks (214 → 249) y +7% volando (195 → 209).
+
 ---
 
 ## Dónde vive hoy cada lenguaje
 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
-| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (intrínsecos), nubes, mezclador de audio | `crates/*` |
+| 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
 | 🔧 **C** | Geometría del render, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
-| ⚙️ **ASM** | CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/crc32.S`, `asm/scale.S` |
+| ⚙️ **ASM** | Recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Descarte en la geometría:** tres de cada cuatro triángulos se transforman para nada. Descartar secciones enteras tapadas por el frame anterior ahorraría también esa fase.
+- **Agua:** la pasada translúcida sigue siendo escalar, píxel a píxel; mirando al mar se nota.
 - **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
 
 ## Reproducir

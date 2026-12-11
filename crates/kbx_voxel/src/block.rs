@@ -35,7 +35,16 @@ pub const PANTS: Block = 26;
 pub const MOSS_FUR: Block = 27;
 pub const MOSS_FACE: Block = 28;
 
-pub const BLOCK_COUNT: usize = 29;
+/// Texture-only ids for the other creatures.
+pub const HOPPER_FUR: Block = 29;
+pub const HOPPER_FACE: Block = 30;
+pub const HORN_WOOL: Block = 31;
+pub const HORN_FACE: Block = 32;
+pub const HORN: Block = 33;
+pub const GLIMMER: Block = 34;
+pub const GLIMMER_WING: Block = 35;
+
+pub const BLOCK_COUNT: usize = 36;
 
 /// Creative-mode palette for keys 1..9.
 pub const HOTBAR: [Block; 9] = [STONE, DIRT, PLANKS, LOG, COBBLE, BRICK, GLASS, SAND, LAMP];

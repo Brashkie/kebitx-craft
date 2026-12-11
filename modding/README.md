@@ -63,11 +63,11 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
 | `command` | Una línea del chat que empieza por `/` y el juego no conoce |
 | `block_broken` / `block_placed` | El jugador rompe / coloca un bloque |
 
-**Y tú puedes:** leer y cambiar bloques, saber dónde está y qué mira el jugador, darle objetos, cambiar la hora, hacer aparecer musguitos, escribir en el chat y reproducir sonidos.
+**Y tú puedes:** leer y cambiar bloques, saber dónde está y qué mira el jugador, darle objetos, cambiar la hora, hacer aparecer criaturas, escribir en el chat y reproducir sonidos.
 
 **Reglas**
 - `KbxApi` solo es válido **durante la llamada** que lo recibe: no lo guardes.
 - Todo ocurre en el hilo principal. Un `tick` lento baja los FPS.
 - El juego rechaza los bloques inexistentes, las alturas imposibles y la capa 0 (devuelve 0), pero no puede protegerse de un puntero inválido: eso lo cierra.
 
-**Compatibilidad:** `api_version` debe coincidir con la del juego; si no, el mod se rechaza con un aviso. Las funciones nuevas se añaden siempre al final de `KbxApi`, así que un mod de la versión 1 seguirá funcionando mientras esta no cambie.
+**Compatibilidad:** `api_version` debe coincidir con la del juego; si no, el mod se rechaza con un aviso. Las funciones nuevas se añaden siempre al final de `KbxApi`, así que un mod de la versión 1 seguirá funcionando mientras esta no cambie. Lo añadido después se marca en la cabecera (`spawn_creature`, desde la 1.6): si tu mod también debe correr en versiones anteriores, mira antes `api->size`.

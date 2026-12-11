@@ -9,10 +9,14 @@
 //!    rasterizes only the triangles binned to it: rows are cut into exact
 //!    spans and shaded, by `band` with AVX2 or by the scalar `span`.
 //!    Bands never overlap, so no locking is needed on the framebuffer.
-//! 4. Per band, after the opaque geometry: translucent water blended over
+//! 4. Sections that were hidden in the last frame skip phases 2 and 3: each
+//!    band checks that they still are (`cull`). The few that are not go
+//!    through a second, small pass.
+//! 5. Per band, after the opaque geometry: translucent water blended over
 //!    it, then clouds on sky pixels, then colour grading and vignette.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use kbx_jobs::{JobPool, SyncPtr};
 use kbx_math::Vec3;
@@ -20,12 +24,17 @@ use kbx_voxel::Quad;
 use kbx_native::geom::{GeomCtx, Tri, Vert};
 use kbx_voxel::mesh::FACE_NORMALS;
 
+use crate::cull::{BoxRect, HiddenSet};
 use crate::span::{Attr, LightColors, Shading, span_blend, span_scalar};
 use crate::texture::{Slot, TEX_STRIDE, Textures};
 
-const NEAR: f32 = 0.05;
+pub(crate) const NEAR: f32 = 0.05;
 /// Screen bands per thread (measured: 3 balances best on 12 threads).
 const BANDS_PER_THREAD: usize = 3;
+/// Side of a coarse depth tile, in pixels.
+pub(crate) const TILE: usize = 8;
+/// With fewer quads than this, the geometry phase runs on one thread.
+const INLINE_QUADS: usize = 1000;
 /// Default directional light per face (0..=256): +X, -X, +Y, -Y, +Z, -Z.
 /// The game replaces it every frame from the sun's direction.
 pub const DEFAULT_FACE_SHADE: [u16; 6] = [208, 188, 256, 140, 228, 172];
@@ -72,6 +81,10 @@ pub struct DrawItem<'a> {
 pub struct RenderStats {
     pub items_total: usize,
     pub items_visible: usize,
+    /// Items skipped whole: behind nearer terrain.
+    pub items_hidden: usize,
+    /// Items that were hidden in the last frame and are not any more.
+    pub items_late: usize,
     pub quads: usize,
     pub triangles: usize,
     pub geometry_ms: f32,
@@ -90,35 +103,37 @@ struct ClipVert {
     lb: f32,
 }
 
-struct View {
-    pos: Vec3,
-    r: Vec3,
-    u: Vec3,
-    f: Vec3,
-    fpx: f32,
-    cx: f32,
-    cy: f32,
+pub(crate) struct View {
+    pub pos: Vec3,
+    pub r: Vec3,
+    pub u: Vec3,
+    pub f: Vec3,
+    pub fpx: f32,
+    pub cx: f32,
+    pub cy: f32,
     tan_x: f32,
     tan_y: f32,
-    w: f32,
-    h: f32,
-}
-
-/// View-frustum test, usable outside the renderer (visibility walks, etc.).
-pub struct Frustum(View);
-
-impl Frustum {
-    pub fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {
-        self.0.aabb_visible(min, max)
-    }
+    pub w: f32,
+    pub h: f32,
+    /// Frustum planes: normal and least distance of the points inside (with
+    /// a little slack for rounding), relative to the camera.
+    planes: [(Vec3, f32); 5],
 }
 
 impl View {
-    fn new(cam: &Camera, width: usize, height: usize) -> View {
+    pub fn new(cam: &Camera, width: usize, height: usize) -> View {
         let (w, h) = (width as f32, height as f32);
         let tan_y = (cam.fov_y * 0.5).tan();
         let (r, u, f) = cam.basis();
+        let tan_x = tan_y * w / h;
         View {
+            planes: [
+                (f * tan_x - r, -1e-3),
+                (f * tan_x + r, -1e-3),
+                (f * tan_y - u, -1e-3),
+                (f * tan_y + u, -1e-3),
+                (f, NEAR - 1e-3),
+            ],
             pos: cam.pos,
             r,
             u,
@@ -126,7 +141,7 @@ impl View {
             fpx: (h * 0.5) / tan_y,
             cx: w * 0.5,
             cy: h * 0.5,
-            tan_x: tan_y * w / h,
+            tan_x,
             tan_y,
             w,
             h,
@@ -149,21 +164,14 @@ impl View {
             | (((z < NEAR) as u32) << 4)
     }
 
+    /// Whether any of the box is on the inner side of every plane: for each
+    /// plane, only the corner that is farthest along it matters.
     fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {
-        let mut all = 0x1F;
-        for i in 0..8 {
-            let p = Vec3::new(
-                if i & 1 == 0 { min.x } else { max.x },
-                if i & 2 == 0 { min.y } else { max.y },
-                if i & 4 == 0 { min.z } else { max.z },
-            );
-            let (x, y, z) = self.to_view(p);
-            all &= self.outcode(x, y, z);
-            if all == 0 {
-                return true;
-            }
-        }
-        false
+        let (lo, hi) = (min - self.pos, max - self.pos);
+        self.planes.iter().all(|&(n, d)| {
+            let far = |n: f32, lo: f32, hi: f32| if n > 0.0 { n * hi } else { n * lo };
+            far(n.x, lo.x, hi.x) + far(n.y, lo.y, hi.y) + far(n.z, lo.z, hi.z) >= d
+        })
     }
 
     #[inline]
@@ -190,6 +198,29 @@ struct TaskOut {
     bins: Vec<Vec<u32>>,
     water: Vec<Tri>,
     water_bins: Vec<Vec<u32>>,
+}
+
+impl TaskOut {
+    fn clear(&mut self, bands: usize) {
+        self.tris.clear();
+        self.water.clear();
+        for bins in [&mut self.bins, &mut self.water_bins] {
+            bins.resize_with(bands, Vec::new);
+            bins.iter_mut().for_each(Vec::clear);
+        }
+    }
+
+    /// Records every band each triangle touches, so a band only visits its
+    /// own triangles.
+    fn bin(&mut self, band_h: usize) {
+        for (tris, bins) in [(&self.tris, &mut self.bins), (&self.water, &mut self.water_bins)] {
+            for (i, tri) in tris.iter().enumerate() {
+                for b in tri.y0 as usize / band_h..=tri.y1 as usize / band_h {
+                    bins[b].push(i as u32);
+                }
+            }
+        }
+    }
 }
 
 /// Per-frame values the geometry phase needs besides the camera.
@@ -226,7 +257,12 @@ pub struct Renderer {
     /// Final image, 0x00RRGGBB, top-down rows.
     pub color: Vec<u32>,
     depth: Vec<f32>,
-    lists: Vec<Mutex<TaskOut>>,
+    /// Coarse depth, 8x8 pixels per entry (see `band`).
+    tile_min: Vec<f32>,
+    tile_dirty: Vec<u8>,
+    hidden: HiddenSet,
+    /// Output of the geometry tasks, per pass.
+    lists: [Vec<Mutex<TaskOut>>; 2],
     row_sky: Vec<u32>,
     /// Sky colour straight up; the horizon colour is also the fog colour.
     pub sky_zenith: u32,
@@ -259,7 +295,10 @@ impl Renderer {
             height,
             color: vec![0; width * height],
             depth: vec![0.0; width * height],
-            lists: Vec::new(),
+            tile_min: vec![0.0; width.div_ceil(TILE) * height.div_ceil(TILE)],
+            tile_dirty: vec![0; width.div_ceil(TILE) * height.div_ceil(TILE)],
+            hidden: HiddenSet::new(),
+            lists: Default::default(),
             row_sky: vec![0; height],
             sky_zenith: 0x5E8FD8,
             sky_horizon: 0xA8C8EC,
@@ -300,8 +339,10 @@ impl Renderer {
         self.simd
     }
 
-    pub fn frustum(&self, cam: &Camera) -> Frustum {
-        Frustum(View::new(cam, self.width, self.height))
+    /// The planes of the view frustum, relative to the camera: normal, and
+    /// the least distance along it of the points inside.
+    pub fn frustum_planes(&self, cam: &Camera) -> [(Vec3, f32); 5] {
+        View::new(cam, self.width, self.height).planes
     }
 
     /// Projects a direction (a point at infinity) to the screen.
@@ -363,79 +404,47 @@ impl Renderer {
         // 1. Frustum culling.
         let visible: Vec<&DrawItem> = items.iter().filter(|it| view.aabb_visible(it.min, it.max)).collect();
 
-        // 2. Geometry phase. Each task takes a contiguous run of items with
-        //    about the same number of quads, so list order == item order.
-        let tasks = pool.threads() * 4;
-        let band_h = self.height.div_ceil(pool.threads() * BANDS_PER_THREAD).max(2);
+        // 2. Screen bands: whole rows of 8x8 depth tiles.
+        let band_h = self.height.div_ceil(pool.threads() * BANDS_PER_THREAD).next_multiple_of(TILE);
         let bands = self.height.div_ceil(band_h);
-        if self.lists.len() != tasks {
-            self.lists = (0..tasks).map(|_| Mutex::new(TaskOut::default())).collect();
-        }
-        for l in &mut self.lists {
-            let out = l.get_mut().unwrap();
-            out.tris.clear();
-            out.water.clear();
-            out.bins.resize_with(bands, Vec::new);
-            out.bins.iter_mut().for_each(Vec::clear);
-            out.water_bins.resize_with(bands, Vec::new);
-            out.water_bins.iter_mut().for_each(Vec::clear);
-        }
-        let total_quads: usize = visible.iter().map(|it| it.quads.len()).sum();
-        let mut bounds = Vec::with_capacity(tasks + 1);
-        bounds.push(0);
-        let mut acc = 0;
-        for (i, it) in visible.iter().enumerate() {
-            acc += it.quads.len();
-            if acc * tasks >= total_quads * bounds.len() && bounds.len() < tasks {
-                bounds.push(i + 1);
+        let tiles_x = self.width.div_ceil(TILE);
+        let tasks = pool.threads() * 4;
+        for lists in &mut self.lists {
+            if lists.len() != tasks {
+                *lists = (0..tasks).map(|_| Mutex::new(TaskOut::default())).collect();
+            }
+            for l in lists {
+                l.get_mut().unwrap().clear(bands);
             }
         }
-        while bounds.len() <= tasks {
-            bounds.push(visible.len());
+        let total_quads: usize = visible.iter().map(|it| it.quads.len()).sum();
+        // What was hidden in the last frame most likely still is: those items
+        // wait until the rest is drawn (see `cull`).
+        let (now, later): (Vec<&DrawItem>, Vec<&DrawItem>) =
+            if self.simd { visible.iter().partition(|it| !self.hidden.contains(it.origin)) } else { (visible.clone(), Vec::new()) };
+        let mut rects: Vec<BoxRect> = Vec::new();
+        #[cfg(target_arch = "x86_64")]
+        if self.simd {
+            // SAFETY: `simd` is only true when AVX2 was detected.
+            unsafe { crate::cull::box_rects(&view, now.iter().chain(&later).map(|it| (it.min, it.max)), &mut rects) };
         }
-        let t_geo = std::time::Instant::now();
-        {
-            let lists = &self.lists;
-            let (visible, view, bounds, lighting) = (&visible, &view, &bounds, &lighting);
-            pool.run(tasks, |t| {
-                let mut guard = lists[t].lock().unwrap();
-                let out = &mut *guard;
-                if t == 0 {
-                    setup_free_quads(view, lighting, free, &mut out.tris);
-                }
-                for item in &visible[bounds[t]..bounds[t + 1]] {
-                    let origin = [item.origin.x, item.origin.y, item.origin.z];
-                    setup_batch(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
-                }
-                // Binning: record every band each triangle touches, so a band
-                // only visits its own triangles.
-                for (i, tri) in out.tris.iter().enumerate() {
-                    for b in tri.y0 as usize / band_h..=tri.y1 as usize / band_h {
-                        out.bins[b].push(i as u32);
-                    }
-                }
-                for (i, tri) in out.water.iter().enumerate() {
-                    for b in tri.y0 as usize / band_h..=tri.y1 as usize / band_h {
-                        out.water_bins[b].push(i as u32);
-                    }
-                }
-            });
-        }
-        let geometry_ms = t_geo.elapsed().as_secs_f32() * 1000.0;
+        let seen: Vec<AtomicBool> = rects.iter().map(|_| AtomicBool::new(false)).collect();
+        let redo: Vec<AtomicBool> = (0..bands).map(|_| AtomicBool::new(false)).collect();
 
-        // 3. Raster phase.
-        let t_raster = std::time::Instant::now();
         let Renderer {
             width,
             height,
             color,
             depth,
+            tile_min,
+            tile_dirty,
             lists,
             row_sky,
             sky_horizon,
             fog_start,
             fog_end,
             simd,
+            hidden,
             light,
             clouds,
             grading,
@@ -445,87 +454,179 @@ impl Renderer {
             ..
         } = self;
         let (width, height, simd, light, grading) = (*width, *height, *simd, *light, *grading);
-        let (clouds, lut, vig_x, vig_y) = (&*clouds, &*lut, &*vig_x, &*vig_y);
-        let view = &view;
-        let lists: Vec<&TaskOut> = lists.iter_mut().map(|m| &*m.get_mut().unwrap()).collect();
+        let (clouds, lut, vig_x, vig_y, row_sky) = (&*clouds, &*lut, &*vig_x, &*vig_y, &*row_sky);
+        let (lists, view, lighting) = (&*lists, &view, &lighting);
         let fog = Fog { start: *fog_start, scale: 256.0 / (*fog_end - *fog_start).max(1.0), color: *sky_horizon };
-        let cptr = SyncPtr(color.as_mut_ptr());
-        let dptr = SyncPtr(depth.as_mut_ptr());
-        let (lists_ref, row_sky) = (&lists, &*row_sky);
-        pool.run(bands, |b| {
-            let y_lo = b * band_h;
-            let y_hi = (y_lo + band_h).min(height);
-            let len = (y_hi - y_lo) * width;
-            // SAFETY: bands cover disjoint row ranges of the buffers.
-            let (color, depth) = unsafe {
-                (
-                    std::slice::from_raw_parts_mut(cptr.get().add(y_lo * width), len),
-                    std::slice::from_raw_parts_mut(dptr.get().add(y_lo * width), len),
-                )
-            };
-            for (row, sky) in color.chunks_mut(width).zip(&row_sky[y_lo..y_hi]) {
-                row.fill(*sky);
+        let (cptr, dptr) = (SyncPtr(color.as_mut_ptr()), SyncPtr(depth.as_mut_ptr()));
+        let (tmin, tdirty) = (SyncPtr(tile_min.as_mut_ptr()), SyncPtr(tile_dirty.as_mut_ptr()));
+
+        // Transforms and bins a run of items. Each task takes a contiguous
+        // run with about the same number of quads: list order == item order.
+        let geometry = |pass: usize, items: &[&DrawItem], free: &[FreeQuad]| {
+            let quads: usize = items.iter().map(|it| it.quads.len()).sum();
+            // A few quads are not worth waking the other threads.
+            let tasks = if quads < INLINE_QUADS { 1 } else { tasks };
+            let mut bounds = Vec::with_capacity(tasks + 1);
+            bounds.push(0);
+            let mut acc = 0;
+            for (i, it) in items.iter().enumerate() {
+                acc += it.quads.len();
+                if acc * tasks >= quads * bounds.len() && bounds.len() < tasks {
+                    bounds.push(i + 1);
+                }
             }
-            depth.fill(0.0);
-            #[cfg(target_arch = "x86_64")]
-            if simd {
-                let tiles = width.div_ceil(8) * (y_hi - y_lo).div_ceil(8);
-                let (mut tile_min, mut tile_dirty) = (vec![0.0f32; tiles], vec![0u8; tiles]);
-                let band = crate::band::Band {
-                    color: color.as_mut_ptr(),
-                    depth: depth.as_mut_ptr(),
-                    textures: textures.data.as_ptr(),
-                    width: width as u32,
-                    y_lo: y_lo as u32,
-                    y_hi: y_hi as u32,
-                    fog_start: fog.start,
-                    fog_scale: fog.scale,
-                    fog_color: fog.color,
-                    sun: light.sun,
-                    sky: light.sky,
-                    lamp: light.lamp,
-                    tile_min: tile_min.as_mut_ptr(),
-                    tile_dirty: tile_dirty.as_mut_ptr(),
+            bounds.resize(tasks + 1, items.len());
+            pool.run(tasks, |t| {
+                let mut guard = lists[pass][t].lock().unwrap();
+                let out = &mut *guard;
+                if t == 0 {
+                    setup_free_quads(view, lighting, free, &mut out.tris);
+                }
+                for item in &items[bounds[t]..bounds[t + 1]] {
+                    let origin = [item.origin.x, item.origin.y, item.origin.z];
+                    setup_batch(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
+                }
+                out.bin(band_h);
+            });
+        };
+        // Draws one pass, band by band: the second only touches the bands the
+        // first left open.
+        let raster = |pass: usize, bands: &[usize]| {
+            let done: Vec<_> = lists[..=pass].iter().map(|l| l.iter().map(|m| m.lock().unwrap()).collect::<Vec<_>>()).collect();
+            let done: Vec<Vec<&TaskOut>> = done.iter().map(|l| l.iter().map(|g| &**g).collect()).collect();
+            pool.run(bands.len(), |i| {
+                let b = bands[i];
+                let y_lo = b * band_h;
+                let y_hi = (y_lo + band_h).min(height);
+                let len = (y_hi - y_lo) * width;
+                let (tile0, tiles) = (y_lo / TILE * tiles_x, (y_hi - y_lo).div_ceil(TILE) * tiles_x);
+                // SAFETY: bands cover disjoint row ranges of the buffers,
+                // and whole rows of tiles.
+                let (color, depth, tile_min, tile_dirty) = unsafe {
+                    (
+                        std::slice::from_raw_parts_mut(cptr.get().add(y_lo * width), len),
+                        std::slice::from_raw_parts_mut(dptr.get().add(y_lo * width), len),
+                        std::slice::from_raw_parts_mut(tmin.get().add(tile0), tiles),
+                        std::slice::from_raw_parts_mut(tdirty.get().add(tile0), tiles),
+                    )
                 };
-                for out in lists_ref {
+                if pass == 0 {
+                    for (row, sky) in color.chunks_mut(width).zip(&row_sky[y_lo..y_hi]) {
+                        row.fill(*sky);
+                    }
+                    depth.fill(0.0);
+                    tile_min.fill(0.0);
+                    tile_dirty.fill(0);
+                }
+                #[cfg(target_arch = "x86_64")]
+                if simd {
+                    let band = crate::band::Band {
+                        color: color.as_mut_ptr(),
+                        depth: depth.as_mut_ptr(),
+                        textures: textures.data.as_ptr(),
+                        width: width as u32,
+                        y_lo: y_lo as u32,
+                        y_hi: y_hi as u32,
+                        fog_start: fog.start,
+                        fog_scale: fog.scale,
+                        fog_color: fog.color,
+                        sun: light.sun,
+                        sky: light.sky,
+                        lamp: light.lamp,
+                        tile_min: tile_min.as_mut_ptr(),
+                        tile_dirty: tile_dirty.as_mut_ptr(),
+                    };
                     // SAFETY: `simd` is only true when AVX2 + FMA were
                     // detected; the buffers are this band's own, and the
                     // indices were made from `out.tris` for this band.
-                    unsafe { crate::band::draw(&band, &out.tris, &out.bins[b]) };
-                }
-            }
-            if !simd {
-                for out in lists_ref {
-                    for &i in &out.bins[b] {
-                        let t = &out.tris[i as usize];
-                        let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                        raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque);
+                    unsafe {
+                        for out in &done[pass] {
+                            crate::band::draw(&band, &out.tris, &out.bins[b]);
+                        }
+                        if pass == 0 {
+                            // Which items are hidden behind all this? If a
+                            // postponed one is not, the band must wait for it.
+                            let rows = (y_lo / TILE) as u16..=((y_hi - 1) / TILE) as u16;
+                            let mut open = false;
+                            for (i, r) in rects.iter().enumerate() {
+                                let postponed = i >= now.len();
+                                if r.ty0 > *rows.end() || r.ty1 < *rows.start() || (!postponed && seen[i].load(Relaxed)) {
+                                    continue;
+                                }
+                                if !crate::band::hidden(&band, r) {
+                                    seen[i].store(true, Relaxed);
+                                    open |= postponed;
+                                }
+                            }
+                            if open {
+                                redo[b].store(true, Relaxed);
+                                return;
+                            }
+                        }
                     }
                 }
-            }
-            // Translucent water over the finished opaque image.
-            for out in lists_ref {
-                for &i in &out.water_bins[b] {
-                    let t = &out.water[i as usize];
-                    let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                    raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                if !simd {
+                    for out in &done[pass] {
+                        for &i in &out.bins[b] {
+                            let t = &out.tris[i as usize];
+                            let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
+                            raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque);
+                        }
+                    }
+                }
+                // Translucent water over the finished opaque image.
+                for out in done.iter().flatten() {
+                    for &i in &out.water_bins[b] {
+                        let t = &out.water[i as usize];
+                        let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
+                        raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                    }
+                }
+                if let Some(cl) = clouds {
+                    draw_clouds(cl, view, y_lo, y_hi, width, color, depth);
+                }
+                if grading {
+                    grade_rows(color, y_lo..y_hi, width, lut, vig_x, vig_y);
+                }
+            });
+        };
+
+        let (mut geometry_ms, mut raster_ms, mut skipped, mut wrong) = (0.0, 0.0, 0, 0);
+        let timed = |ms: &mut f32, f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            f();
+            *ms += t.elapsed().as_secs_f32() * 1000.0;
+        };
+        timed(&mut geometry_ms, &|| geometry(0, &now, free));
+        timed(&mut raster_ms, &|| raster(0, &(0..bands).collect::<Vec<_>>()));
+        if simd {
+            let mut late: Vec<&DrawItem> = Vec::new();
+            for (i, it) in now.iter().chain(&later).enumerate() {
+                if !seen[i].load(Relaxed) {
+                    hidden.was_hidden(it.origin);
+                } else if i < now.len() {
+                    hidden.was_seen(it.origin);
+                } else {
+                    hidden.was_wrong(it.origin);
+                    late.push(it);
                 }
             }
-            if let Some(cl) = clouds {
-                draw_clouds(cl, view, y_lo, y_hi, width, color, depth);
+            (skipped, wrong) = (later.len() - late.len(), late.len());
+            if !late.is_empty() {
+                timed(&mut geometry_ms, &|| geometry(1, &late, &[]));
+                timed(&mut raster_ms, &|| raster(1, &(0..bands).filter(|&b| redo[b].load(Relaxed)).collect::<Vec<_>>()));
             }
-            if grading {
-                grade_rows(color, y_lo..y_hi, width, lut, vig_x, vig_y);
-            }
-        });
+        }
 
         self.stats = RenderStats {
             items_total: items.len(),
             items_visible: visible.len(),
+            items_hidden: skipped,
+            items_late: wrong,
             quads: total_quads,
-            triangles: lists.iter().map(|l| l.tris.len() + l.water.len()).sum(),
+            triangles: self.lists.iter().flatten().map(|l| l.lock().unwrap()).map(|l| l.tris.len() + l.water.len()).sum(),
             geometry_ms,
-            raster_ms: t_raster.elapsed().as_secs_f32() * 1000.0,
+            raster_ms,
         };
     }
 
@@ -753,6 +854,8 @@ pub struct FreeQuad {
     pub shade: u16,
     /// Sky light 0..=255 (the time of day is applied by the renderer).
     pub light: f32,
+    /// Light of its own, 0..=255: the colour of lamps, day or night.
+    pub glow: f32,
 }
 
 fn setup_free_quads(view: &View, lighting: &Lighting, quads: &[FreeQuad], out: &mut Vec<Tri>) {
@@ -763,7 +866,7 @@ fn setup_free_quads(view: &View, lighting: &Lighting, quads: &[FreeQuad], out: &
         if n.dot(view.pos - p0) <= 0.0 {
             continue;
         }
-        emit(view, lighting, &q.pos, &q.uv, &[q.light; 4], &[0.0; 4], [n.x, n.y, n.z], q.tex, q.shade, out);
+        emit(view, lighting, &q.pos, &q.uv, &[q.light; 4], &[q.glow; 4], [n.x, n.y, n.z], q.tex, q.shade, out);
     }
 }
 
@@ -964,7 +1067,8 @@ mod tests {
     use super::*;
 
     /// The AVX2 band rasterizer (coarse depth culling included) gives the
-    /// scalar path's image and depths, bit for bit, on real terrain.
+    /// scalar path's image and depths, bit for bit, on real terrain, also when
+    /// sections are skipped or come late.
     #[test]
     fn avx2_frames_match_scalar() {
         if !Renderer::simd_supported() {
@@ -985,22 +1089,33 @@ mod tests {
             }
         }
         let (textures, pool) = (Textures::generate(), JobPool::new(2));
+        let (mut hidden, mut late) = (0, 0);
         // Widths that are and are not multiples of the 8-pixel tiles.
         for (w, h) in [(320, 200), (333, 187), (5, 9)] {
             let (mut a, mut b) = (Renderer::new(w, h), Renderer::new(w, h));
             assert!(a.set_simd(true) && !b.set_simd(false));
             (a.fog_start, a.fog_end) = (20.0, 45.0);
             (b.fog_start, b.fog_end) = (20.0, 45.0);
-            for k in 0..20 {
-                let pos = Vec3::new(8.3, [50.9, 75.0, 57.0, 30.0][k % 4], 7.9);
-                let cam = Camera { pos, yaw: k as f32 * 0.7, pitch: (k % 5) as f32 * 0.3 - 0.8, fov_y: 1.2 };
+            // Jumps between views, then a walk: what one frame hides, the next
+            // may show.
+            for k in 0..120 {
+                let cam = if k < 20 {
+                    let pos = Vec3::new(8.3, [50.9, 75.0, 57.0, 30.0][k % 4], 7.9);
+                    Camera { pos, yaw: k as f32 * 0.7, pitch: (k % 5) as f32 * 0.3 - 0.8, fov_y: 1.2 }
+                } else {
+                    let t = k as f32;
+                    Camera { pos: Vec3::new(t * 0.2, 46.0 + t * 0.12, 24.0 - t * 0.3), yaw: t * 0.13, pitch: -0.1, fov_y: 1.2 }
+                };
                 (a.mipmaps, b.mipmaps) = (k % 3 != 0, k % 3 != 0);
                 a.render(&cam, &items, &[], &textures, &pool);
                 b.render(&cam, &items, &[], &textures, &pool);
+                hidden += a.stats.items_hidden;
+                late += a.stats.items_late;
                 assert!(a.color == b.color, "{w}x{h}, camera {k}: colour");
                 assert!(a.depth.iter().zip(&b.depth).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}, camera {k}: depth");
             }
         }
+        assert!(hidden > 100 && late > 10, "not exercised: {hidden} hidden, {late} late");
     }
 
     /// The C kernel gives exactly the triangles of the scalar path, in

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use kbx_life::fauna::{Kind, ray_box};
 use kbx_math::Vec3;
 use kbx_net::protocol::ServerMsg;
 use kbx_net::{Client, ClientMsg, Server};
@@ -14,7 +15,7 @@ use kbx_render::FreeQuad;
 use kbx_voxel::World;
 use kbx_voxel::persist::decode_column;
 
-use crate::creature::push_mossling;
+use crate::creature::push_creature;
 use crate::entity::{light_at, push_avatar};
 use crate::inventory::Inventory;
 use crate::save::Level;
@@ -143,6 +144,7 @@ struct Remote {
 
 /// A creature as seen by this client (simulated by the server), smoothed.
 struct RemoteMob {
+    kind: Kind,
     target: Vec3,
     shown: Vec3,
     yaw_target: f32,
@@ -165,8 +167,8 @@ pub struct Online {
     client: Client,
     name: String,
     mobs: HashMap<u32, RemoteMob>,
-    /// Where creatures chirped since the last `take_mob_calls`.
-    mob_calls: Vec<Vec3>,
+    /// Who called, and where, since the last `take_mob_calls`.
+    mob_calls: Vec<(Kind, Vec3)>,
     remotes: HashMap<u32, Remote>,
     names: HashMap<u32, String>,
     state_timer: f32,
@@ -244,9 +246,11 @@ impl Online {
                 ServerMsg::Reject { reason } => notes.push((reason, CHAT_EVENT)),
                 ServerMsg::Mobs(list) => {
                     let mut next = HashMap::with_capacity(list.len());
-                    for (id, p, yaw, flags) in list {
+                    for (id, kind, p, yaw, flags) in list {
+                        let Some(kind) = Kind::from_u8(kind) else { continue };
                         let target = Vec3::new(p[0], p[1], p[2]);
                         let mut m = self.mobs.remove(&id).unwrap_or(RemoteMob {
+                            kind,
                             target,
                             shown: target,
                             yaw_target: yaw,
@@ -257,7 +261,7 @@ impl Online {
                         m.target = target;
                         m.yaw_target = yaw;
                         if flags & 1 != 0 {
-                            self.mob_calls.push(target);
+                            self.mob_calls.push((kind, target));
                         }
                         next.insert(id, m);
                     }
@@ -291,8 +295,7 @@ impl Online {
             m.shown += (m.target - m.shown) * k;
             turn(&mut m.yaw, m.yaw_target, k);
             let moved = Vec3::new(m.shown.x - before.x, 0.0, m.shown.z - before.z).length();
-            m.walk += moved * 5.0;
-            m.swing += (((moved / dt.max(1e-4)) / 2.0).min(1.0) - m.swing) * k;
+            m.kind.animate(&mut m.walk, &mut m.swing, moved, dt);
         }
         notes
     }
@@ -312,34 +315,30 @@ impl Online {
         self.client.send(&ClientMsg::Chat(text.to_string()));
     }
 
-    /// Where creatures chirped since the last call (to play their sound).
-    pub fn take_mob_calls(&mut self) -> Vec<Vec3> {
+    /// Which creatures called since the last time, and where.
+    pub fn take_mob_calls(&mut self) -> Vec<(Kind, Vec3)> {
         std::mem::take(&mut self.mob_calls)
     }
 
     /// Hits the nearest creature on the ray within `reach`, if any: the
-    /// server applies the knock-back. Returns whether one was hit.
-    pub fn hit_mob(&mut self, origin: Vec3, dir: Vec3, reach: f32) -> bool {
-        use kbx_life::mossling::{HALF_WIDTH, HEIGHT, ray_box};
+    /// server applies the knock-back. Returns the kind that was hit.
+    pub fn hit_mob(&mut self, origin: Vec3, dir: Vec3, reach: f32) -> Option<Kind> {
         let hit = self
             .mobs
             .iter()
             .filter_map(|(&id, m)| {
-                let lo = m.shown - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH);
-                let hi = m.shown + Vec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH);
-                ray_box(origin, dir, lo, hi).filter(|&t| t <= reach).map(|t| (id, t))
+                let (lo, hi) = m.kind.bounds(m.shown);
+                ray_box(origin, dir, lo, hi).filter(|&t| t <= reach).map(|t| (id, m.kind, t))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((mob, _)) = hit {
-            self.client.send(&ClientMsg::Hit { mob, dir: [dir.x, dir.y, dir.z] });
-        }
-        hit.is_some()
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let (mob, kind, _) = hit?;
+        self.client.send(&ClientMsg::Hit { mob, dir: [dir.x, dir.y, dir.z] });
+        Some(kind)
     }
 
     pub fn mob_quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
         for m in self.mobs.values() {
-            let light = light_at(world, m.shown + Vec3::new(0.0, 0.5, 0.0));
-            push_mossling(out, m.shown, m.yaw, m.walk, m.swing, light);
+            push_creature(out, m.kind, world, m.shown, m.yaw, m.walk, m.swing);
         }
     }
 

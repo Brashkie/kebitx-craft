@@ -6,6 +6,41 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.6.0] - 2026-12-11
+
+Tres criaturas nuevas, y hasta un 17% más de FPS a ras de suelo.
+
+### Añadido
+- **Saltaduna** (arena): tímida, avanza a saltos y huye antes de que llegues.
+- **Cuernoescarcha** (nieve): grande, lanudo y lento; vuelve con su manada y no huye si le pegas.
+- **Lucerna** (de noche): vuela y brilla con luz propia, da vueltas alrededor de las lámparas y se eleva hasta perderse al amanecer.
+- Cada una tiene modelo, texturas y voz propios, generados por código, y en el multijugador las simula el servidor.
+- **Mods:** función `spawn_creature` (al final de `KbxApi`, así que los mods de la versión 1 siguen valiendo) y los sonidos de las criaturas nuevas.
+- **Tests (53 en total):** el comportamiento de cada criatura, el recorrido en ASM contra el escalar, las cajas proyectadas, y la visibilidad tras editar y descargar el mundo.
+
+### Rendimiento
+Binarios portables de la 1.5 y la 1.6, alternados (4 ejecuciones de cada uno):
+
+| | 1.5 | 1.6 | |
+|---|---:|---:|---:|
+| A ras de suelo · 1280×720 · 16 chunks | 214 FPS | 249 FPS | **+17%** |
+| A ras de suelo · 960×540 · 8 chunks | 457 FPS | 489 FPS | **+7%** |
+| Volando · 1280×720 · 16 chunks | 195 FPS | 209 FPS | **+7%** |
+| Volando · 960×540 · 8 chunks | 431 FPS | 445 FPS | **+3%** |
+
+- **Secciones tapadas:** lo que el terreno cercano oculta por completo ya no se transforma ni se rasteriza. A ras de suelo con 16 chunks son dos de cada tres secciones. La comprobación usa la profundidad de ese mismo frame, así que no falta nada de lo visible: un test compara 120 fotogramas por resolución con el render escalar, bit a bit.
+- **Recorrido de visibilidad:** de 160 a 67 µs por frame.
+
+### Competición de lenguajes
+- **Ronda 11, proyección de cajas → Rust:** ASM empezó ganando por un 44%, pero era un truco de algoritmo; al dárselo a todos, Rust AVX2 quedó por delante.
+- **Ronda 12, recorrido de visibilidad → ASM:** ×1,17 sobre el mejor Rust, ×1,25 sobre C y ×1,35 sobre Zig.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Cambiado
+- **Multijugador:** protocolo versión 4. Cliente y servidor deben ser ambos de la 1.6.
+
+---
+
 ## [1.5.0] - 2026-12-11
 
 Hasta un 24% más de FPS, y sonido en Linux.

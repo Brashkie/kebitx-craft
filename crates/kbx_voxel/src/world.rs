@@ -1,14 +1,16 @@
 //! The world: loaded columns, block access, streaming and ray picking.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use kbx_math::Vec3;
+use kbx_native::walk::{Grid, Node, START, walk};
 
 use crate::block::{AIR, Block, is_solid, is_targetable};
 use crate::fluid::FluidQueue;
-use crate::chunk::{ALL_CONNECTED, CHUNK_H, CHUNK_W, Column, SECTIONS, faces_connected};
+use crate::chunk::{ALL_CONNECTED, CHUNK_H, CHUNK_W, Column, SECTIONS};
 use crate::light::{copy_columns, new_block_buffer};
 use crate::stream::{Done, Job, Streamer};
 use crate::worldgen::WorldGen;
@@ -34,8 +36,34 @@ pub struct StreamStats {
     pub pending: usize,
 }
 
+/// Hash of column coordinates: one multiplication, instead of the standard
+/// library's keyed hash (nobody picks these keys to attack us).
+#[derive(Clone, Copy, Default)]
+pub struct ColumnHash;
+
+pub struct ColumnHasher(u64);
+
+impl BuildHasher for ColumnHash {
+    type Hasher = ColumnHasher;
+    fn build_hasher(&self) -> ColumnHasher {
+        ColumnHasher(0)
+    }
+}
+
+impl Hasher for ColumnHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_i32(b as i32));
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.0 = (self.0.rotate_left(32) ^ v as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 29
+    }
+}
+
 pub struct World {
-    pub columns: HashMap<(i32, i32), Column>,
+    pub columns: HashMap<(i32, i32), Column, ColumnHash>,
     pub generator: Arc<WorldGen>,
     streamer: Streamer,
     pending_gen: HashSet<(i32, i32)>,
@@ -57,6 +85,20 @@ pub struct World {
     /// sends them to its clients).
     pub record_changes: bool,
     changes: Vec<([i32; 3], Block)>,
+    /// Grows when a mesh changes or a column goes: `sight` is then stale.
+    mesh_version: u64,
+    sight: Option<Sight>,
+}
+
+/// What the visibility walk needs to know of the columns around the camera.
+/// Gathering it touches memory all over the world, and it seldom changes:
+/// it is kept from frame to frame.
+struct Sight {
+    /// Chunk of the camera, view distance and `mesh_version` it is for.
+    key: (i32, i32, i32, u64),
+    grid: Grid,
+    /// `grid.visited` before a walk: closed beyond the view distance.
+    closed: Vec<u8>,
 }
 
 #[inline]
@@ -71,7 +113,7 @@ impl World {
     pub fn new(seed: u32, stream_threads: usize, save_dir: Option<PathBuf>) -> World {
         let generator = Arc::new(WorldGen::new(seed));
         World {
-            columns: HashMap::new(),
+            columns: HashMap::default(),
             streamer: Streamer::new(stream_threads, Arc::clone(&generator), save_dir.clone()),
             generator,
             pending_gen: HashSet::new(),
@@ -84,6 +126,8 @@ impl World {
             headless: false,
             record_changes: false,
             changes: Vec::new(),
+            mesh_version: 0,
+            sight: None,
         }
     }
 
@@ -245,6 +289,7 @@ impl World {
                     self.pending_mesh.remove(&(x, z));
                     self.spare.push(blocks);
                     if let Some(col) = self.columns.get_mut(&(x, z)) {
+                        self.mesh_version += 1;
                         col.sections = mesh.sections;
                         col.connectivity = mesh.connectivity;
                         col.mesh_lod = mesh.lod;
@@ -264,6 +309,7 @@ impl World {
         let far: Vec<(i32, i32)> = self.columns.keys().copied().filter(|&(x, z)| dist2(x, z) > unload).collect();
         for key in far {
             let col = self.columns.remove(&key).unwrap();
+            self.mesh_version += 1;
             if col.modified && self.save_dir.is_some() {
                 self.pending_save.insert(key);
                 self.streamer.submit(Job::Save { x: key.0, z: key.1, blocks: col.blocks }, false);
@@ -353,103 +399,106 @@ impl World {
         stats
     }
 
-    /// Sections potentially visible from `eye`, roughly ordered near to far.
+    /// Filled sections potentially visible from `eye`, roughly ordered near
+    /// to far: (chunk x, chunk z, section, its column).
     ///
     /// Breadth-first walk over 16^3 sections starting at the camera's section.
     /// A section is left through face `b` only if open space connects it to
     /// the face `a` it was entered through, the walk never turns back against
     /// a direction it already moved in, and every step must be inside the
-    /// view frustum. Sealed caves behind terrain are never reached.
-    pub fn visible_sections(
-        &self,
-        eye: Vec3,
-        radius: i32,
-        in_frustum: impl Fn(Vec3, Vec3) -> bool,
-    ) -> Vec<(i32, i32, usize)> {
-        const DIRS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    /// view frustum (`planes`: normal and least distance, relative to `eye`).
+    /// Sealed caves behind terrain are never reached.
+    pub fn visible_sections(&mut self, eye: Vec3, radius: i32, planes: &[(Vec3, f32); 5]) -> Vec<(i32, i32, usize, &Column)> {
         let s = CHUNK_W as i32;
-        let (ex, ey, ez) = (eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
-        let (ccx, ccz) = (ex.div_euclid(s), ez.div_euclid(s));
-        let secs = SECTIONS as i32;
-        let aabb = |x: i32, y: i32, z: i32| {
-            let min = Vec3::new((x * s) as f32, (y * 16) as f32, (z * s) as f32);
-            (min, min + Vec3::new(16.0, 16.0, 16.0))
+        let (ccx, ccz) = ((eye.x.floor() as i32).div_euclid(s), (eye.z.floor() as i32).div_euclid(s));
+        // The grid: the view distance and a closed ring around it.
+        let side = 2 * radius + 3;
+        let (x0, z0) = (ccx - radius - 1, ccz - radius - 1);
+        let key = (ccx, ccz, radius, self.mesh_version);
+        if self.sight.as_ref().is_none_or(|s| s.key != key) {
+            self.sight = Some(self.look_around(key));
+        }
+        let Sight { grid, closed, .. } = self.sight.as_mut().unwrap();
+        grid.visited.copy_from_slice(closed);
+        // Distance of each section's farthest corner to each plane, split by
+        // axis. The limits go with y.
+        let table = |axis: usize, i: i32| -> [f32; 8] {
+            std::array::from_fn(|p| {
+                let Some(&(n, least)) = planes.get(p) else { return 0.0 };
+                let (n, lo) = (n.get(axis), (i * 16) as f32 - eye.get(axis));
+                n * if n > 0.0 { lo + 16.0 } else { lo } - if axis == 1 { least } else { 0.0 }
+            })
         };
-        let within = |x: i32, z: i32| {
-            let (dx, dz) = (x - ccx, z - ccz);
-            dx * dx + dz * dz <= radius * radius
-        };
+        grid.px = (0..side).map(|i| table(0, x0 + i)).collect();
+        grid.py = std::array::from_fn(|i| table(1, i as i32 - 1));
+        grid.pz = (0..side).map(|i| table(2, z0 + i)).collect();
 
-        // Dense visited grid over the square around the camera.
-        let side = (2 * radius + 1) as usize;
-        let mut visited = vec![false; side * side * SECTIONS];
-        let slot = |x: i32, y: i32, z: i32| {
-            (((z - ccz + radius) as usize * side) + (x - ccx + radius) as usize) * SECTIONS + y as usize
-        };
-
-        let mut out = Vec::new();
-        let mut queue = std::collections::VecDeque::new();
-        let cy = ey.div_euclid(16);
-        if (0..secs).contains(&cy) {
-            visited[slot(ccx, cy, ccz)] = true;
-            queue.push_back((ccx, cy, ccz, usize::MAX, 0u8));
+        let node = |x: i32, y: i32, z: i32, entered| Node { at: ((z * side + x) * 16 + y + 1) as u32, x: x as u8, z: z as u8, entered, dirs: 0 };
+        let cy = (eye.y.floor() as i32).div_euclid(16);
+        let mut seeds = Vec::new();
+        if (0..SECTIONS as i32).contains(&cy) {
+            seeds.push(node(radius + 1, cy, radius + 1, START));
         } else {
             // Camera above or below the world: enter through the nearest layer.
-            let layer = if cy >= secs { secs - 1 } else { 0 };
-            let from = if cy >= secs { 2 } else { 3 }; // entered via top / bottom
-            let mut start = Vec::new();
-            for z in ccz - radius..=ccz + radius {
-                for x in ccx - radius..=ccx + radius {
-                    let (min, max) = aabb(x, layer, z);
-                    if within(x, z) && in_frustum(min, max) {
-                        let (dx, dz) = (x - ccx, z - ccz);
-                        start.push((dx * dx + dz * dz, x, z));
+            let (layer, from) = if cy > 0 { (SECTIONS as i32 - 1, 2) } else { (0, 3) };
+            for z in 1..side - 1 {
+                for x in 1..side - 1 {
+                    let n = node(x, layer, z, from);
+                    let (a, b, c) = (&grid.px[x as usize], &grid.py[layer as usize + 1], &grid.pz[z as usize]);
+                    if grid.visited[n.at as usize] == 0 && (0..5).all(|p| a[p] + b[p] + c[p] >= 0.0) {
+                        seeds.push(n);
                     }
                 }
             }
-            start.sort_unstable();
-            for (_, x, z) in start {
-                visited[slot(x, layer, z)] = true;
-                queue.push_back((x, layer, z, from, 0u8));
-            }
+            seeds.sort_by_key(|n| {
+                let (dx, dz) = (n.x as i32 - radius - 1, n.z as i32 - radius - 1);
+                (dx * dx + dz * dz, dx, dz)
+            });
         }
+        for n in &seeds {
+            grid.visited[n.at as usize] = 1;
+        }
+        let found = walk(grid, &seeds);
+        let section = |n: Node| {
+            let (x, z) = (x0 + n.x as i32, z0 + n.z as i32);
+            (x, z, (n.at as usize & 15) - 1, &self.columns[&(x, z)])
+        };
+        found.into_iter().map(section).collect()
+    }
 
-        while let Some((x, y, z, entered, dirs)) = queue.pop_front() {
-            let col = self.columns.get(&(x, z));
-            let conn = match col {
-                Some(c) if c.has_mesh => c.connectivity[y as usize],
-                _ => ALL_CONNECTED, // unknown: assume open
-            };
-            if let Some(c) = col {
-                if c.sections.get(y as usize).is_some_and(|q| !q.is_empty()) {
-                    out.push((x, z, y as usize));
-                }
-            }
-            for (face, d) in DIRS.iter().enumerate() {
-                let opposite = face ^ 1;
-                if dirs & (1 << opposite) != 0 {
+    /// Gathers the connectivity and the filled sections of every column of
+    /// the view; `key` as in `Sight`.
+    fn look_around(&self, key: (i32, i32, i32, u64)) -> Sight {
+        let (ccx, ccz, radius, _) = key;
+        let side = 2 * radius + 3;
+        let cells = (side * side) as usize;
+        let mut grid = Grid {
+            side: side as usize,
+            px: Vec::new(),
+            py: [[0.0; 8]; 16],
+            pz: Vec::new(),
+            conn: vec![ALL_CONNECTED; cells * SECTIONS], // unknown: assume open
+            filled: vec![0; cells],
+            visited: vec![0; cells * 16],
+        };
+        let mut closed = vec![1; cells * 16];
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                if x * x + z * z > radius * radius {
                     continue;
                 }
-                if entered != usize::MAX && !faces_connected(conn, entered, face) {
-                    continue;
+                let i = ((z + radius + 1) * side + x + radius + 1) as usize;
+                closed[i * 16 + 1..][..SECTIONS].fill(0);
+                let Some(c) = self.columns.get(&(ccx + x, ccz + z)) else { continue };
+                if c.has_mesh {
+                    grid.conn[i * SECTIONS..][..SECTIONS].copy_from_slice(&c.connectivity);
                 }
-                let (nx, ny, nz) = (x + d[0], y + d[1], z + d[2]);
-                if !(0..secs).contains(&ny) || !within(nx, nz) {
-                    continue;
+                for (y, q) in c.sections.iter().enumerate() {
+                    grid.filled[i] |= (!q.is_empty() as u8) << y;
                 }
-                let v = slot(nx, ny, nz);
-                if visited[v] {
-                    continue;
-                }
-                let (min, max) = aabb(nx, ny, nz);
-                if !in_frustum(min, max) {
-                    continue;
-                }
-                visited[v] = true;
-                queue.push_back((nx, ny, nz, opposite, dirs | (1 << face)));
             }
         }
-        out
+        Sight { key, grid, closed }
     }
 
     /// Voxel ray traversal (Amanatides & Woo).
@@ -507,6 +556,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         panic!("streaming did not settle");
+    }
+
+    /// The kept grid is never stale: after edits and unloading, a walk gives
+    /// the same as one that gathers everything again.
+    #[test]
+    fn visibility_follows_the_world() {
+        let mut w = World::new(42, 2, None);
+        let planes = [(Vec3::ZERO, -1.0); 5]; // look everywhere
+        let eye = Vec3::new(3.5, 90.0, 3.5);
+        let look = |w: &mut World, eye: Vec3| -> Vec<(i32, i32, usize)> {
+            w.visible_sections(eye, 3, &planes).iter().map(|s| (s.0, s.1, s.2)).collect()
+        };
+        settle(&mut w, 0, 0, 3);
+        let start = look(&mut w, eye);
+        assert!(start.len() > 20, "{}", start.len());
+        assert!(start.iter().all(|&(x, z, _)| x * x + z * z <= 9));
+        assert!(w.set_block(3, 120, 3, BRICK)); // fills an empty section
+        settle(&mut w, 0, 0, 3);
+        let kept = look(&mut w, eye);
+        assert!(!start.contains(&(0, 0, 7)) && kept.contains(&(0, 0, 7)));
+        for (cx, y) in [(0, 90.0), (0, 400.0), (0, -50.0), (30, 90.0)] {
+            settle(&mut w, cx, 0, 3);
+            let eye = Vec3::new(cx as f32 * 16.0 + 3.5, y, 3.5);
+            let kept = look(&mut w, eye);
+            w.sight = None;
+            assert_eq!(kept, look(&mut w, eye), "camera at {eye:?}");
+            assert!(!kept.is_empty());
+        }
     }
 
     #[test]

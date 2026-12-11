@@ -39,11 +39,6 @@ pub struct Column {
 /// Connectivity value meaning "every face sees every other face".
 pub const ALL_CONNECTED: u64 = (1 << 36) - 1;
 
-#[inline]
-pub fn faces_connected(connectivity: u64, a: usize, b: usize) -> bool {
-    connectivity & (1 << (a * 6 + b)) != 0
-}
-
 impl Column {
     pub fn new(cx: i32, cz: i32) -> Column {
         Column {

@@ -53,6 +53,7 @@ fn main() {
         "asm/abi.h",
         "asm/crc32.S",
         "asm/scale.S",
+        "asm/walk.S",
     ] {
         println!("cargo:rerun-if-changed={}", src(p).display());
     }
@@ -88,7 +89,7 @@ fn main() {
     run(zig().args(["ar", "rcs"]).arg(&archive).args(c_sources.map(|n| obj(&format!("{n}.o")))));
 
     // Assembly (.S, preprocessed for the Win64 / System V prologues) -> archive.
-    let asm_sources = ["crc32", "scale"];
+    let asm_sources = ["crc32", "scale", "walk"];
     for name in asm_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-c", "-I"])

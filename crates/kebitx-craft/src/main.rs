@@ -20,6 +20,7 @@ use std::time::Instant;
 use kbx_jobs::JobPool;
 use kbx_math::Vec3;
 use kbx_platform::{Window, keys};
+use kbx_life::fauna::Kind;
 use kbx_render::{Camera, DrawItem, FreeQuad, Renderer, Textures};
 use kbx_voxel::block::{self, BEDROCK, HOTBAR, drop_of};
 use kbx_voxel::{CHUNK_W, World};
@@ -354,7 +355,7 @@ fn main() {
     let mut menu = menu::Menu::default();
     menu.open = cfg.demo.as_deref() == Some("menu");
     // Creatures live offline only (a server does not simulate them yet).
-    let mut herd = kbx_life::mossling::Herd::new(seed ^ 0x00C0_FFEE);
+    let mut herd = kbx_life::fauna::Herd::new(seed ^ 0x00C0_FFEE);
     let mut was_captured = false;
 
     // Initial world load around the spawn point.
@@ -406,7 +407,7 @@ fn main() {
         player.flying = true;
         cam.yaw = v[3];
         cam.pitch = v[4];
-    } else if bench {
+    } else if bench && cfg.demo.is_none() {
         player.flying = true;
         player.pos.y += 20.0;
     }
@@ -419,14 +420,17 @@ fn main() {
         setup_demo(demo, &mut world, &cam, &mut inv, &mut entities, &mut ui);
     }
     if cfg.demo.as_deref() == Some("creatures") {
-        // A herd on the grass in front of the camera.
+        // Two of each kind on the ground in front of the camera.
         let f = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
         let r = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
-        for (a, b) in [(5.0, -1.5), (6.0, 1.0), (7.5, -0.5), (8.0, 2.5), (9.5, 0.5), (6.5, 3.5)] {
+        let spots = [(5.6, -3.4), (7.2, -4.6), (5.0, 2.0), (5.6, 2.6), (6.0, -0.8), (9.5, -4.5), (4.0, -1.0), (6.5, 2.0)];
+        for (i, (a, b)) in spots.into_iter().enumerate() {
             let p = cam.pos + f * a + r * b;
-            herd.spawn_at(&world, p.x.floor() as i32, p.z.floor() as i32);
+            if let Some(id) = herd.place(Kind::ALL[i / 2], &world, p.x.floor() as i32, p.z.floor() as i32) {
+                herd.face(id, cam.pos - r * 2.0);
+            }
         }
-        println!("demo: {} mosslings", herd.mobs.len());
+        println!("demo: {} creatures", herd.mobs.len());
     }
     let mut keys = Keys { prev: [false; 256], cur: [false; 256], masked: false };
     let mut stats = FrameStats::new(2000);
@@ -436,7 +440,7 @@ fn main() {
     let mut fluid_timer = 0.0f32;
     let mut autosave_timer = 0.0f32;
     let mut frame = 0usize;
-    let mut phase = [0.0f64; 7];
+    let mut phase = [0.0f64; 9];
     let mut last = Instant::now();
 
     let save_everything = |world: &mut World, player: &Player, cam: &Camera, inv: &Inventory, time: f32| {
@@ -683,7 +687,7 @@ fn main() {
         };
         if ui.open || menu.open || (bench && cfg.view.is_some()) {
             input = MoveInput::NONE;
-        } else if bench {
+        } else if bench && cfg.demo.is_none() {
             cam.yaw = frame as f32 * 0.004;
             cam.pitch = -0.25;
             input = MoveInput { wish: Vec3::new(1.0, 0.0, 0.3), ..MoveInput::NONE };
@@ -699,16 +703,16 @@ fn main() {
         );
         sfx.player(&player, below, dt);
         // Creatures: simulated here offline, by the server online.
-        let calls: Vec<Vec3> = match &mut online {
+        let calls: Vec<(Kind, Vec3)> = match &mut online {
             None => {
-                let daylight = kbx_life::mossling::daylight(time_of_day);
+                let daylight = kbx_life::fauna::daylight(time_of_day);
                 let ids = herd.update(&world, &[player.pos], daylight, dt);
-                ids.iter().filter_map(|&id| herd.get(id)).map(|m| m.pos).collect()
+                ids.iter().filter_map(|&id| herd.get(id)).map(|m| (m.kind, m.pos)).collect()
             }
             Some(o) => o.take_mob_calls(),
         };
-        for p in calls {
-            sfx.play_at(kbx_audio::Sound::Critter, p, player.eye(), cam.yaw);
+        for (kind, p) in calls {
+            sfx.play_at(creature::call_of(kind), p, player.eye(), cam.yaw);
         }
 
         cooldown -= dt;
@@ -722,13 +726,16 @@ fn main() {
                     let c = Vec3::new(h.block[0] as f32 + 0.5, h.block[1] as f32 + 0.5, h.block[2] as f32 + 0.5);
                     ((c - cam.pos).length() - 0.5).min(4.5)
                 });
-                let mob_hit = breaking
-                    && match &mut online {
-                        None => herd.pick(cam.pos, cam.forward(), reach).is_some_and(|(id, _)| herd.knock(id, cam.forward(), cam.pos)),
-                        Some(o) => o.hit_mob(cam.pos, cam.forward(), reach),
-                    };
-                if mob_hit {
-                    sfx.play(kbx_audio::Sound::Critter, 1.0); // knocked back; no block broken this click
+                let mob_hit = match &mut online {
+                    _ if !breaking => None,
+                    None => herd.pick(cam.pos, cam.forward(), reach).and_then(|(id, _)| {
+                        herd.knock(id, cam.forward(), cam.pos);
+                        herd.get(id).map(|m| m.kind)
+                    }),
+                    Some(o) => o.hit_mob(cam.pos, cam.forward(), reach),
+                };
+                if let Some(kind) = mob_hit {
+                    sfx.play(creature::call_of(kind), 1.0); // knocked back; no block broken this click
                 } else if let Some(hit) = block_hit {
                     let [x, y, z] = hit.block;
                     let target = world.get_block(x, y, z);
@@ -831,12 +838,10 @@ fn main() {
             o.quads(&world, &mut free_quads);
         }
         {
-            let frustum = renderer.frustum(&cam);
-            let visible = world.visible_sections(cam.pos, cfg.distance, |min, max| frustum.aabb_visible(min, max));
+            let visible = world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
             let items: Vec<DrawItem> = visible
                 .iter()
-                .map(|&(cx, cz, sy)| {
-                    let col = &world.columns[&(cx, cz)];
+                .map(|&(cx, cz, sy, col)| {
                     let min = Vec3::new((cx * CHUNK_W as i32) as f32, (sy * 16) as f32, (cz * CHUNK_W as i32) as f32);
                     DrawItem {
                         quads: &col.sections[sy],
@@ -923,6 +928,8 @@ fn main() {
                 phase[4] += renderer.stats.quads as f64;
                 phase[5] += renderer.stats.geometry_ms as f64;
                 phase[6] += renderer.stats.raster_ms as f64;
+                phase[7] += renderer.stats.items_visible as f64;
+                phase[8] += renderer.stats.items_hidden as f64;
             }
             if frame >= n + 60 {
                 print_bench(&cfg, n, &bench_stats, &phase, &world);
@@ -988,7 +995,7 @@ fn setup_demo(demo: &str, world: &mut World, cam: &Camera, inv: &mut Inventory, 
     }
 }
 
-fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 7], world: &World) {
+fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 9], world: &World) {
     let s = bench_stats.summary();
     println!(
         "BENCH {} frames @ {}x{} dist {}: avg {:.1} FPS ({:.2} ms) | 1% low {:.1} | 0.1% low {:.1} | worst {:.2} ms",
@@ -1005,7 +1012,13 @@ fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 7
         phase[3] / n as f64,
         world_quads
     );
-    println!("  render split: geometry {:.2} ms | raster {:.2} ms", phase[5] / n as f64, phase[6] / n as f64);
+    println!(
+        "  render split: geometry {:.2} ms | raster {:.2} ms | {:.0} sections, {:.0} hidden",
+        phase[5] / n as f64,
+        phase[6] / n as f64,
+        phase[7] / n as f64,
+        phase[8] / n as f64
+    );
     let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
     let blocks_bytes = world.columns.len() * kbx_voxel::chunk::COLUMN_VOLUME;
     let mesh_bytes = world_quads * size_of::<kbx_voxel::Quad>();

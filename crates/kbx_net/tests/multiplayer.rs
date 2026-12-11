@@ -39,7 +39,7 @@ fn two_players_share_a_world() {
         .find_map(|k| {
             let (x, z) = (spawn[0] as i32 + 2 + k % 5, spawn[2] as i32 + k / 5);
             let world = &server.world;
-            server.herd.spawn_at(world, x, z).then(|| server.herd.mobs.last().unwrap().id)
+            server.herd.spawn_at(world, x, z)
         })
         .expect("grass near the spawn");
     let stop = Arc::new(AtomicBool::new(false));
@@ -63,7 +63,7 @@ fn two_players_share_a_world() {
     // A sees the creature, hits it (within reach), and the server confirms:
     // the creature is flagged as chirping.
     let mob_pos = wait(&mut a, "creature", |m| match m {
-        ServerMsg::Mobs(list) => list.iter().find(|e| e.0 == mob).map(|e| e.1),
+        ServerMsg::Mobs(list) => list.iter().find(|e| e.0 == mob).map(|e| e.2),
         _ => None,
     });
     let eye = [spawn[0], spawn[1] + 1.62, spawn[2]];
@@ -71,7 +71,7 @@ fn two_players_share_a_world() {
     a.send(&ClientMsg::Hit { mob, dir });
     a.flush();
     wait(&mut a, "hit confirmed", |m| match m {
-        ServerMsg::Mobs(list) => list.iter().any(|e| e.0 == mob && e.3 & 1 != 0).then_some(()),
+        ServerMsg::Mobs(list) => list.iter().any(|e| e.0 == mob && e.4 & 1 != 0).then_some(()),
         _ => None,
     });
 

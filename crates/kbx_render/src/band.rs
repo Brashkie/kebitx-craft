@@ -11,9 +11,11 @@
 //! never steadily; Zig lost for lack of masked loads and stores).
 
 use std::arch::x86_64::*;
+use std::ops::RangeInclusive;
 
 use kbx_native::geom::{Tri, Vert};
 
+use crate::cull::BoxRect;
 use crate::texture::TEX_STRIDE;
 
 /// The band's buffers (rows `y_lo..y_hi`) and the frame's constants.
@@ -63,6 +65,45 @@ unsafe fn tile_depth(c: &Band, tx: u32, ty: u32) -> f32 {
     }
 }
 
+/// Whether the part of a box inside this band is behind what is drawn.
+///
+/// # Safety
+/// As `draw`; the box must touch the band and lie inside the screen.
+#[target_feature(enable = "avx2")]
+pub unsafe fn hidden(c: &Band, r: &BoxRect) -> bool {
+    let first = c.y_lo / 8;
+    let ty0 = (r.ty0 as u32).max(first) - first;
+    let ty1 = (r.ty1 as u32).min((c.y_hi - 1) / 8) - first;
+    unsafe { tiles_hide(c, r.nearest, r.tx0 as u32..=r.tx1 as u32, ty0..=ty1) }
+}
+
+/// Whether every tile of a range is nearer than `nearest` (1/z). Depths only
+/// grow, so an old minimum is safe; it is recomputed only if it matters.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn tiles_hide(c: &Band, nearest: f32, txs: RangeInclusive<u32>, tys: RangeInclusive<u32>) -> bool {
+    let tiles_x = c.width.div_ceil(8);
+    for ty in tys {
+        for tx in txs.clone() {
+            let k = (ty * tiles_x + tx) as usize;
+            unsafe {
+                if nearest <= *c.tile_min.add(k) {
+                    continue;
+                }
+                if *c.tile_dirty.add(k) != 0 {
+                    *c.tile_dirty.add(k) = 0;
+                    *c.tile_min.add(k) = tile_depth(c, tx, ty);
+                    if nearest <= *c.tile_min.add(k) {
+                        continue;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+    true
+}
+
 /// Draws `tris[i]` for every `i` in `idx`, in order.
 ///
 /// # Safety
@@ -106,29 +147,11 @@ pub unsafe fn draw(c: &Band, tris: &[Tri], idx: &[u32]) {
 
             // Hidden behind what is already drawn? 1/z is linear on the
             // screen, so no pixel is nearer than the nearest corner (plus a
-            // margin for rounding). Depths only grow: an old minimum is safe.
+            // margin for rounding).
             let nearest = a.iw.max(b.iw).max(d.iw) * 1.001;
             let (tx0, tx1) = (x0 / 8, fx1 as u32 / 8);
             let (ty0, ty1) = ((y0 - c.y_lo) / 8, (y1 - c.y_lo) / 8);
-            let mut hidden = true;
-            'test: for ty in ty0..=ty1 {
-                for tx in tx0..=tx1 {
-                    let k = (ty * tiles_x + tx) as usize;
-                    if nearest <= *c.tile_min.add(k) {
-                        continue;
-                    }
-                    if *c.tile_dirty.add(k) != 0 {
-                        *c.tile_dirty.add(k) = 0;
-                        *c.tile_min.add(k) = tile_depth(c, tx, ty);
-                        if nearest <= *c.tile_min.add(k) {
-                            continue;
-                        }
-                    }
-                    hidden = false;
-                    break 'test;
-                }
-            }
-            if hidden {
+            if tiles_hide(c, nearest, tx0..=tx1, ty0..=ty1) {
                 continue;
             }
             let mut area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);

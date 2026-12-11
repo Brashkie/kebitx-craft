@@ -400,6 +400,80 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 col(add((230, 214, 170), (grain(x, y, s) * 5.0) as i32))
             }
         }
+        // Dunehopper: warm sand with a darker back, pale belly.
+        HOPPER_FUR => {
+            let g = (grain(x, y, s) * 9.0) as i32;
+            match slot {
+                Slot::Top => col(add(mix((176, 118, 66), (214, 164, 104), vnoise(x, y, 4, s)), g)),
+                Slot::Bottom => col(add((246, 230, 200), g / 2)),
+                Slot::Side => {
+                    let t = (y as f32 / 11.0).powi(2);
+                    col(add(if y > 11 { (246, 230, 200) } else { mix((188, 130, 76), (226, 182, 122), t) }, g))
+                }
+            }
+        }
+        HOPPER_FACE => {
+            // Wide dark eyes low on the head, pale muzzle, small dark nose.
+            let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            if d(3.2, 6.4) < 0.9 || d(12.2, 6.4) < 0.9 {
+                rgb(252, 248, 238)
+            } else if d(3.5, 7.5) < 2.5 || d(12.5, 7.5) < 2.5 {
+                rgb(38, 24, 22)
+            } else if d(8.0, 10.5) < 1.3 {
+                rgb(92, 48, 44)
+            } else if d(8.0, 12.5) < 4.0 {
+                col(add((246, 230, 200), (grain(x, y, s) * 5.0) as i32))
+            } else {
+                col(add((214, 164, 104), (grain(x, y, s) * 9.0) as i32))
+            }
+        }
+        // Frosthorn: long blue-grey wool in hanging locks, frosted on top.
+        HORN_WOOL => {
+            let lock = ((x as f32 * 1.3 + (y as f32 * 0.5).sin()).sin() * 11.0) as i32;
+            let g = lock + (grain(x, y, s) * 10.0) as i32;
+            match slot {
+                Slot::Top => col(add(mix((214, 226, 238), (150, 168, 190), vnoise(x, y, 4, s)), g / 2)),
+                Slot::Bottom => col(add((74, 86, 108), g / 2)),
+                Slot::Side => col(add(mix((176, 194, 214), (92, 108, 134), y as f32 / 15.0), g)),
+            }
+        }
+        HORN_FACE => {
+            // Small calm eyes, a broad muzzle with nostrils, frosty brow.
+            let eye = (6..8).contains(&y) && ((2..4).contains(&x) || (12..14).contains(&x));
+            let nostril = y == 12 && (x == 6 || x == 9);
+            if eye {
+                if y == 6 { rgb(230, 236, 244) } else { rgb(26, 30, 44) }
+            } else if nostril {
+                rgb(52, 44, 52)
+            } else if y >= 9 && (4..12).contains(&x) {
+                col(add((128, 112, 116), (grain(x, y, s) * 6.0) as i32))
+            } else {
+                col(add(mix((206, 220, 234), (120, 138, 164), y as f32 / 12.0), (grain(x, y, s) * 12.0) as i32))
+            }
+        }
+        HORN => {
+            let ring = if (x + y) % 5 == 0 { -34 } else { 0 };
+            col(add(mix((236, 226, 200), (176, 160, 134), y as f32 / 15.0), ring + (grain(x, y, s) * 6.0) as i32))
+        }
+        // Glimmer: an amber lantern with a bright core; veined wings.
+        GLIMMER => {
+            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+            match slot {
+                Slot::Side => col(mix((255, 250, 214), (250, 176, 78), d / 9.0)),
+                _ => col(add((122, 84, 60), (grain(x, y, s) * 10.0) as i32)),
+            }
+        }
+        GLIMMER_WING => {
+            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+            let vein = x == y || x + y == 15 || (6.0..7.2).contains(&d);
+            if d > 7.8 || !vein && (x + y) % 2 == 0 {
+                TRANSPARENT
+            } else if vein {
+                rgb(255, 222, 160)
+            } else {
+                rgb(196, 224, 232)
+            }
+        }
         _ => rgb(255, 0, 255),
     }
 }

@@ -136,6 +136,7 @@ pub fn push_box(out: &mut Vec<FreeQuad>, centre: Vec3, half: [f32; 3], axes: [Ve
             tex: tex[k],
             shade,
             light,
+            glow: 0.0,
         });
     }
 }

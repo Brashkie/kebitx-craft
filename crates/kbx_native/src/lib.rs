@@ -329,3 +329,192 @@ pub mod geom {
         }
     }
 }
+
+/// Which sections can be seen: a breadth-first walk through open space
+/// (x86-64 assembly, round 12 winner: x1.17 over the best Rust).
+pub mod walk {
+    /// Marks the node the walk starts from: entered through no face.
+    pub const START: u8 = 7;
+
+    /// A section reached by the walk.
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy, Default, Debug, PartialEq)]
+    pub struct Node {
+        /// `(z * side + x) * 16 + y + 1`.
+        pub at: u32,
+        pub x: u8,
+        pub z: u8,
+        /// Face it was entered through (+X, -X, +Y, -Y, +Z, -Z), or `START`.
+        pub entered: u8,
+        /// Bit per direction moved in so far.
+        pub dirs: u8,
+    }
+
+    /// The grid: `side * side` columns of 8 sections. Its outer ring of
+    /// columns must be marked in `visited`.
+    pub struct Grid {
+        pub side: usize,
+        /// Signed distance to the five frustum planes, split by axis (lanes
+        /// 5-7 stay 0): a section is out if `px[x] + py[y + 1] + pz[z]` is
+        /// negative for any.
+        pub px: Vec<[f32; 8]>,
+        pub py: [[f32; 8]; 16],
+        pub pz: Vec<[f32; 8]>,
+        /// Per section: bit `a * 6 + b` if open space joins faces a and b.
+        pub conn: Vec<u64>,
+        /// Per column: bit per section worth returning.
+        pub filled: Vec<u8>,
+        /// Per cell (16 per column, sections at 1..=8): not to be entered.
+        pub visited: Vec<u8>,
+    }
+
+    #[repr(C)]
+    struct Raw {
+        px: *const [f32; 8],
+        py: *const [f32; 8],
+        pz: *const [f32; 8],
+        conn: *const u64,
+        filled: *const u8,
+        visited: *mut u8,
+        queue: *mut Node,
+        out: *mut Node,
+        side: u32,
+        count: u32,
+    }
+
+    unsafe extern "C" {
+        fn kbx_asm_walk(w: *const Raw) -> usize;
+    }
+
+    /// Walks from `seeds` (already marked in `visited`) and returns the
+    /// filled sections reached, in the order they were.
+    pub fn walk(g: &mut Grid, seeds: &[Node]) -> Vec<Node> {
+        use std::arch::is_x86_feature_detected as has;
+        let simd = has!("avx") && has!("bmi1") && has!("bmi2");
+        walk_with(g, seeds, simd)
+    }
+
+    fn walk_with(g: &mut Grid, seeds: &[Node], simd: bool) -> Vec<Node> {
+        let (s, cols) = (g.side, g.side * g.side);
+        assert!((3..=256).contains(&s) && g.px.len() == s && g.pz.len() == s);
+        assert!(g.conn.len() == cols * 8 && g.filled.len() == cols && g.visited.len() == cols * 16);
+        // The walk cannot leave the grid: its border is closed on every side.
+        for c in 0..cols {
+            let (x, z) = (c % s, c / s);
+            let v = &mut g.visited[c * 16..][..16];
+            if x == 0 || z == 0 || x == s - 1 || z == s - 1 {
+                v.fill(1);
+            }
+            (v[0], v[9]) = (1, 1);
+        }
+        for n in seeds {
+            let (x, z, y) = (n.x as usize, n.z as usize, n.at as usize & 15);
+            assert!((1..s - 1).contains(&x) && (1..s - 1).contains(&z) && (1..=8).contains(&y));
+            assert!(n.at as usize >> 4 == z * s + x && n.entered < 8 && n.entered != 6);
+        }
+        // Each section enters the queue once, plus one slot of scratch.
+        let room = seeds.len() + cols * 8 + 1;
+        let (mut queue, mut out) = (Vec::with_capacity(room), Vec::with_capacity(room));
+        queue.extend_from_slice(seeds);
+        if !simd {
+            walk_scalar(g, &mut queue, &mut out);
+            return out;
+        }
+        let raw = Raw {
+            px: g.px.as_ptr(),
+            py: g.py.as_ptr(),
+            pz: g.pz.as_ptr(),
+            conn: g.conn.as_ptr(),
+            filled: g.filled.as_ptr(),
+            visited: g.visited.as_mut_ptr(),
+            queue: queue.as_mut_ptr(),
+            out: out.as_mut_ptr(),
+            side: s as u32,
+            count: seeds.len() as u32,
+        };
+        // SAFETY: the sizes were checked above, the closed border keeps every
+        // index inside the arrays, and the queue and `out` have room for all.
+        unsafe {
+            let n = kbx_asm_walk(&raw);
+            out.set_len(n);
+        }
+        out
+    }
+
+    /// The same walk for CPUs without AVX or BMI.
+    fn walk_scalar(g: &mut Grid, queue: &mut Vec<Node>, out: &mut Vec<Node>) {
+        let s = g.side as i32;
+        let mut head = 0;
+        while let Some(&n) = queue.get(head) {
+            head += 1;
+            let (col, y) = (n.at as usize >> 4, (n.at as usize & 15) - 1);
+            if g.filled[col] >> y & 1 != 0 {
+                out.push(n);
+            }
+            for (f, (dx, dy, dz)) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].into_iter().enumerate() {
+                let back = n.dirs >> (f ^ 1) & 1 != 0;
+                let joined = n.entered == START || g.conn[col * 8 + y] >> (n.entered as usize * 6 + f) & 1 != 0;
+                if back || !joined {
+                    continue;
+                }
+                let at = (n.at as i32 + ((dz * s + dx) * 16 + dy)) as u32;
+                if std::mem::replace(&mut g.visited[at as usize], 1) != 0 {
+                    continue;
+                }
+                let (x, z) = ((n.x as i32 + dx) as u8, (n.z as i32 + dz) as u8);
+                let (a, b, c) = (&g.px[x as usize], &g.py[at as usize & 15], &g.pz[z as usize]);
+                if (0..5).all(|p| a[p] + b[p] + c[p] >= 0.0) {
+                    queue.push(Node { at, x, z, entered: f as u8 ^ 1, dirs: n.dirs | 1 << f });
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn assembly_walk_matches_scalar() {
+            let mut r = 0x1234_5678_9ABC_DEF1u64;
+            let mut rand = move || {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                r >> 8
+            };
+            let mut reached = 0;
+            for side in [3usize, 4, 19, 67] {
+                for k in 0..30 {
+                    let mut lanes = |scale: f32| -> [f32; 8] {
+                        std::array::from_fn(|p| if p < 5 { (rand() % 1000) as f32 * scale - 60.0 } else { 0.0 })
+                    };
+                    let mut g = Grid {
+                        side,
+                        px: (0..side).map(|_| lanes(0.5)).collect(),
+                        py: std::array::from_fn(|_| lanes(0.5)),
+                        pz: (0..side).map(|_| lanes(0.5)).collect(),
+                        conn: Vec::new(),
+                        filled: Vec::new(),
+                        visited: Vec::new(),
+                    };
+                    g.conn = (0..side * side * 8).map(|_| rand() | rand()).collect();
+                    g.filled = (0..side * side).map(|_| rand() as u8).collect();
+                    g.visited = (0..side * side * 16).map(|_| (rand() % 9 == 0) as u8).collect();
+                    let c = side / 2;
+                    let seeds: Vec<Node> = (1..=1 + k % 3)
+                        .map(|y| Node { at: ((c * side + c) * 16 + y) as u32, x: c as u8, z: c as u8, entered: [START, 2, 5][k % 3], dirs: 0 })
+                        .collect();
+                    seeds.iter().for_each(|n| g.visited[n.at as usize] = 1);
+                    let before = g.visited.clone();
+                    let a = walk(&mut g, &seeds);
+                    let after = std::mem::replace(&mut g.visited, before);
+                    let b = walk_with(&mut g, &seeds, false);
+                    assert!(a == b && after == g.visited, "side {side}, case {k}");
+                    reached += a.len();
+                }
+            }
+            assert!(reached > 1000, "not exercised: {reached}");
+        }
+    }
+}

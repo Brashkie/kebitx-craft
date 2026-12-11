@@ -31,7 +31,12 @@ enum {
 };
 
 /* Sounds for play_sound. */
-enum { KBX_SOUND_PICKUP = 0, KBX_SOUND_CLICK = 1, KBX_SOUND_SPLASH = 2, KBX_SOUND_CHAT = 3, KBX_SOUND_CRITTER = 4 };
+enum { KBX_SOUND_PICKUP = 0, KBX_SOUND_CLICK = 1, KBX_SOUND_SPLASH = 2, KBX_SOUND_CHAT = 3,
+    /* The calls of the creatures; 5 to 7 are silent before 1.6. */
+    KBX_SOUND_CRITTER = 4, KBX_SOUND_YIP = 5, KBX_SOUND_HORN = 6, KBX_SOUND_CHIME = 7 };
+
+/* Creatures for spawn_creature. */
+enum { KBX_MOSSLING = 0, KBX_DUNEHOPPER = 1, KBX_FROSTHORN = 2, KBX_GLIMMER = 3 };
 
 /* What the game offers. Pass `ctx` as the first argument of every function.
  * New functions are only ever added at the end: check `size` before using
@@ -67,6 +72,12 @@ typedef struct KbxApi {
     /* A mossling on the grass at (x, z): 1 if it could be placed. */
     int32_t (*spawn_mossling)(void *ctx, int32_t x, int32_t z);
     void (*play_sound)(void *ctx, int32_t sound);
+
+    /* Since 1.6: check `size >= offsetof(KbxApi, spawn_creature) + 8` first
+     * if the mod must also run on older versions.
+     * A creature on the surface at (x, z), whatever the ground is: 1 if it
+     * could be placed. Glimmers leave by day. */
+    int32_t (*spawn_creature)(void *ctx, int32_t kind, int32_t x, int32_t z);
 } KbxApi;
 
 /* What a mod provides. Callbacks may be null. */

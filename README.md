@@ -19,14 +19,14 @@
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.5.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.6.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
 
 <img src="docs/images/hero.png" alt="Paisaje de Kebitx Craft renderizado solo con la CPU" width="100%">
 
-<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~165 FPS en un i5-10400.</sub>
+<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~210 FPS en un i5-10400.</sub>
 
 </div>
 
@@ -41,7 +41,7 @@ No es una versión "mejorada" de otro juego. Es una **arquitectura propia** pens
 <table>
 <tr>
 <td align="center" width="33%"><h3>0</h3>crates externos<br><sub>solo <code>std</code> + FFI propia al SO</sub></td>
-<td align="center" width="33%"><h3>~390 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~200</sub></td>
+<td align="center" width="33%"><h3>~445 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~220</sub></td>
 <td align="center" width="33%"><h3>51 MB</h3>RAM del proceso<br><sub>quads de 16 bytes</sub></td>
 </tr>
 </table>
@@ -66,17 +66,25 @@ Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de pu
 
 ## 🌿 Vida y sonido
 
-<img src="docs/images/creatures.png" alt="Una manada de musguitos paseando por la pradera" width="100%">
+<img src="docs/images/creatures.png" alt="Las cuatro criaturas de Kebitx: musguito, cuernoescarchas, saltadunas y lucernas" width="100%">
 
-**Los musguitos (*mosslings*)** son criaturas originales de Kebitx: redondos, con el lomo de musgo, la barriga crema, ojos grandes y un brote de hoja en la cabeza.
-- Aparecen en grupos sobre la hierba durante el día y desaparecen lejos del jugador.
-- Pasean, suben escalones de un salto y no se meten en el agua ni se tiran por precipicios.
-- Si te acercas, te miran. Si les pegas, saltan hacia atrás y huyen piando.
+**Cuatro criaturas originales**, todas pacíficas. Cada una vive en su terreno y tiene su carácter:
+
+| | Criatura | Dónde | Cómo es |
+|:-:|---|---|---|
+| 🌿 | **Musguito** (*mossling*) | Hierba, de día | Curioso: si te acercas, te mira. Si le pegas, huye piando. |
+| 🏜️ | **Saltaduna** (*dunehopper*) | Arena, de día | Tímida: avanza a saltos y escapa antes de que llegues. |
+| ❄️ | **Cuernoescarcha** (*frosthorn*) | Nieve, de día | Grande, lanudo y lento: vuelve con su manada y no huye si le pegas. |
+| 🏮 | **Lucerna** (*glimmer*) | Hierba y árboles, de noche | Vuela y brilla con luz propia; acude a las lámparas y se va al amanecer. |
+
+<img src="docs/images/night.png" alt="Lucernas brillando sobre la pradera de noche" width="100%">
+
+- Las de tierra suben escalones, no se meten en el agua ni se tiran por precipicios.
 - Usan la misma física de colisiones que el jugador y se dibujan con cajas animadas, como los avatares.
 - **En el multijugador las simula el servidor** para todos: cada jugador recibe las que tiene cerca 10 veces por segundo, suavizadas entre actualizaciones. Los golpes se validan por alcance en el servidor.
 
 **El sonido se sintetiza entero por código al arrancar**: no hay ni un solo archivo de audio en el proyecto.
-- Cada material (piedra, tierra, arena, madera, cristal, hojas y nieve) tiene su sonido al romper, al colocar y al pisarlo. Hay además chapoteo, recoger objetos, clic, aviso de chat y el canto de los musguitos.
+- Cada material (piedra, tierra, arena, madera, cristal, hojas y nieve) tiene su sonido al romper, al colocar y al pisarlo. Hay además chapoteo, recoger objetos, clic, aviso de chat y la voz de cada criatura.
 - Se combinan ruido filtrado, envolventes y osciladores, con 3 variantes por sonido para que no se repitan.
 - Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola: `winmm.dll` con FFI propia en Windows, y el protocolo de PulseAudio (que también habla PipeWire) por su socket en Linux, sin `libpulse`. Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
 - `--sound-test sonidos.wav` escribe todos los sonidos a un WAV para escucharlos sin jugar.
@@ -98,7 +106,7 @@ Un mod es una biblioteca nativa con una interfaz C, así que se escribe en **cua
 static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); }
 ```
 
-Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos y cambiar la hora. Se copian en la carpeta `mods` y funcionan en mundos locales.
+Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y hacer aparecer criaturas. Se copian en la carpeta `mods` y funcionan en mundos locales.
 
 📄 Guía, ejemplos e instrucciones en **[modding/README.md](modding/README.md)**.
 
@@ -174,6 +182,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Nubes · mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% / sin ganador estable |
 | Geometría del render | 🔧 **C** | ×2,3 sobre el Rust anterior, ×1,2 sobre Rust SSE, ×1,09 sobre Zig |
 | Luz por vértice y AO | ⚡ **Zig** | ×1,2 sobre Rust; C muy cerca |
+| Recorrido de visibilidad | ⚙️ **ASM** (AVX + BMI) | ×1,17 sobre el mejor Rust, ×1,25 sobre C, ×1,35 sobre Zig |
+| Proyección de secciones | 🦀 **Rust** AVX2 | ×1,08 sobre ASM, ×1,13 sobre C, ×2,5 sobre Zig |
 | Escalador de ventana (Linux) | ⚙️ **ASM** (`vpermd`) | ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar |
 | Compresión RLE | 🦀 **Rust** | empate con C, Zig y ASM AVX2; ×4,3 sobre la versión anterior |
 | Greedy meshing | 🦀 **Rust** | empate con C; luego binary meshing ×2,4 en el propio Rust |
@@ -197,7 +207,7 @@ flowchart LR
 
     subgraph Frame["🖥️ Cada frame (todos los núcleos)"]
         direction TB
-        VIS["Cave culling<br/>BFS de secciones"] --> GEO["Geometría<br/>culling · clip · binning"]
+        VIS["Cave culling<br/>⚙️ ASM: BFS de secciones"] --> GEO["Geometría 🔧 C<br/>culling · clip · binning"]
         GEO --> RAS["Rasterizado por franjas<br/>🦀 AVX2 · luz de color · mipmaps · niebla"]
         RAS --> POST["Agua translúcida · nubes<br/>gradación 🔧 C y viñeta"]
         POST --> WIN["Ventana<br/>Win32 (FFI) · X11 (socket)"]
@@ -211,7 +221,7 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación) y **ASM** (CRC-32, escalador), todos compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación) y **ASM** (visibilidad, CRC-32, escalador), todos compilados con el toolchain de Zig |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm` y protocolo PulseAudio propio |
@@ -250,6 +260,7 @@ flowchart LR
 - **Mipmapping** por píxel.
 - **Luz de color:** cada vértice lleva su luz de cielo y de bloque por separado, y el color final se mezcla por píxel con los colores del sol, del cielo y de las lámparas de esa hora.
 - **Descarte por profundidad gruesa:** tres de cada cuatro triángulos quedan tapados; un mínimo por bloque de 8×8 píxeles los elimina sin prepararlos.
+- **Secciones tapadas:** lo que el terreno ocultaba en el frame anterior se aplaza; cada franja comprueba al final que sigue oculto, con la profundidad de ese mismo frame, y ni se transforma.
 - Por franja: opacos → agua con mezcla alfa → nubes sobre los píxeles de cielo → gradación de color.
 
 **Agua**
@@ -271,10 +282,10 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 | Configuración | FPS medio | 1% low | 0.1% low | RAM | Carga inicial |
 |---|---:|---:|---:|---:|---:|
-| 960×540 · 8 chunks | **~390** | ~200 | ~175 | 51 MB | 86 ms |
-| 1280×720 · 16 chunks | **~165** | ~110 | ~105 | 96 MB | 292 ms |
+| 960×540 · 8 chunks | **~445** | ~220 | ~200 | 67 MB | 93 ms |
+| 1280×720 · 16 chunks | **~210** | ~137 | ~130 | 110 MB | 322 ms |
 
-<sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds --no-grading</code> se recupera el ~10% que cuesta la identidad visual (~430 FPS a 960×540).</sub>
+<sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds --no-grading</code> se recupera el ~12% que cuesta la identidad visual (~500 FPS a 960×540).</sub>
 
 <details>
 <summary><b>📈 Evolución por versión</b></summary>
@@ -298,6 +309,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.3 | = 1.2 | = 1.2 | Linux, ronda 7 (luz por vértice en Zig), ronda 8 (escalador en ASM) |
 | 1.4 | +3,5–4,5% | +2,7% | Ronda 9 (geometría en C), API de mods |
 | 1.5 | **+14%** | **+24%** | Ronda 10 (descarte por profundidad gruesa), sonido en Linux |
+| 1.6 | +3% (suelo: **+7%**) | +7% (suelo: **+17%**) | Rondas 11 y 12 (secciones tapadas, visibilidad en ASM), tres criaturas |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -323,7 +335,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 47 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 53 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -369,7 +381,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--bench N` | Benchmark reproducible de N frames (no guarda, salvo que se pase `--world`) |
 | `--shot FILE.png` | Con `--bench`, captura del último frame |
 | `--view X,Y,Z,YAW,PITCH` | Cámara fija |
-| `--demo world\|ui\|chat\|menu\|creatures` | Escena de muestra: agua y objetos, crafteo, chat, menú o una manada de musguitos |
+| `--demo world\|ui\|chat\|menu\|creatures` | Escena de muestra: agua y objetos, crafteo, chat, menú o las criaturas |
 
 </details>
 
@@ -392,8 +404,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.3**: Linux con X11 directo por socket, sin `libX11`; ronda 7 (luz por vértice en Zig) y ronda 8 (escalador en ASM)
 - [x] **1.4**: API de mods en C, Zig, Rust y ASM; ronda 9 (geometría del render en C, ×2,3)
 - [x] **1.5**: Sonido en Linux sin `libpulse`; ronda 10 (descarte por profundidad gruesa, hasta +24% de FPS)
-- [ ] **1.6**: Más fauna; ronda 11 (descartar secciones tapadas antes de la geometría)
-- [ ] **Más adelante**: mods en el servidor dedicado
+- [x] **1.6**: Saltadunas, cuernoescarchas y lucernas; ronda 11 (secciones tapadas) y ronda 12 (visibilidad en ASM), hasta +17% de FPS
+- [ ] **1.7**: Mods en el servidor dedicado; ronda 13 (agua translúcida)
 
 ---
 

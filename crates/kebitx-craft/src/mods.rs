@@ -6,11 +6,11 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 
 use kbx_audio::Sound;
-use kbx_life::mossling::Herd;
+use kbx_life::fauna::{Herd, Kind};
 use kbx_math::Vec3;
 use kbx_platform::Library;
 use kbx_voxel::World;
-use kbx_voxel::block::{CACTUS, Block};
+use kbx_voxel::block::{Block, CACTUS, GRASS};
 
 use crate::inventory::Inventory;
 use crate::sound::Sfx;
@@ -50,6 +50,7 @@ pub struct Api {
     set_time: unsafe extern "C" fn(Ctx, f32),
     spawn_mossling: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
     play_sound: unsafe extern "C" fn(Ctx, i32),
+    spawn_creature: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
 }
 
 #[repr(C)]
@@ -152,7 +153,14 @@ unsafe extern "C" fn set_time(ctx: Ctx, time: f32) {
 
 unsafe extern "C" fn spawn_mossling(ctx: Ctx, x: i32, z: i32) -> i32 {
     let h = unsafe { host(ctx) };
-    (h.herd.mobs.len() < 200 && h.herd.spawn_at(h.world, x, z)) as i32
+    let grass = h.world.surface_y(x, z).is_some_and(|y| h.world.get_block(x, y, z) == GRASS);
+    if grass { unsafe { spawn_creature(ctx, Kind::Mossling as i32, x, z) } } else { 0 }
+}
+
+unsafe extern "C" fn spawn_creature(ctx: Ctx, kind: i32, x: i32, z: i32) -> i32 {
+    let h = unsafe { host(ctx) };
+    let Some(kind) = u8::try_from(kind).ok().and_then(Kind::from_u8) else { return 0 };
+    (h.herd.mobs.len() < 200 && h.herd.place(kind, h.world, x, z).is_some()) as i32
 }
 
 unsafe extern "C" fn play_sound(ctx: Ctx, sound: i32) {
@@ -162,6 +170,9 @@ unsafe extern "C" fn play_sound(ctx: Ctx, sound: i32) {
         2 => Sound::Splash,
         3 => Sound::Chat,
         4 => Sound::Critter,
+        5 => Sound::Yip,
+        6 => Sound::Horn,
+        7 => Sound::Chime,
         _ => return,
     };
     unsafe { host(ctx) }.sfx.play(s, 0.7);
@@ -185,6 +196,7 @@ fn with_api<R>(h: &mut Host, f: impl FnOnce(*const Api) -> R) -> R {
         set_time,
         spawn_mossling,
         play_sound,
+        spawn_creature,
     };
     f(&api)
 }
@@ -378,6 +390,9 @@ mod tests {
             assert_eq!(set_block(ctx, 8, 500, 8, 1), 0);
             assert_eq!(get_block(ctx, 1_000_000, 60, 0), -1);
             assert_eq!(give(ctx, -1, 5), 0);
+            assert_eq!(spawn_creature(ctx, 4, 8, 8), 0, "no such kind");
+            assert_eq!(spawn_creature(ctx, -1, 8, 8), 0);
+            assert_eq!(spawn_creature(ctx, 2, 4, 12), 1);
             assert_eq!(give(ctx, 1, -5), 0);
             set_time(ctx, f32::NAN);
             log(ctx, std::ptr::null());

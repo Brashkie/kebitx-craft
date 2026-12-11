@@ -31,8 +31,11 @@ pub enum Sound {
     Pickup,
     Click,
     Chat,
-    /// The call of a creature.
+    /// The calls of the creatures: mossling, dunehopper, frosthorn, glimmer.
     Critter,
+    Yip,
+    Horn,
+    Chime,
 }
 
 impl Sound {
@@ -42,7 +45,7 @@ impl Sound {
         for m in Material::ALL {
             v.extend([Sound::Break(m), Sound::Place(m), Sound::Step(m)]);
         }
-        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter]);
+        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime]);
         v
     }
 }
@@ -115,6 +118,9 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
         Sound::Click => (secs(0.03), 0.3),
         Sound::Chat => (secs(0.16), 0.3),
         Sound::Critter => (secs(0.28), 0.45),
+        Sound::Yip => (secs(0.2), 0.4),
+        Sound::Horn => (secs(0.9), 0.55),
+        Sound::Chime => (secs(0.6), 0.3),
     };
     let mut buf = vec![0.0f32; len];
     let b = &mut buf[..];
@@ -192,6 +198,33 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
                 phase += TAU * f / RATE as f32;
                 let e = (syl / 0.015).min(1.0) * (-syl / 0.05).exp();
                 *s += (phase.sin() + 0.25 * (2.0 * phase).sin()) * e;
+            }
+        }
+        Sound::Yip => {
+            // Two quick rising squeaks, the second higher.
+            let mid = b.len() * 2 / 5;
+            tone(&mut b[..mid], 1150.0 * pitch, 1900.0 * pitch, 0.03, 0.7);
+            tone(&mut b[mid..], 1500.0 * pitch, 2500.0 * pitch, 0.035, 0.9);
+        }
+        Sound::Horn => {
+            // A low, breathy hoot that swells and falls, like a far horn.
+            let n = b.len() as f32;
+            let (mut phase, mut breath) = (0.0f32, 0.0f32);
+            for (i, s) in b.iter_mut().enumerate() {
+                let k = i as f32 / n;
+                phase += TAU * (92.0 + 34.0 * (k * std::f32::consts::PI).sin()) * pitch / RATE as f32;
+                breath += lp_k(500.0) * (rng.next() - breath);
+                let e = (k / 0.18).min(1.0) * (1.0 - k).powf(1.4);
+                *s += (phase.sin() + 0.5 * (2.0 * phase).sin() + 0.22 * (3.0 * phase).sin() + breath * 0.8) * e;
+            }
+        }
+        Sound::Chime => {
+            // Three glassy notes overlapping.
+            for (k, f) in [1568.0, 2093.0, 2637.0].iter().enumerate() {
+                let start = secs(0.09) * k;
+                let f = f * pitch * (1.0 + rng.next() * 0.01);
+                tone(&mut b[start..], f, f, 0.11, 0.5);
+                tone(&mut b[start..], f * 2.76, f * 2.76, 0.05, 0.12);
             }
         }
     }

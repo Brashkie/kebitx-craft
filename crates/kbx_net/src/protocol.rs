@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 3;
+pub const PROTOCOL: u16 = 4;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
@@ -46,9 +46,9 @@ pub enum ServerMsg {
     Time(f32),
     /// A chat line; `from` is a player id, or 0 for the server itself.
     Chat { from: u32, text: String },
-    /// Creatures near this player: (id, feet, yaw, flags); flag 1 = it
-    /// chirped since the last update. Ids not listed are gone.
-    Mobs(Vec<(u32, [f32; 3], f32, u8)>),
+    /// Creatures near this player: (id, kind, feet, yaw, flags); flag 1 = it
+    /// called since the last update. Ids not listed are gone.
+    Mobs(Vec<(u32, u8, [f32; 3], f32, u8)>),
 }
 
 // ---- encoding ---------------------------------------------------------------
@@ -244,8 +244,8 @@ impl ServerMsg {
             }
             ServerMsg::Mobs(list) => {
                 w.u32(list.len() as u32);
-                for (id, p, yaw, flags) in list {
-                    w.u32(*id).vec3(*p).f32(*yaw).u8(*flags);
+                for (id, kind, p, yaw, flags) in list {
+                    w.u32(*id).u8(*kind).vec3(*p).f32(*yaw).u8(*flags);
                 }
                 10
             }
@@ -288,13 +288,13 @@ impl ServerMsg {
             9 => ServerMsg::Chat { from: r.u32()?, text: r.str()? },
             10 => {
                 let n = r.u32()? as usize;
-                // Each entry is 21 bytes: refuse counts the payload cannot hold.
-                if n > payload.len() / 21 {
+                // Each entry is 22 bytes: refuse counts the payload cannot hold.
+                if n > payload.len() / 22 {
                     return None;
                 }
                 let mut v = Vec::with_capacity(n);
                 for _ in 0..n {
-                    v.push((r.u32()?, r.vec3()?, r.f32()?, r.u8()?));
+                    v.push((r.u32()?, r.u8()?, r.vec3()?, r.f32()?, r.u8()?));
                 }
                 ServerMsg::Mobs(v)
             }
@@ -377,7 +377,7 @@ mod tests {
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));
         roundtrip_server(ServerMsg::Time(0.75));
         roundtrip_server(ServerMsg::Chat { from: 3, text: "buen día".into() });
-        roundtrip_server(ServerMsg::Mobs(vec![(1, [1.5, 70.0, -3.5], 0.5, 1), (2, [0.0, 64.0, 9.0], -2.0, 0)]));
+        roundtrip_server(ServerMsg::Mobs(vec![(1, 0, [1.5, 70.0, -3.5], 0.5, 1), (2, 3, [0.0, 64.0, 9.0], -2.0, 0)]));
     }
 
     #[test]
