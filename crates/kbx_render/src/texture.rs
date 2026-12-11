@@ -3,6 +3,7 @@
 //! Texel format: 0x00RRGGBB. `TRANSPARENT` marks cut-out texels (alpha test).
 
 use kbx_voxel::block::*;
+use kbx_voxel::custom;
 use kbx_voxel::noise::hash3;
 
 pub const TEX_SIZE: usize = 16;
@@ -25,7 +26,8 @@ pub enum Slot {
 }
 
 pub struct Textures {
-    /// `BLOCK_COUNT * 3` textures, `TEX_STRIDE` texels each: the full mip
+    /// `256 * 3` textures (every possible block: no id read from a file or
+    /// the network can be out of range), `TEX_STRIDE` texels each: the full mip
     /// chain starting at 16x16 (see `MIP_OFFSET`).
     pub data: Vec<u32>,
 }
@@ -69,13 +71,19 @@ impl Textures {
     }
 
     pub fn generate() -> Textures {
-        let mut data = vec![0u32; BLOCK_COUNT * 3 * TEX_STRIDE];
-        for block in 0..BLOCK_COUNT as u8 {
+        let mut data = vec![0u32; 256 * 3 * TEX_STRIDE];
+        let missing = custom::missing_face();
+        for block in 0..=255u8 {
+            let added = custom::get(block);
             for slot in [Slot::Top, Slot::Side, Slot::Bottom] {
                 let t = &mut data[Self::index(block, slot) * TEX_STRIDE..][..TEX_STRIDE];
                 for y in 0..TEX_SIZE {
                     for x in 0..TEX_SIZE {
-                        t[y * TEX_SIZE + x] = texel(block, slot, x, y);
+                        t[y * TEX_SIZE + x] = match added {
+                            _ if (block as usize) < BLOCK_COUNT => texel(block, slot, x, y),
+                            Some(c) => c.faces[slot as usize][y * TEX_SIZE + x],
+                            None => missing[y * TEX_SIZE + x],
+                        };
                     }
                 }
                 for level in 1..MIP_LEVELS {
@@ -99,6 +107,50 @@ impl Textures {
     pub fn mips(&self, tex: usize) -> &[u32] {
         &self.data[tex * TEX_STRIDE..][..TEX_STRIDE]
     }
+}
+
+/// The patterns an add-on may ask for by name, and how many colours each
+/// takes.
+pub const PATTERNS: [(&str, usize); 9] =
+    [("plain", 1), ("stone", 1), ("bricks", 2), ("tiles", 2), ("planks", 1), ("stripes", 2), ("checker", 2), ("ore", 2), ("crystal", 2)];
+
+/// A texture from a pattern and its colours (0xRRGGBB).
+pub fn pattern(name: &str, colors: &[u32], seed: i32) -> Option<[u32; TEX_TEXELS]> {
+    let &(_, count) = PATTERNS.iter().find(|p| p.0 == name)?;
+    if colors.len() != count {
+        return None;
+    }
+    let rgb3 = |c: u32| ((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32);
+    let (a, b) = (rgb3(colors[0]), rgb3(*colors.last()?));
+    Some(std::array::from_fn(|i| {
+        let (x, y) = (i % TEX_SIZE, i / TEX_SIZE);
+        let g = (grain(x, y, seed) * 7.0) as i32;
+        let soft = ((vnoise(x, y, 4, seed) - 0.5) * 26.0) as i32;
+        col(match name {
+            "plain" => add(a, g / 2),
+            "stone" => {
+                let (d1, d2, id) = cells(x, y, 7, seed);
+                add(a, if d2 - d1 < 0.9 { -26 } else { (id as i32 % 3 - 1) * 9 } + g)
+            }
+            "bricks" => {
+                let shift = if y / 4 % 2 == 0 { 0 } else { 4 };
+                if y % 4 == 3 || (x + shift) % 8 == 7 { add(b, g) } else { add(a, g + ((x + shift) / 8 + y / 4 * 3) as i32 % 3 * 6) }
+            }
+            "tiles" => if x % 8 == 7 || y % 8 == 7 { add(b, g) } else if x % 8 == 0 || y % 8 == 0 { add(a, 18 + g) } else { add(a, g) },
+            "planks" => add(a, if y % 4 == 3 { -34 } else { g + ((x as f32 * 0.7 + (y / 4) as f32 * 5.0).sin() * 9.0) as i32 }),
+            "stripes" => if x / 4 % 2 == 0 { add(a, g) } else { add(b, g) },
+            "checker" => if (x / 4 + y / 4) % 2 == 0 { add(a, g) } else { add(b, g) },
+            "ore" => {
+                let (d1, _, id) = cells(x, y, 9, seed + 5);
+                if id % 2 == 0 && d1 < 2.1 { add(b, if d1 < 1.0 { 40 } else { g }) } else { add(a, soft + g) }
+            }
+            _ => {
+                // Facets: each a little lighter or darker, with bright edges.
+                let (d1, d2, id) = cells(x, y, 8, seed + 9);
+                if d2 - d1 < 0.8 { add(b, 30) } else { mix(a, b, (id % 4) as f32 * 0.22 + (1.0 - d1 / 8.0) * 0.2) }
+            }
+        })
+    }))
 }
 
 // ---- Kebitx art helpers ------------------------------------------------------

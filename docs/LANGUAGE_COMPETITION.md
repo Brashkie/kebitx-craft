@@ -2,7 +2,7 @@
 
 > Rust no gana en todo. En Kebitx cada ruta crítica se escribe en los lenguajes candidatos, se mide, y **el perdedor se borra**.
 
-Kebitx usa cuatro lenguajes (Rust, Zig, C y Assembly, **nunca C++**). Ninguno está ahí por decoración: cada uno ocupa las rutas críticas donde demostró ser el más rápido, con el mismo resultado bit a bit que su rival.
+Kebitx usa cinco lenguajes (Rust, Zig, C, Assembly y, desde la 1.9, Fortran; **nunca C++**). Ninguno está ahí por decoración: cada uno ocupa las rutas críticas donde demostró ser el más rápido, con el mismo resultado bit a bit que su rival.
 
 ---
 
@@ -273,6 +273,38 @@ La primera versión dejó una sorpresa: con las opciones de las releases ganaba 
 
 *Intento fallido:* quitar también el `gather` de las texturas en el rasterizador clásico. Allí pocas lecturas pasan la prueba de profundidad y no cambió nada, así que se quedó como estaba.
 
+### Ronda 16: Fortran contra el ruido del terreno (v1.9)
+
+Fortran llega como quinto lenguaje. Empieza por lo que se supone que mejor hace, el cálculo numérico, contra el titular Zig: el ruido fBm que da forma al terreno y a las nubes. Los tres dan el mismo resultado, bit a bit, también con `-0.0`. 16.384 puntos y 5 octavas, un hilo, µs:
+
+| Candidato | `native` | `x86-64-v2` (releases) |
+|---|---:|---:|
+| ⚡ **Zig** (titular) | 348–352 | **508–555** |
+| 🔧 C | **314–326** | 566–804 |
+| 🟪 Fortran, primera versión | 1.793–1.804 | 1.839–1.969 |
+| 🟪 Fortran, con tablas y sin trampas | 452–553 | 604–633 |
+
+✅ **Se queda Zig.** C gana un 10% en `native`, pero pierde un 11% en las releases, que es lo que usa la gente.
+
+Fortran mejoró ×4 durante la ronda. Primero, las cadenas de `merge` se volvían saltos: tablas de gradientes como en el resto. Después, GCC no se atrevía a vectorizar comparaciones por si la CPU lanzaba excepciones de coma flotante, cosa que el juego no usa: con `-fno-trapping-math` lo hizo, sin cambiar ni un bit. Aun así se quedó entre un 18% y un 30% por detrás de Zig.
+
+### Ronda 17: Fortran contra el resplandor de Vivid (v1.9)
+
+Segunda oportunidad para Fortran, ahora en aritmética de arrays sin enteros: el resplandor de Vivid sobre la rejilla de 160×90 bloques de 8×8 píxeles. Mismos valores bit a bit. Un hilo, µs:
+
+| Candidato | Desenfoque | Rayos de sol |
+|---|---:|---:|
+| 🦀 Rust (titular) | 198–204 | 1.620–1.729 |
+| 🟪 Fortran | 193–194 | 905–923 |
+| 🔧 **C** | 187–190 | **805–820** |
+
+- **Rayos de sol → C**, ×1,11 sobre Fortran y ×2,5 sobre Rust, en `native` y en las releases. Ahora van además repartidos entre los hilos, una fila de bloques cada uno.
+- **Desenfoque → empate:** los tres a menos del 5%, así que se queda Rust.
+
+*Intentos de la regla 3:* quitar los saltos del bucle de los rayos empeoró a C y a Fortran, porque el cielo forma zonas continuas y el predictor de saltos acertaba casi siempre. Darle a Rust lo mismo que a C (conversión a entero simple y sin comprobar límites) no lo acercó: tardó aún más, unos 2 ms.
+
+**Fortran no ganó ninguna ronda**, así que no entra en el motor y no hace falta `gfortran` para compilar Kebitx. Se volverá a probar en las rutas nuevas.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -293,8 +325,9 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), nubes, mezclador de audio | `crates/*` |
+| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 y 17 | — |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Geometría del render, iluminación, agua y resplandor de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
+| 🔧 **C** | Geometría del render, iluminación, agua, resplandor y rayos de sol de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
 | ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
 
 ## Próxima ronda

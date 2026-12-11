@@ -3,9 +3,27 @@
 
 use std::path::Path;
 
+use kbx_voxel::custom::Palette;
+
 use crate::inventory::{Inventory, SLOTS, Stack};
 
 pub const FILE: &str = "level.dat";
+/// Which id each block of an add-on has in this world.
+pub const PALETTE: &str = "blocks.txt";
+
+pub fn load_palette(dir: &Path) -> Palette {
+    std::fs::read_to_string(dir.join(PALETTE)).map(|t| Palette::parse(&t)).unwrap_or_default()
+}
+
+pub fn save_palette(dir: &Path, p: &Palette) {
+    if p.is_empty() {
+        return;
+    }
+    let write = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(PALETTE), format!("# Blocks of add-ons in this world: never change these ids by hand\n{}", p.to_text())));
+    if let Err(e) = write {
+        eprintln!("error: cannot save {PALETTE}: {e}");
+    }
+}
 
 #[derive(Clone)]
 pub struct Level {
@@ -67,7 +85,7 @@ impl Level {
                 "slot" => {
                     let p: Vec<u32> = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
                     let (i, b, n) = (*p.first()? as usize, *p.get(1)?, *p.get(2)?);
-                    if i < SLOTS && b < kbx_voxel::block::BLOCK_COUNT as u32 {
+                    if i < SLOTS && b < 256 && kbx_voxel::custom::is_item(b as u8) {
                         lv.inventory.slots[i] = Stack { block: b as u8, count: n.min(64) as u16 };
                     }
                 }

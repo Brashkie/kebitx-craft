@@ -255,9 +255,18 @@ impl Ui {
 }
 
 /// Built-in chat commands (never sent to the server). `None` if unknown.
-fn chat_command(cmd: &str, mods: &mods::Mods, seed: u32, pos: Vec3, time: f32) -> Option<String> {
-    Some(match cmd.split_whitespace().next().unwrap_or("") {
-        "/help" => "commands: /help /seed /pos /time /mods".to_string(),
+fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, seed: u32, pos: Vec3, time: f32) -> Option<String> {
+    let mut words = cmd.split_whitespace();
+    Some(match words.next().unwrap_or("") {
+        "/help" => "commands: /help /seed /pos /time /mods /give".to_string(),
+        "/give" if !inv.creative => "/give works in creative mode (C)".to_string(),
+        "/give" => {
+            let (name, count) = (words.next().unwrap_or(""), words.next().map_or(Some(64), |n| n.parse().ok()));
+            match (block::named(name).filter(|&b| kbx_voxel::custom::is_item(b)), count) {
+                (Some(b), Some(n @ 1..=999)) => format!("given: {} {name}", n - inv.add(b, n)),
+                _ => "usage: /give BLOCK [COUNT]".to_string(),
+            }
+        }
         "/seed" => format!("seed: {seed}"),
         "/pos" => format!("position: {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z),
         "/time" => format!("time: {}", daycycle::clock(time)),
@@ -354,7 +363,10 @@ fn main() {
         }
     };
 
-    let textures = Textures::generate();
+    // The blocks of a world's add-ons keep their ids (`blocks.txt`).
+    let mut palette = save_dir.as_deref().map(save::load_palette).unwrap_or_default();
+    palette.register_missing();
+    let mut textures = Textures::generate();
     // Background streaming threads: a third of the cores (min 2); the job pool
     // keeps all cores for rendering.
     let stream_threads = (pool.threads() / 3).max(2);
@@ -482,30 +494,38 @@ fn main() {
     };
 
     // What the mods may touch, borrowed for one call.
+    // Lines the mods wrote, for the chat.
+    let mut mod_lines: Vec<String> = Vec::new();
     macro_rules! host {
         () => {
-            mods::Host {
-                world: &mut world,
-                inv: &mut inv,
-                herd: &mut herd,
-                time: &mut time_of_day,
-                pos: player.pos,
-                eye: player.eye(),
-                dir: cam.forward(),
-                sfx: &sfx,
-                lines: Vec::new(),
-            }
+            mods::Host::new(&mut world, &mut inv, &mut herd, &mut time_of_day, player.pos, player.eye(), cam.forward())
         };
+    }
+    // Runs `$body` with the mods' view of the game in `$h`, then shows what
+    // they wrote and plays what they asked for.
+    macro_rules! with_mods {
+        ($h:ident => $body:expr) => {{
+            let mut $h = host!();
+            let r = $body;
+            mod_lines.append(&mut $h.lines);
+            for s in $h.sounds.drain(..) {
+                sfx.play(s, 0.7);
+            }
+            r
+        }};
     }
     // Mods: local worlds only (a server would reject their changes), and
     // never in benchmarks.
-    let mut mod_lines: Vec<String> = Vec::new();
     let mut game_mods = mods::Mods::default();
     if online.is_none() && !bench && !cfg.no_mods {
-        let mut h = host!();
-        game_mods = mods::Mods::load(std::path::Path::new("mods"), std::path::Path::new("addons"), &mut h);
-        mod_lines = h.lines;
+        let dirs = (std::path::Path::new("mods"), std::path::Path::new("addons"));
+        game_mods = with_mods!(h => mods::Mods::load(dirs.0, dirs.1, &mut palette, &mut h));
         ui.recipes.extend(game_mods.take_recipes());
+        if let Some(dir) = &save_dir {
+            save::save_palette(dir, &palette);
+        }
+        // The add-ons' blocks have textures now.
+        textures = Textures::generate();
     }
 
     while window.pump() {
@@ -530,14 +550,14 @@ fn main() {
                         open = false;
                         if let Some(text) = kbx_net::protocol::clean_chat(&line) {
                             if text.starts_with('/') {
-                                match chat_command(&text, &game_mods, seed, player.pos, time_of_day) {
+                                match chat_command(&text, &game_mods, &mut inv, seed, player.pos, time_of_day) {
                                     Some(line) => ui.log(line, netplay::CHAT_EVENT),
                                     None => {
-                                        let mut h = host!();
-                                        if !game_mods.command(&mut h, &text) {
-                                            h.lines.push("unknown command (try /help)".into());
+                                        if online.is_some() {
+                                            online.as_mut().unwrap().chat(&text); // the server's add-ons may know it
+                                        } else if !with_mods!(h => game_mods.command(&mut h, &text)) {
+                                            mod_lines.push("unknown command (try /help)".into());
                                         }
-                                        mod_lines.append(&mut h.lines);
                                     }
                                 }
                             } else if let Some(o) = &mut online {
@@ -686,6 +706,17 @@ fn main() {
                 ui.log(line, color);
                 sfx.play(kbx_audio::Sound::Chat, 0.6);
             }
+            // What the server's add-ons bring: blocks need their textures.
+            if std::mem::take(&mut o.new_content) {
+                textures = Textures::generate();
+                ui.recipes.append(&mut o.recipes);
+            }
+            for (b, n) in o.gifts.drain(..) {
+                inv.add(b, n);
+            }
+            for s in o.sounds.drain(..) {
+                sfx.play(s, 0.7);
+            }
             if o.is_closed() {
                 eprintln!("disconnected from the server");
                 break;
@@ -769,9 +800,7 @@ fn main() {
                     if breaking && target != BEDROCK {
                         world.set_block(x, y, z, block::AIR);
                         sfx.broke(target);
-                        let mut h = host!();
-                        game_mods.block_broken(&mut h, [x, y, z], target);
-                        mod_lines.append(&mut h.lines);
+                        with_mods!(h => game_mods.block_broken(&mut h, [x, y, z], target));
                         if let Some(o) = &mut online {
                             o.edit([x, y, z], block::AIR);
                         }
@@ -786,9 +815,7 @@ fn main() {
                             if !player.overlaps_block(px, py, pz) && world.set_block(px, py, pz, b) {
                                 inv.consume_held();
                                 sfx.placed(b);
-                                let mut h = host!();
-                                game_mods.block_placed(&mut h, [px, py, pz], b);
-                                mod_lines.append(&mut h.lines);
+                                with_mods!(h => game_mods.block_placed(&mut h, [px, py, pz], b));
                                 if let Some(o) = &mut online {
                                     o.edit([px, py, pz], b);
                                 }
@@ -823,9 +850,7 @@ fn main() {
             }
         }
         if dt > 0.0 {
-            let mut h = host!();
-            game_mods.tick(&mut h, dt);
-            mod_lines.append(&mut h.lines);
+            with_mods!(h => game_mods.tick(&mut h, dt));
         }
         for line in mod_lines.drain(..) {
             ui.log(line, netplay::CHAT_EVENT);
@@ -991,7 +1016,7 @@ fn main() {
         }
     }
 
-    game_mods.shutdown(&mut host!());
+    with_mods!(h => game_mods.shutdown(&mut h));
     save_everything(&mut world, &player, &cam, &inv, time_of_day);
     if let Some(o) = &mut online {
         o.disconnect();

@@ -10,7 +10,7 @@
 //! Pure simulation: drawing and sound are the client's business (`update`
 //! says who called).
 
-use kbx_math::Vec3;
+use kbx_math::{Rng, Vec3, angle_to};
 use kbx_voxel::World;
 use kbx_voxel::block::{self, GRASS, LAMP, SAND, SNOW};
 
@@ -129,7 +129,7 @@ pub struct Mob {
 
 pub struct Herd {
     pub mobs: Vec<Mob>,
-    rng: u32,
+    rng: Rng,
     spawn_timer: f32,
     next_id: u32,
 }
@@ -140,15 +140,12 @@ fn horizontal(v: Vec3) -> f32 {
 
 impl Herd {
     pub fn new(seed: u32) -> Herd {
-        Herd { mobs: Vec::new(), rng: seed | 1, spawn_timer: 0.0, next_id: 1 }
+        Herd { mobs: Vec::new(), rng: Rng::new(seed), spawn_timer: 0.0, next_id: 1 }
     }
 
     /// Uniform in [0, 1).
     fn rand(&mut self) -> f32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 17;
-        self.rng ^= self.rng << 5;
-        (self.rng >> 8) as f32 / (1u32 << 24) as f32
+        self.rng.unit()
     }
 
     pub fn get(&self, id: u32) -> Option<&Mob> {
@@ -364,11 +361,7 @@ impl Mob {
 
     /// Turns towards `target_yaw`; returns the new direction.
     fn turn(&mut self, rate: f32, dt: f32) -> Vec3 {
-        let mut d = (self.target_yaw - self.yaw).rem_euclid(std::f32::consts::TAU);
-        if d > std::f32::consts::PI {
-            d -= std::f32::consts::TAU;
-        }
-        self.yaw += d * (dt * rate).min(1.0);
+        self.yaw += angle_to(self.yaw, self.target_yaw) * (dt * rate).min(1.0);
         Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos())
     }
 

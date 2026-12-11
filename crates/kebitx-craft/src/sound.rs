@@ -20,7 +20,7 @@ pub fn material_of(b: Block) -> Option<Material> {
         GLASS | LAMP => Material::Glass,
         LEAVES => Material::Leaves,
         SNOW => Material::Snow,
-        _ => return None,
+        _ => return kbx_voxel::custom::get(b).and_then(|c| material_of(c.sounds_like)),
     })
 }
 

@@ -3,21 +3,24 @@
 
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kbx_life::fauna::{Kind, ray_box};
 use kbx_math::Vec3;
-use kbx_net::protocol::ServerMsg;
+use kbx_audio::Sound;
+use kbx_net::protocol::{NetBlock, ServerMsg};
 use kbx_net::{Client, ClientMsg, Server};
 use kbx_render::FreeQuad;
 use kbx_voxel::World;
+use kbx_voxel::custom::Custom;
 use kbx_voxel::persist::decode_column;
 
 use crate::creature::push_creature;
 use crate::entity::{light_at, push_avatar};
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, Recipe};
+use crate::mods::{Host, Mods, SOUNDS};
 use crate::save::Level;
 
 /// Server simulation rate.
@@ -54,12 +57,7 @@ pub fn run_server(cfg: ServerConfig) {
         }
     };
     server.day_seconds = cfg.day_seconds;
-    println!("Kebitx Craft server v{} | port {} | seed {seed}", env!("CARGO_PKG_VERSION"), cfg.port);
-    match &save_dir {
-        Some(d) => println!("world: {} ({})", d.display(), if level.is_some() { "loaded" } else { "new" }),
-        None => println!("world: not saved"),
-    }
-    println!("commands: list | say <text> | save | stop");
+    let mut mods = start_mods(&mut server, save_dir.as_deref(), Path::new("."));
 
     // Console commands arrive from a reader thread.
     let (tx, rx) = mpsc::channel::<String>();
@@ -97,6 +95,7 @@ pub fn run_server(cfg: ServerConfig) {
         let dt = (now - last).as_secs_f32().min(0.25);
         last = now;
         server.tick(dt);
+        run_mods(&mut server, &mut mods, dt);
         for line in server.log.drain(..) {
             println!("{line}");
         }
@@ -127,8 +126,95 @@ pub fn run_server(cfg: ServerConfig) {
         }
     }
     println!("stopping...");
+    run_mods(&mut server, &mut mods, 0.0);
+    {
+        let spawn = Vec3::from(server.spawn);
+        let mut inv = Inventory::default();
+        let Server { world, herd, time, .. } = &mut server;
+        mods.shutdown(&mut Host::new(world, &mut inv, herd, time, spawn, spawn, Vec3::UP));
+    }
     server.shutdown();
     save(&mut server);
+}
+
+/// Loads the mods and add-ons of `root` (its `mods` and `addons`) into a
+/// server: they run there for everyone, and the players get the add-ons'
+/// blocks and recipes on joining.
+fn start_mods(server: &mut Server, save_dir: Option<&Path>, root: &Path) -> Mods {
+    let mut palette = save_dir.map(crate::save::load_palette).unwrap_or_default();
+    palette.register_missing();
+    let spawn = Vec3::from(server.spawn);
+    let mut inv = Inventory::default();
+    let Server { world, herd, time, .. } = server;
+    let mut h = Host::new(world, &mut inv, herd, time, spawn, spawn + Vec3::new(0.0, 1.62, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let mut mods = Mods::load(&root.join("mods"), &root.join("addons"), &mut palette, &mut h);
+    h.lines.iter().for_each(|l| println!("{l}"));
+    if let Some(dir) = save_dir {
+        crate::save::save_palette(dir, &palette);
+    }
+    let recipes = mods.take_recipes();
+    let blocks: Vec<NetBlock> = kbx_voxel::custom::all()
+        .into_iter()
+        .map(|(id, c)| NetBlock { id, name: c.name.clone(), sounds_like: c.sounds_like, drops: c.drops, faces: c.faces.clone() })
+        .collect();
+    if !blocks.is_empty() || !recipes.is_empty() {
+        println!("content for players: {} blocks, {} recipes", blocks.len(), recipes.len());
+        let recipes = recipes.into_iter().map(|r| (r.inputs.to_vec(), r.output)).collect();
+        server.content = Some(ServerMsg::Content { blocks, recipes });
+    }
+    mods
+}
+
+/// Gives the mods and add-ons what the players did, and the players what
+/// the mods did. `every` rules and native `tick`s run each time as seen by
+/// another of the players.
+pub fn run_mods(server: &mut Server, mods: &mut Mods, dt: f32) {
+    use kbx_net::server::Event;
+    let mut todo: Vec<(Option<Event>, u32)> = server.events.drain(..).map(|e| {
+        let player = match &e {
+            Event::Broken { player, .. } | Event::Placed { player, .. } | Event::Command { player, .. } => *player,
+        };
+        (Some(e), player)
+    }).collect();
+    let players: Vec<u32> = server.players().iter().map(|p| p.0).collect();
+    if dt > 0.0 && !players.is_empty() {
+        static TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        todo.push((None, players[turn % players.len()]));
+    }
+    for (event, player) in todo {
+        let Some((pos, eye, dir)) = server.view_of(player) else { continue };
+        let mut inv = Inventory::default();
+        let Server { world, herd, time, .. } = &mut *server;
+        let mut h = Host::new(world, &mut inv, herd, time, pos, eye, dir);
+        let mut everyone = false;
+        match event {
+            Some(Event::Broken { pos, block, .. }) => mods.block_broken(&mut h, pos, block),
+            Some(Event::Placed { pos, block, .. }) => mods.block_placed(&mut h, pos, block),
+            Some(Event::Command { line, .. }) => {
+                if !mods.command(&mut h, &line) {
+                    h.lines.push(format!("unknown command: {line}"));
+                }
+            }
+            None => {
+                mods.tick(&mut h, dt);
+                everyone = true;
+            }
+        }
+        let (lines, sounds) = (std::mem::take(&mut h.lines), std::mem::take(&mut h.sounds));
+        for text in lines.into_iter().filter_map(|l| kbx_net::protocol::clean_chat(&l)) {
+            let m = ServerMsg::Chat { from: 0, text };
+            if everyone { players.iter().for_each(|&p| server.send_to(p, &m)) } else { server.send_to(player, &m) }
+        }
+        for s in sounds {
+            if let Some(i) = SOUNDS.iter().position(|&x| x == s) {
+                server.send_to(player, &ServerMsg::Sound(i as u8));
+            }
+        }
+        for st in inv.slots.iter().filter(|s| !s.is_empty()) {
+            server.send_to(player, &ServerMsg::Give { block: st.block, count: st.count });
+        }
+    }
 }
 
 /// Another player as seen by this client, smoothed between updates.
@@ -155,11 +241,7 @@ struct RemoteMob {
 
 /// Turns `yaw` towards `target` by the fraction `k`, the short way round.
 fn turn(yaw: &mut f32, target: f32, k: f32) {
-    let mut d = (target - *yaw).rem_euclid(std::f32::consts::TAU);
-    if d > std::f32::consts::PI {
-        d -= std::f32::consts::TAU;
-    }
-    *yaw += d * k;
+    *yaw += kbx_math::angle_to(*yaw, target) * k;
 }
 
 /// The game's connection to a server.
@@ -169,6 +251,12 @@ pub struct Online {
     mobs: HashMap<u32, RemoteMob>,
     /// Who called, and where, since the last `take_mob_calls`.
     mob_calls: Vec<(Kind, Vec3)>,
+    /// What the server's add-ons brought: blocks (already registered) and
+    /// recipes, items given and sounds to play; the game takes them.
+    pub recipes: Vec<Recipe>,
+    pub new_content: bool,
+    pub gifts: Vec<(u8, u16)>,
+    pub sounds: Vec<Sound>,
     remotes: HashMap<u32, Remote>,
     names: HashMap<u32, String>,
     state_timer: f32,
@@ -177,7 +265,7 @@ pub struct Online {
 impl Online {
     pub fn connect(addr: &str, name: &str, view: i32) -> Result<Online, String> {
         let client = Client::connect(addr, name, view.clamp(2, 32) as u8, Duration::from_secs(8))?;
-        Ok(Online { client, name: name.to_string(), mobs: HashMap::new(), mob_calls: Vec::new(), remotes: HashMap::new(), names: HashMap::new(), state_timer: 0.0 })
+        Ok(Online { client, name: name.to_string(), mobs: HashMap::new(), mob_calls: Vec::new(), recipes: Vec::new(), new_content: false, gifts: Vec::new(), sounds: Vec::new(), remotes: HashMap::new(), names: HashMap::new(), state_timer: 0.0 })
     }
 
     pub fn seed(&self) -> u32 {
@@ -207,7 +295,23 @@ impl Online {
                         world.apply_column(col);
                     }
                 }
-                ServerMsg::Falls(list) => list.into_iter().filter(|f| (f.1 as usize) < kbx_voxel::block::PLACEABLE_COUNT).for_each(|(p, b)| world.show_fall(p, b)),
+                ServerMsg::Falls(list) => list.into_iter().filter(|f| kbx_voxel::block::falls(f.1)).for_each(|(p, b)| world.show_fall(p, b)),
+                ServerMsg::Content { blocks, recipes } => {
+                    for b in blocks.into_iter().filter(|b| b.name.len() <= kbx_voxel::custom::MAX_NAME) {
+                        let drops = b.drops.filter(|&d| d <= kbx_voxel::block::CACTUS || d == b.id);
+                        kbx_voxel::custom::register(b.id, Custom { name: b.name, sounds_like: b.sounds_like.min(kbx_voxel::block::CACTUS), drops, faces: b.faces });
+                    }
+                    let known = |b: u8| kbx_voxel::custom::is_item(b);
+                    self.recipes.extend(
+                        recipes
+                            .into_iter()
+                            .filter(|(i, o)| known(o.0) && (1..=64).contains(&o.1) && (1..=3).contains(&i.len()) && i.iter().all(|&(b, n)| known(b) && (1..=64).contains(&n)))
+                            .map(|(inputs, output)| Recipe { inputs: inputs.into(), output }),
+                    );
+                    self.new_content = true;
+                }
+                ServerMsg::Give { block, count } => self.gifts.push((block, count.min(64 * 36))),
+                ServerMsg::Sound(s) => self.sounds.extend(SOUNDS.get(s as usize)),
                 ServerMsg::Blocks(list) => {
                     for (p, b) in list {
                         world.set_block(p[0], p[1], p[2], b);
@@ -281,11 +385,7 @@ impl Online {
         for r in self.remotes.values_mut() {
             let before = r.shown;
             r.shown += (r.target - r.shown) * k;
-            let mut d = (r.yaw_target - r.yaw).rem_euclid(std::f32::consts::TAU);
-            if d > std::f32::consts::PI {
-                d -= std::f32::consts::TAU;
-            }
-            r.yaw += d * k;
+            turn(&mut r.yaw, r.yaw_target, k);
             let moved = Vec3::new(r.shown.x - before.x, 0.0, r.shown.z - before.z).length();
             let speed = if dt > 0.0 { moved / dt } else { 0.0 };
             r.walk += moved * 2.8;
@@ -367,5 +467,60 @@ impl Online {
 
     pub fn disconnect(&mut self) {
         self.client.disconnect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kbx_net::protocol::PROTOCOL;
+
+    /// A server with the example add-ons: a player gets their blocks and
+    /// recipes, places one, and uses a command of theirs.
+    #[test]
+    fn a_server_shares_its_add_ons() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modding");
+        let mut server = Server::bind("127.0.0.1:0", World::new(42, 2, None), 0.25).unwrap();
+        let mut mods = start_mods(&mut server, None, &examples);
+        assert!(mods.names().contains(&"gems"));
+        let addr = server.local_addr().unwrap().to_string();
+        let ruby = kbx_voxel::block::named("ruby").unwrap();
+        let moonstone = kbx_voxel::block::named("moonstone").unwrap();
+        let spawn = server.spawn;
+        let target = [spawn[0] as i32 + 1, spawn[1] as i32 + 3, spawn[2] as i32];
+        // The player, on its own thread: the server runs on this one.
+        let player = std::thread::spawn(move || {
+            let mut c = Client::connect(&addr, "Ana", 4, Duration::from_secs(10)).unwrap();
+            let mut seen = (false, false, false);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(10) && seen != (true, true, true) {
+                for m in c.poll() {
+                    match m {
+                        ServerMsg::Content { blocks, recipes } => {
+                            assert!(blocks.iter().any(|b| b.id == ruby && b.name == "ruby" && b.faces[1][0] != 0));
+                            assert!(recipes.iter().any(|r| r.1.0 == moonstone));
+                            seen.0 = true;
+                            // A ruby above the spawn, then a command.
+                            c.send(&ClientMsg::Edit { pos: target, block: ruby });
+                            c.send(&ClientMsg::Chat("/treasure".into()));
+                        }
+                        ServerMsg::Blocks(list) if list.contains(&(target, ruby)) => seen.1 = true,
+                        ServerMsg::Chat { from: 0, text } if text.starts_with("stones: 0") => seen.2 = true,
+                        _ => {}
+                    }
+                }
+                c.flush();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen
+        });
+        while !player.is_finished() {
+            server.tick(0.05);
+            run_mods(&mut server, &mut mods, 0.05);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seen = player.join().unwrap();
+        assert!(PROTOCOL >= 6);
+        assert_eq!(seen, (true, true, true), "content, the ruby, the command");
     }
 }

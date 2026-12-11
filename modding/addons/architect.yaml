@@ -1,0 +1,35 @@
+# /tower HEIGHT: a hollow tower where you look, with a lamp on top.
+format: 1
+name: architect
+vars:
+  cx: 0
+  cy: 0
+  cz: 0
+commands:
+  tower:
+    args:
+      height: 10
+    do:
+      - if: "!target || height < 1 || height > 60"
+        then:
+          say: look at a block, and ask for a height from 1 to 60
+        else:
+          - cx = target.x
+          - cy = target.y
+          - cz = target.z
+          - repeat: height
+            as: floor
+            do:
+              repeat: 5
+              as: i
+              do:
+                repeat: 5
+                as: j
+                do:
+                  # Walls only: inside, stone * 0 is air.
+                  place: stone * (i == 0 || i == 4 || j == 0 || j == 4)
+                  at: [cx + i - 2, cy + 1 + floor, cz + j - 2]
+          - place: lamp
+            at: [cx, cy + 1 + height, cz]
+          - sound: pickup
+          - say: "a tower of {height} blocks at {cx}, {cy}, {cz}"

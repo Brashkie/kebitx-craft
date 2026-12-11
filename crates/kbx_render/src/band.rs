@@ -209,6 +209,8 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
             let tex = (c.textures as *const i32).add(t.tex as usize * TEX_STRIDE);
             let lod_k = _mm256_set1_ps(t.lod_k);
             let shade = ep(t.shade as i32);
+            let glow = t.shade == kbx_native::geom::GLOW;
+            let (cap, floor) = if glow { (i256, i256) } else { (max_mul, i0) };
             let own = ep(if crate::vivid::emits(t.tex) { 255 << 16 } else { 0 });
 
             for y in y0..=y1 {
@@ -302,7 +304,8 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
                             _mm256_add_epi32(_mm256_mullo_epi32(sun[k], s2), _mm256_mullo_epi32(skyc[k], sky)),
                             _mm256_mullo_epi32(lamp[k], blk),
                         );
-                        let mul = _mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(_mm256_srli_epi32::<8>(lit), shade)), max_mul);
+                        // What shines is its texture, unlit: the light is pinned to 1.
+                        let mul = _mm256_max_epi32(_mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(_mm256_srli_epi32::<8>(lit), shade)), cap), floor);
                         let tc = _mm256_and_si256(_mm256_srl_epi32(texel, sh), i255);
                         let col = _mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(tc, mul)), i255);
                         let out = _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(col, inv), _mm256_mullo_epi32(fogc[k], fog)));

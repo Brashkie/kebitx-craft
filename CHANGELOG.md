@@ -6,6 +6,50 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.9.0] - 2026-12-11
+
+Add-ons en YAML y TOML, bloques nuevos con su textura, y mods y add-ons en el servidor.
+
+### Añadido
+- **YAML y TOML** para los add-ons, con lectores propios sin dependencias. Los dos dan el mismo código máquina, y los `.json` de antes siguen funcionando porque todo JSON es YAML.
+- **Bloques nuevos desde un add-on:** sólidos, luminosos (luz 1–15), transparentes o con gravedad, con textura por patrón o píxel a píxel, sonido y lo que sueltan al romperse.
+  - Cada mundo guarda qué número tiene cada bloque (`blocks.txt`): añadir o quitar add-ons no mezcla nada. Un bloque cuyo add-on falta se ve con cuadros violetas, sin perderse.
+  - El tipo de bloque lo decide el rango de su número, así que las tablas del motor siguen siendo constantes y comprobadas al compilar. Un bloque de add-on cuesta lo mismo que uno del juego.
+- **Mods y add-ons en el servidor dedicado:** las reglas, los comandos y los bloques funcionan para todos. Cada jugador recibe al entrar los bloques nuevos con sus texturas y las recetas, sin instalar nada.
+- **Mods nativos:** `set_block` y `give` aceptan los bloques de los add-ons.
+- `/give BLOQUE [N]` en modo creativo.
+- Ejemplo nuevo: [`gems.yaml`](modding/addons/gems.yaml), con un bloque de cada tipo.
+- **Tests (73 en total):** YAML y TOML dicen lo mismo, y con mensajes de error en su sitio; un JSON, un YAML y un TOML equivalentes dan el mismo código máquina; 1.600 archivos rotos al azar no hacen fallar el lector; un servidor real reparte los bloques de los add-ons y ejecuta sus comandos para un jugador.
+
+### Arreglado
+- En el modo clásico, los bloques que brillan tomaban el color ámbar de las lámparas: una piedra azul salía marrón. Ahora se ven con su propio color.
+
+### Rendimiento
+Binarios portables de la 1.8 y la 1.9, alternados (4 ejecuciones de cada uno, con la máquina en reposo). Mediana de los FPS:
+
+| | 1.8 | 1.9 | 1.8 Vivid | 1.9 Vivid |
+|---|---:|---:|---:|---:|
+| A ras de suelo · 1280×720 · 16 chunks | 241 | 241 | 172 | 173 |
+| A ras de suelo · 960×540 · 8 chunks | 465 | 476 | 302 | 308 |
+| Mar abierto · 1280×720 · 16 chunks | 309 | 311 | 114 | 114 |
+| Mar abierto · 960×540 · 8 chunks | 548 | 576 | 210 | 214 |
+| Volando · 1280×720 · 16 chunks | 211 | 208 | 137 | 135 |
+
+Volando, la 1.9 va un 1,5% por detrás. Se descartaron, midiéndolos, el nuevo color propio de lo que brilla (se rehízo sin un salto por píxel) y la tabla de texturas más grande. El mundo cargado es el mismo salvo una columna que, en esa prueba, termina de mallarse un poco más tarde.
+
+### Cambiado
+- Un solo generador aleatorio (`kbx_math::Rng`) y un solo "girar por el camino corto" (`angle_to`), en lugar de las copias que había en cinco sitios.
+- Los rayos de sol de Vivid, en C y repartidos entre los hilos.
+- **Multijugador:** protocolo versión 6. Cliente y servidor deben ser ambos de la 1.9.
+
+### Competición de lenguajes
+- **Fortran** entra como quinto lenguaje. Sigue la misma regla que los demás: se queda solo donde gane.
+- **Ronda 16, ruido del terreno → Zig se queda:** Fortran a 18–30%, C gana un 10% con `native` pero pierde un 11% en las releases.
+- **Ronda 17, resplandor de Vivid:** en los rayos de sol gana **C** (×1,11 sobre Fortran, ×2,5 sobre Rust); en el desenfoque empatan y se queda Rust.
+- Fortran no ganó ninguna ronda, así que no hace falta para compilar el juego. Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+---
+
 ## [1.8.0] - 2026-12-11
 
 Visuales vívidos, opcionales y sin GPU, y un mundo que cambia solo.

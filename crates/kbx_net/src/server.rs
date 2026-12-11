@@ -78,13 +78,27 @@ pub struct Server {
     pub log: Vec<String>,
     /// The creatures, simulated here for everyone.
     pub herd: Herd,
+    /// What players did since the last time they were taken.
+    pub events: Vec<Event>,
+    /// Sent to every player after `Welcome` (the add-ons' blocks and recipes).
+    pub content: Option<ServerMsg>,
     /// Creatures that called since the last `Mobs` update.
     calls: HashSet<u32>,
 }
 
-/// Blocks a client may place (never water, bedrock or non-world ids).
+/// Blocks a client may place (never water, bedrock or ids nobody knows).
 pub fn placeable(b: Block) -> bool {
-    b != AIR && b != BEDROCK && !block::is_water(b) && (b as usize) < block::PLACEABLE_COUNT
+    kbx_voxel::custom::is_item(b)
+}
+
+/// What players did that mods and add-ons may want to answer (see
+/// `Server::events`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Broken { player: u32, pos: [i32; 3], block: Block },
+    Placed { player: u32, pos: [i32; 3], block: Block },
+    /// A chat line starting with `/`.
+    Command { player: u32, line: String },
 }
 
 impl Server {
@@ -117,6 +131,8 @@ impl Server {
             log: Vec::new(),
             herd: Herd::new(world_seed ^ 0x00C0_FFEE),
             calls: HashSet::new(),
+            events: Vec::new(),
+            content: None,
         })
     }
 
@@ -209,6 +225,21 @@ impl Server {
 
         for p in &mut self.peers {
             p.conn.flush();
+        }
+    }
+
+    /// Where a player is and looks: feet, eyes and the unit vector of the look.
+    pub fn view_of(&self, player: u32) -> Option<(Vec3, Vec3, Vec3)> {
+        let p = self.peers.iter().find(|p| p.id == player && p.name.is_some())?;
+        let feet = Vec3::new(p.pos[0], p.pos[1], p.pos[2]);
+        let dir = Vec3::new(p.pitch.cos() * p.yaw.sin(), p.pitch.sin(), p.pitch.cos() * p.yaw.cos());
+        Some((feet, feet + Vec3::new(0.0, EYE, 0.0), dir))
+    }
+
+    /// Sends one player a message.
+    pub fn send_to(&mut self, player: u32, m: &ServerMsg) {
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == player && p.name.is_some()) {
+            p.send(m);
         }
     }
 
@@ -310,6 +341,9 @@ impl Server {
                 p.name = Some(name.clone());
                 p.view = view.clamp(2, 32) as i32;
                 p.send(&ServerMsg::Welcome { id, seed, time, spawn });
+                if let Some(c) = &self.content {
+                    p.send(c);
+                }
                 for (oid, oname) in others {
                     p.send(&ServerMsg::Join { id: oid, name: oname });
                 }
@@ -328,7 +362,15 @@ impl Server {
                 p.pitch = pitch.clamp(-1.6, 1.6);
             }
             ClientMsg::Edit { pos, block } if joined => {
-                if !self.edit_allowed(i, pos, block) || !self.world.set_block(pos[0], pos[1], pos[2], block) {
+                let before = self.world.get_block(pos[0], pos[1], pos[2]);
+                if self.edit_allowed(i, pos, block) && self.world.set_block(pos[0], pos[1], pos[2], block) {
+                    let player = self.peers[i].id;
+                    self.events.push(if block == AIR {
+                        Event::Broken { player, pos, block: before }
+                    } else {
+                        Event::Placed { player, pos, block }
+                    });
+                } else {
                     // Undo the client's optimistic change.
                     let actual = self.world.get_block(pos[0], pos[1], pos[2]);
                     self.peers[i].send(&ServerMsg::Blocks(vec![(pos, actual)]));
@@ -342,6 +384,10 @@ impl Server {
                 }
                 p.chat_tokens -= 1.0;
                 if let Some(text) = clean_chat(&text) {
+                    if text.starts_with('/') {
+                        self.events.push(Event::Command { player: p.id, line: text });
+                        return;
+                    }
                     let (from, name) = (p.id, p.name.clone().unwrap_or_default());
                     self.log.push(format!("<{name}> {text}"));
                     self.broadcast(&ServerMsg::Chat { from, text });

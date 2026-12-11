@@ -1,26 +1,30 @@
-//! Add-ons: JSON files in `addons/`, compiled to x86-64 when the world
-//! opens. They are the high-level way to change the game; native mods
+//! Add-ons: YAML or TOML files in `addons/`, compiled to x86-64 when the
+//! world opens. They are the high-level way to change the game; native mods
 //! (`mods`) are the low-level one, and both end up in the same `KbxApi`.
 //!
 //! Unlike a native mod, an add-on can only do what its language allows: it
 //! never touches memory that is not its own, and it cannot hang the game.
 
 mod ir;
-mod json;
 mod run;
 #[cfg(test)]
 mod tests;
+mod toml;
+mod value;
 mod x64;
+mod yaml;
 
 use std::path::{Path, PathBuf};
 
-use ir::{MAX_ARGS, Program, Trigger};
+use ir::{Drops, MAX_ARGS, Program, Trigger};
 use run::Env;
 
 use crate::inventory::Recipe;
 use crate::mods::{Host, with_api};
 use kbx_platform::Code;
 use kbx_voxel::Block;
+use kbx_voxel::block;
+use kbx_voxel::custom::{Custom, Palette};
 
 struct Command {
     name: String,
@@ -43,19 +47,33 @@ pub struct Addon {
     warned: bool,
 }
 
+/// What an add-on file is written in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Language {
+    Yaml,
+    Toml,
+}
+
+impl Language {
+    /// By the extension of the file. JSON is a part of YAML.
+    pub fn of(path: &Path) -> Option<Language> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "yaml" | "yml" | "json" => Some(Language::Yaml),
+            "toml" => Some(Language::Toml),
+            _ => None,
+        }
+    }
+}
+
 type EntryFn = unsafe extern "C" fn(*mut Env, *const i32);
 
 impl Addon {
-    /// Compiles an add-on; a mistake is reported as `line:column: what`.
-    pub fn compile(source: &str) -> Result<Addon, String> {
-        if !std::arch::is_x86_feature_detected!("sse4.1") {
-            return Err(" add-ons need a CPU with SSE4.1".into());
-        }
-        let p = ir::load(source).map_err(|e| {
-            let (line, column) = json::position(source, e.at);
-            format!("{line}:{column}: {}", e.what)
-        })?;
-        Addon::build(p)
+    #[cfg(test)]
+    /// Compiles one add-on on its own (no blocks of other add-ons, ids
+    /// that are not kept); a mistake is reported as `line:column: what`.
+    pub fn compile(source: &str, language: Language) -> Result<Addon, String> {
+        let mut out = compile_all(vec![("".into(), source.to_string(), language)], &mut Palette::default());
+        out.pop().unwrap().1.map_err(|e| e.trim_start_matches(':').to_string())
     }
 
     fn build(p: Program) -> Result<Addon, String> {
@@ -162,21 +180,108 @@ impl Addon {
     }
 }
 
-/// Compiles every `.json` of `dir`, in name order. A wrong one is reported
+/// Reads, checks and compiles add-ons: (name of the file, text, language)
+/// each, with what came of it. Their blocks get ids from `palette` (the
+/// world's) and are registered before anything is compiled, so that every
+/// add-on can use every block by name.
+pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette) -> Vec<(String, Result<Addon, String>)> {
+    if !std::arch::is_x86_feature_detected!("sse4.1") {
+        return files.into_iter().map(|f| (f.0, Err(" add-ons need a CPU with SSE4.1".into()))).collect();
+    }
+    let at = |name: &str, text: &str, e: value::Error| {
+        let (line, column) = value::position(text, e.at);
+        format!("{name}:{line}:{column}: {}", e.what)
+    };
+    // 1. Read, and take the blocks.
+    let mut read = Vec::new();
+    for (name, text, language) in files {
+        let parse = match language {
+            Language::Yaml => yaml::parse,
+            Language::Toml => toml::parse,
+        };
+        let r = parse(&text).and_then(|v| Ok((ir::blocks(&v)?, v))).map_err(|e| at(&name, &text, e));
+        read.push((name, text, r));
+    }
+    // 2. Ids and registration; a name taken twice stops the second add-on.
+    let mut taken: Vec<String> = Vec::new();
+    for (name, text, r) in &mut read {
+        let Ok((defs, _)) = r else { continue };
+        let clash = defs.iter().find(|d| taken.contains(&d.name)).map(|d| (d.at, d.name.clone()));
+        if let Some((pos, block)) = clash {
+            *r = Err(at(name, text, value::Error { at: pos, what: format!("another add-on already has a block \"{block}\"") }));
+            continue;
+        }
+        for d in defs.iter() {
+            let Some(id) = palette.assign(&d.name, d.behaviour) else {
+                *r = Err(at(name, text, value::Error { at: d.at, what: "too many blocks of this kind in this world".into() }));
+                break;
+            };
+            taken.push(d.name.clone());
+            let custom = Custom { name: d.name.clone(), sounds_like: d.sounds_like, drops: Some(id), faces: d.faces.clone() };
+            kbx_voxel::custom::register(id, custom);
+        }
+    }
+    // Drops may name blocks of any add-on: only now are they all known.
+    for (name, text, r) in &mut read {
+        let Ok((defs, _)) = r else { continue };
+        for d in defs.iter() {
+            let Some(id) = kbx_voxel::custom::find(&d.name) else { continue };
+            let drops = match &d.drops {
+                Drops::Itself => Some(id),
+                Drops::Nothing => None,
+                Drops::Named(pos, other) => match block::named(other).filter(|&b| kbx_voxel::custom::is_item(b)) {
+                    Some(b) => Some(b),
+                    None => {
+                        *r = Err(at(name, text, value::Error { at: *pos, what: format!("\"{other}\" is not a block that can be held") }));
+                        break;
+                    }
+                },
+            };
+            let mut c = kbx_voxel::custom::get(id).unwrap().clone();
+            c.drops = drops;
+            kbx_voxel::custom::register(id, c);
+        }
+    }
+    palette.register_missing();
+    // 3. Compile.
+    read.into_iter()
+        .map(|(name, text, r)| {
+            let r = r.and_then(|(_, v)| ir::load(&v).map_err(|e| at(&name, &text, e))).and_then(Addon::build);
+            (name, r)
+        })
+        .collect()
+}
+
+/// Compiles every add-on of `dir`, in name order. A wrong one is reported
 /// in `lines` and skipped.
-pub fn load(dir: &Path, lines: &mut Vec<String>) -> Vec<Addon> {
+pub fn load(dir: &Path, palette: &mut Palette, lines: &mut Vec<String>) -> Vec<Addon> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-    files.retain(|p| p.extension().is_some_and(|e| e == "json"));
+    files.retain(|p| Language::of(p).is_some());
     files.sort();
-    let mut out = Vec::new();
+    let mut sources = Vec::new();
     for p in files {
-        match check(&p) {
-            Ok(a) => out.push(a),
+        let name = p.display().to_string().replace('\\', "/");
+        match std::fs::read_to_string(&p) {
+            Ok(text) => sources.push((name, text, Language::of(&p).unwrap())),
+            Err(e) => lines.push(format!("add-on not loaded: {name}: {e}")),
+        }
+    }
+    let start = std::time::Instant::now();
+    let mut out = Vec::new();
+    for (name, r) in compile_all(sources, palette) {
+        match r {
+            Ok(a) => {
+                println!("add-on compiled: {} ({name}): {} bytes of x86-64", a.name, a.size);
+                out.push(a);
+            }
             Err(e) => {
                 eprintln!("add-on not loaded: {e}");
                 lines.push(format!("add-on not loaded: {e}"));
             }
         }
+    }
+    if !out.is_empty() {
+        println!("add-ons ready in {} us", start.elapsed().as_micros());
     }
     out
 }
@@ -184,10 +289,12 @@ pub fn load(dir: &Path, lines: &mut Vec<String>) -> Vec<Addon> {
 /// Compiles one file and says so; an error begins with `file:line:column`.
 pub fn check(path: &Path) -> Result<Addon, String> {
     let name = path.display().to_string().replace('\\', "/");
-    let source = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    let language = Language::of(path).ok_or_else(|| format!("{name}: an add-on is a .yaml or .toml file"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
     let start = std::time::Instant::now();
-    let a = Addon::compile(&source).map_err(|e| format!("{name}:{e}"))?;
-    let us = start.elapsed().as_micros();
-    println!("add-on compiled: {} ({name}): {} bytes of x86-64 in {us} us", a.name, a.size);
+    let a = compile_all(vec![(name.clone(), text, language)], &mut Palette::default()).pop().unwrap().1?;
+    let blocks = kbx_voxel::custom::all().len();
+    println!("add-on compiled: {} ({name}): {} bytes of x86-64, {blocks} blocks, in {} us", a.name, a.size, start.elapsed().as_micros());
     Ok(a)
 }
+

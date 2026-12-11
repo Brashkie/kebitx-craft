@@ -35,6 +35,8 @@ pub mod lod {
         pub flow_lo: u8,
         pub flow_hi: u8,
         pub glass: u8,
+        pub clear_lo: u8,
+        pub clear_hi: u8,
         pub leaves: u8,
     }
 
@@ -273,10 +275,13 @@ pub mod geom {
         pub mip_scale: f32,
         pub origin: [f32; 3],
         pub scale: f32,
-        /// 1 for water blocks, by block id.
-        pub water: &'static [u8; 256],
+        /// By block id: 1 water, 2 shines (its triangles get `GLOW`).
+        pub kind: &'static [u8; 256],
         pub face_shade: [u16; 6],
     }
+
+    /// The `shade` of a triangle that shines: its texture, unlit.
+    pub const GLOW: u16 = 0xFFFF;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -593,6 +598,8 @@ pub mod vivid {
             bloom: *mut f32,
         );
         fn kbx_vivid_glow_row(color: *mut u32, w: usize, glow: *const f32);
+        #[allow(clippy::too_many_arguments)]
+        fn kbx_vivid_shafts_row(open: *const f32, out: *mut f32, w: i32, h: i32, y: i32, sx: f32, sy: f32, strength: f32, glow: *const f32);
     }
 
     /// Lights row `y` in place; bright light is added to `bloom` (3 per 8
@@ -631,6 +638,15 @@ pub mod vivid {
                 c, color, depth.as_ptr(), water.as_ptr(), wmat.as_ptr(), all.color, all.depth, all.water, all.stride, y, bloom.as_mut_ptr(),
             )
         }
+    }
+
+    /// Adds to `row` (3 per tile, row `y` of `open`'s `w * h` tiles) the light
+    /// of the sun at tile (sx, sy) that reaches it past the tiles that are not
+    /// open sky.
+    pub fn shafts_row(open: &[f32], row: &mut [f32], (w, h, y): (usize, usize, usize), sun: (f32, f32), strength: f32, glow: [f32; 3]) {
+        assert!(open.len() == w * h && row.len() == w * 3 && y < h && h < 1 << 20 && w < 1 << 20);
+        // SAFETY: sizes checked; the kernel reads only inside `open`.
+        unsafe { kbx_vivid_shafts_row(open.as_ptr(), row.as_mut_ptr(), w as i32, h as i32, y as i32, sun.0, sun.1, strength, glow.as_ptr()) }
     }
 
     /// Adds `glow` (3 per 8 pixels, one more at each end) to a row.

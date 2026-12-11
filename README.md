@@ -17,9 +17,10 @@
 ![Zig](https://img.shields.io/badge/Zig-0.14-F7A41D?style=for-the-badge&logo=zig&logoColor=white)
 ![C](https://img.shields.io/badge/C-C11-00599C?style=for-the-badge&logo=c&logoColor=white)
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
+![Fortran](https://img.shields.io/badge/Fortran-compite-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.8.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.9.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -138,19 +139,29 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 
 Hay **dos niveles**, y los dos acaban en código máquina:
 
-| | 📄 Add-ons en JSON | ⚙️ Mods nativos |
+| | 📄 Add-ons en YAML o TOML | ⚙️ Mods nativos |
 |---|---|---|
 | Para | Cualquiera, con un editor de texto | Quien quiere control total del hardware |
 | Se escribe en | Reglas: "cuando pase esto, haz aquello" | C, Zig, Rust o ensamblador |
 | Seguridad | Solo hace lo que el motor permite y no puede colgar el juego | Permisos completos: instala solo lo que sea de confianza |
 
-### 📄 Add-ons en JSON
+### 📄 Add-ons en YAML o TOML
 
-```json
-{ "event": "broken", "if": "block == stone && y < 40", "do": { "give": "lamp" } }
+```yaml
+blocks:
+  moonstone:
+    light: 11
+    texture: {pattern: tiles, colors: ["#a8c8f0", "#5878b0"]}
+on:
+  - event: broken
+    if: block == stone && y < 40
+    do: {give: moonstone}
 ```
 
-Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado. Añaden reglas, comandos del chat y recetas. Los errores se avisan con su línea y columna.
+Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado.
+- Añaden reglas, comandos del chat, recetas y **bloques nuevos** con su textura, que pueden brillar, ser transparentes o caer.
+- **En un servidor funcionan para todos:** cada jugador recibe los bloques y las recetas al entrar, sin instalar nada.
+- Los errores se avisan con su línea y columna, y los `.json` de antes siguen sirviendo.
 
 📄 Guía completa y cuatro ejemplos en **[modding/addons/README.md](modding/addons/README.md)**.
 
@@ -162,7 +173,7 @@ Un mod es una biblioteca nativa con una interfaz C, así que se escribe en **cua
 static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); }
 ```
 
-Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y hacer aparecer criaturas. Se copian en la carpeta `mods` y funcionan en mundos locales.
+Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y hacer aparecer criaturas. Se copian en la carpeta `mods`, y funcionan en mundos locales y en el servidor dedicado.
 
 📄 Guía, ejemplos e instrucciones en **[modding/README.md](modding/README.md)**.
 
@@ -218,7 +229,7 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
 | **Zero-Dependency** | Cero crates de crates.io. En Windows, ventana, entrada y memoria con FFI escrita a mano contra `user32`, `gdi32` y `kernel32`; en Linux, el protocolo X11 hablado directamente por el socket, sin `libX11`. Encoder PNG, compresión, formato de mundo y fuente de texto propios. |
 | **Native-First** | Sin Vulkan, OpenGL, DirectX ni wgpu. El renderizador es un rasterizador por CPU con AVX2. |
 | **Performance-First** | Nada entra sin medirse. Benchmark reproducible (`--bench`) con FPS medio, **1% low**, **0.1% low** y RAM. |
-| **Los lenguajes compiten** | Rust, Zig, C y Assembly (**nunca C++**) se enfrentan en cada ruta crítica. Gana el más rápido con salida idéntica bit a bit, y **el perdedor se borra**. |
+| **Los lenguajes compiten** | Rust, Zig, C, Assembly y Fortran (**nunca C++**) se enfrentan en cada ruta crítica. Gana el más rápido con salida idéntica bit a bit, y **el perdedor se borra**. |
 
 ---
 
@@ -228,7 +239,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 
 | Ruta crítica | Ganador | Ventaja sobre el rival |
 |---|:-:|---|
-| Ruido 2D (terreno y biomas) | ⚡ **Zig** | ×3,48 sobre Rust |
+| Rayos de sol (Vivid) | 🔧 **C** | ×1,11 sobre Fortran, ×2,5 sobre Rust |
+| Ruido 2D (terreno y biomas) | ⚡ **Zig** | ×3,48 sobre Rust; defendido frente a C y Fortran en la ronda 16 |
 | Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
@@ -371,6 +383,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.6 | +3% (suelo: **+7%**) | +7% (suelo: **+17%**) | Rondas 11 y 12 (secciones tapadas, visibilidad en ASM), tres criaturas |
 | 1.7 | = 1.6 (mar: **+45%**) | +3% (mar: **+47%**) | Ronda 13 (agua en AVX2), add-ons en JSON |
 | 1.8 | = 1.7 | = 1.7 | Modo Vivid opcional, rondas 14 y 15, física de bloques |
+| 1.9 | = 1.8 | = 1.8 | Bloques y add-ons en YAML/TOML, también en el servidor; rondas 16 y 17 (Fortran) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -396,7 +409,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 64 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 73 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -439,7 +452,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--vivid` | Activa el modo Vivid |
 | `--mute` | Sin sonido |
 | `--no-mods` | No cargar los mods de `mods` ni los add-ons de `addons` |
-| `--check-addon FILE.json` | Compila un add-on, muestra sus errores y sale |
+| `--check-addon FILE.yaml` | Compila un add-on, muestra sus errores y sale |
 | `--sound-test FILE.wav` | Escribe todos los sonidos sintetizados en un WAV y sale |
 | `--bench N` | Benchmark reproducible de N frames (no guarda, salvo que se pase `--world`) |
 | `--shot FILE.png` | Con `--bench`, captura del último frame |
@@ -470,7 +483,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.6**: Saltadunas, cuernoescarchas y lucernas; ronda 11 (secciones tapadas) y ronda 12 (visibilidad en ASM), hasta +17% de FPS
 - [x] **1.7**: Add-ons en JSON compilados a x86-64; ronda 13 (agua en AVX2), hasta +47% de FPS en el mar
 - [x] **1.8**: Modo Vivid (sombras, luces dinámicas, reflejos, resplandor); rondas 14 y 15; arena con física, hierba y hojas vivas
-- [ ] **1.9**: Bloques nuevos desde un add-on, con su textura; mods y add-ons en el servidor dedicado
+- [x] **1.9**: Add-ons en YAML y TOML con bloques nuevos; mods y add-ons en el servidor dedicado; Fortran entra en la competición
+- [ ] **2.0**: Criaturas nuevas desde un add-on; ASM y Fortran en las rutas nuevas
 - [ ] **Más adelante**: clima (lluvia y nieve)
 
 ---
@@ -479,7 +493,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 
 - **Vivid:** las criaturas y los jugadores reciben sombras, pero no las proyectan; las luces que se mueven atraviesan las paredes; el agua solo refleja lo que se ve en pantalla.
 - **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
-- **Mods y add-ons:** solo funcionan en mundos locales. Los mods son código nativo sin aislamiento; los add-ons en JSON sí están limitados, pero sus variables no se guardan al salir.
+- **Mods y add-ons:** los mods son código nativo sin aislamiento; los add-ons sí están limitados, pero sus variables no se guardan al salir.
 - **Linux:**
   - El sonido necesita PulseAudio o PipeWire; no habla con ALSA directamente.
   - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.

@@ -3,6 +3,7 @@
 
 pub mod block;
 pub mod chunk;
+pub mod custom;
 pub mod fluid;
 pub mod light;
 pub mod living;

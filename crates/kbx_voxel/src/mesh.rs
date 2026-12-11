@@ -356,7 +356,7 @@ const CLASS: [u8; 256] = {
             CL_AIR
         } else if crate::block::is_water(b) {
             CL_WATER
-        } else if b == crate::block::GLASS {
+        } else if crate::block::is_clear(b) {
             CL_GLASS
         } else if b == crate::block::LEAVES {
             CL_LEAVES

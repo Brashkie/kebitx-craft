@@ -10,13 +10,16 @@ use kbx_life::fauna::{Herd, Kind};
 use kbx_math::Vec3;
 use kbx_platform::Library;
 use kbx_voxel::World;
+use kbx_voxel::custom::Palette;
 use kbx_voxel::block::{Block, CACTUS, GRASS};
 
 use crate::addon::{self, Addon};
 use crate::inventory::{Inventory, Recipe};
-use crate::sound::Sfx;
 
 pub const API_VERSION: u32 = 1;
+
+/// The sounds of the mod API, by number.
+pub const SOUNDS: [Sound; 8] = [Sound::Pickup, Sound::Click, Sound::Splash, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime];
 
 /// What a callback can see and change, borrowed from the game for one call.
 pub struct Host<'a> {
@@ -27,9 +30,17 @@ pub struct Host<'a> {
     pub pos: Vec3,
     pub eye: Vec3,
     pub dir: Vec3,
-    pub sfx: &'a Sfx,
-    /// Chat lines the mods wrote.
+    /// Chat lines the mods wrote, and sounds they asked for.
     pub lines: Vec<String>,
+    pub sounds: Vec<Sound>,
+}
+
+impl<'a> Host<'a> {
+    /// The world as seen from a player at `pos` looking along `dir`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(world: &'a mut World, inv: &'a mut Inventory, herd: &'a mut Herd, time: &'a mut f32, pos: Vec3, eye: Vec3, dir: Vec3) -> Host<'a> {
+        Host { world, inv, herd, time, pos, eye, dir, lines: Vec::new(), sounds: Vec::new() }
+    }
 }
 
 type Ctx = *mut c_void;
@@ -75,9 +86,11 @@ unsafe fn host<'a>(ctx: Ctx) -> &'a mut Host<'a> {
     unsafe { &mut *(ctx as *mut Host<'a>) }
 }
 
-/// Blocks a mod may place or give: the 16 ids of the header.
+/// Blocks a mod may place or give: the 16 ids of the header, and those of
+/// the add-ons.
 fn valid_block(b: i32) -> Option<Block> {
-    (0..=CACTUS as i32).contains(&b).then_some(b as Block)
+    let b = u8::try_from(b).ok()?;
+    (b <= CACTUS || kbx_voxel::custom::get(b).is_some()).then_some(b)
 }
 
 unsafe extern "C" fn log(ctx: Ctx, text: *const c_char) {
@@ -165,18 +178,8 @@ unsafe extern "C" fn spawn_creature(ctx: Ctx, kind: i32, x: i32, z: i32) -> i32 
 }
 
 unsafe extern "C" fn play_sound(ctx: Ctx, sound: i32) {
-    let s = match sound {
-        0 => Sound::Pickup,
-        1 => Sound::Click,
-        2 => Sound::Splash,
-        3 => Sound::Chat,
-        4 => Sound::Critter,
-        5 => Sound::Yip,
-        6 => Sound::Horn,
-        7 => Sound::Chime,
-        _ => return,
-    };
-    unsafe { host(ctx) }.sfx.play(s, 0.7);
+    let Some(&s) = usize::try_from(sound).ok().and_then(|i| SOUNDS.get(i)) else { return };
+    unsafe { host(ctx) }.sounds.push(s);
 }
 
 /// Runs `f` with an `Api` bound to `h`.
@@ -218,7 +221,7 @@ pub struct Mods {
 impl Mods {
     /// Loads every library of `dir` and compiles every add-on of `addons`,
     /// in name order. A broken one is reported and skipped.
-    pub fn load(dir: &Path, addons: &Path, h: &mut Host) -> Mods {
+    pub fn load(dir: &Path, addons: &Path, palette: &mut Palette, h: &mut Host) -> Mods {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
@@ -239,7 +242,7 @@ impl Mods {
                 Err(e) => eprintln!("mod {} not loaded: {e}", p.display()),
             }
         }
-        mods.addons = addon::load(addons, &mut h.lines);
+        mods.addons = addon::load(addons, palette, &mut h.lines);
         for a in &mut mods.addons {
             a.start(h);
         }
@@ -362,21 +365,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.49f32);
-        let sfx = Sfx::new(false);
         let ground = world.surface_y(8, 8).unwrap();
         let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
-        let mut h = Host {
-            world: &mut world,
-            inv: &mut inv,
-            herd: &mut herd,
-            time: &mut time,
-            pos,
-            eye: pos + Vec3::new(0.0, 1.6, 0.0),
-            dir: Vec3::new(0.0, -1.0, 0.0),
-            sfx: &sfx,
-            lines: Vec::new(),
-        };
-        let mut mods = Mods::load(&dir, &dir.join("none"), &mut h);
+        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+        let mut mods = Mods::load(&dir, &dir.join("none"), &mut Palette::default(), &mut h);
         assert_eq!(mods.names(), ["builder (C)", "lucky miner (ASM)", "shepherd (Rust)", "town crier (Zig)"]);
 
         // C: a hollow glass ball on the block under the player.

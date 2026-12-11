@@ -18,7 +18,8 @@ typedef struct {
     float pos[3], r[3], u[3], f[3];
     float fpx, cx, cy, tan_x, tan_y, w, h, mip_scale;
     float origin[3], scale;
-    const uint8_t *water;
+    /* Per block: 1 water, 2 shines (drawn with its own colours). */
+    const uint8_t *kind;
     uint16_t face_shade[6];
 } Ctx;
 typedef struct { uint8_t p[3], w, h, face, block, flags, sky[4], blk[4]; } Quad;
@@ -77,7 +78,7 @@ size_t kbx_geom(const Ctx *c, const Quad *quads, size_t n, Tri *op, size_t *opn,
         Vert v[4];
         for (int k = 0; k < 4; k++) v[k] = (Vert){sx[k], sy[k], iw[k], uw[k], vw[k], sw[k], bw[k]};
         uint16_t tex = (uint16_t)(q->block * 3 + (q->face == 2 ? 0 : q->face == 3 ? 2 : 1));
-        int water = c->water[q->block];
+        const int water = c->kind[q->block] & 1, glow = c->kind[q->block] & 2;
         for (int k = 1; k < 3; k++) {
             float min_y = minf(minf(sy[0], sy[k]), sy[k + 1]), max_y = maxf(maxf(sy[0], sy[k]), sy[k + 1]);
             float min_x = minf(minf(sx[0], sx[k]), sx[k + 1]), max_x = maxf(maxf(sx[0], sx[k]), sx[k + 1]);
@@ -89,7 +90,7 @@ size_t kbx_geom(const Ctx *c, const Quad *quads, size_t n, Tri *op, size_t *opn,
             o->v[2] = v[k + 1];
             o->lod_k = lod_k;
             o->tex = tex;
-            o->shade = c->face_shade[q->face];
+            o->shade = glow ? 0xFFFF : c->face_shade[q->face];
             o->y0 = (int16_t)y0;
             o->y1 = (int16_t)y1;
         }

@@ -14,6 +14,8 @@
 //! `span_blend`: translucent surfaces (water), blended over what is
 //! already drawn, without writing depth.
 
+use kbx_native::geom::GLOW;
+
 use crate::texture::{MIP_OFFSET, TRANSPARENT};
 
 /// Interpolated attributes, all divided by w (linear in screen space).
@@ -70,7 +72,7 @@ fn shade_pixel(texel: u32, s: u32, b: u32, fog: u32, sh: &Shading) -> u32 {
     let l = &sh.light;
     let ch = |k: usize, shift: u32| {
         let m = (l.sun[k] * s2 + l.sky[k] * s + l.lamp[k] * b) >> 8;
-        let m = ((m * sh.shade) >> 8).min(MAX_MUL);
+        let m = if sh.shade == GLOW as u32 { 256 } else { ((m * sh.shade) >> 8).min(MAX_MUL) };
         let c = ((((texel >> shift) & 255) * m) >> 8).min(255);
         let f = (sh.fog_color >> shift) & 255;
         ((c * inv + f * fog) >> 8) << shift

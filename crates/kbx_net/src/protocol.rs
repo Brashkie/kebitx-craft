@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 5;
+pub const PROTOCOL: u16 = 6;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
@@ -52,7 +52,30 @@ pub enum ServerMsg {
     /// Blocks that just began to fall, to be shown: the changes themselves
     /// come in `Blocks`.
     Falls(Vec<([i32; 3], u8)>),
+    /// What the server's add-ons bring, sent once after `Welcome`.
+    Content { blocks: Vec<NetBlock>, recipes: Vec<NetRecipe> },
+    /// Items a mod or add-on gave this player.
+    Give { block: u8, count: u16 },
+    /// A sound for this player only (the sounds of the mod API).
+    Sound(u8),
 }
+
+/// A block of an add-on: id, name, the block it sounds like, what it
+/// drops, and its top, side and bottom textures (16x16 each).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetBlock {
+    pub id: u8,
+    pub name: String,
+    pub sounds_like: u8,
+    pub drops: Option<u8>,
+    pub faces: Box<[[u32; 256]; 3]>,
+}
+
+/// Ingredients and result.
+pub type NetRecipe = (Vec<(u8, u16)>, (u8, u16));
+
+/// Most blocks and recipes one `Content` may carry.
+pub const MAX_CONTENT: usize = 256;
 
 // ---- encoding ---------------------------------------------------------------
 
@@ -259,6 +282,32 @@ impl ServerMsg {
                 }
                 11
             }
+            ServerMsg::Content { blocks, recipes } => {
+                w.u32(blocks.len() as u32);
+                for b in blocks {
+                    w.u8(b.id).str(&b.name).u8(b.sounds_like).u8(b.drops.is_some() as u8).u8(b.drops.unwrap_or(0));
+                    b.faces.iter().flatten().for_each(|&t| {
+                        w.u32(t);
+                    });
+                }
+                w.u32(recipes.len() as u32);
+                for (inputs, (block, count)) in recipes {
+                    w.u8(inputs.len() as u8);
+                    for &(b, n) in inputs {
+                        w.u8(b).u16(n);
+                    }
+                    w.u8(*block).u16(*count);
+                }
+                12
+            }
+            ServerMsg::Give { block, count } => {
+                w.u8(*block).u16(*count);
+                13
+            }
+            ServerMsg::Sound(s) => {
+                w.u8(*s);
+                14
+            }
         };
         frame(kind, w)
     }
@@ -308,6 +357,34 @@ impl ServerMsg {
                 }
                 ServerMsg::Mobs(v)
             }
+            12 => {
+                let n = r.u32()? as usize;
+                if n > MAX_CONTENT {
+                    return None;
+                }
+                let mut blocks = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, name, sounds_like, has, drops) = (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
+                    let mut faces = Box::new([[0u32; 256]; 3]);
+                    for t in faces.iter_mut().flatten() {
+                        *t = r.u32()?;
+                    }
+                    blocks.push(NetBlock { id, name, sounds_like, drops: (has != 0).then_some(drops), faces });
+                }
+                let n = r.u32()? as usize;
+                if n > MAX_CONTENT {
+                    return None;
+                }
+                let mut recipes = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let k = r.u8()?;
+                    let inputs = (0..k).map(|_| Some((r.u8()?, r.u16()?))).collect::<Option<Vec<_>>>()?;
+                    recipes.push((inputs, (r.u8()?, r.u16()?)));
+                }
+                ServerMsg::Content { blocks, recipes }
+            }
+            13 => ServerMsg::Give { block: r.u8()?, count: r.u16()? },
+            14 => ServerMsg::Sound(r.u8()?),
             _ => return None,
         };
         r.end(m)
@@ -387,6 +464,13 @@ mod tests {
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));
         roundtrip_server(ServerMsg::Time(0.75));
         roundtrip_server(ServerMsg::Chat { from: 3, text: "buen día".into() });
+        let faces = Box::new(std::array::from_fn(|f| std::array::from_fn(|i| (f * 256 + i) as u32 * 7919)));
+        roundtrip_server(ServerMsg::Content {
+            blocks: vec![NetBlock { id: 64, name: "rubí".into(), sounds_like: 1, drops: None, faces }],
+            recipes: vec![(vec![(4, 2), (64, 1)], (65, 3))],
+        });
+        roundtrip_server(ServerMsg::Give { block: 64, count: 9 });
+        roundtrip_server(ServerMsg::Sound(3));
         roundtrip_server(ServerMsg::Falls(vec![([1, -2, 3], 4)]));
         roundtrip_server(ServerMsg::Mobs(vec![(1, 0, [1.5, 70.0, -3.5], 0.5, 1), (2, 3, [0.0, 64.0, 9.0], -2.0, 0)]));
     }

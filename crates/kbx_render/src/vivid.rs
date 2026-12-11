@@ -64,7 +64,8 @@ pub struct PointLight {
 /// Textures that shine by themselves.
 #[inline]
 pub(crate) fn emits(tex: u16) -> bool {
-    matches!((tex / 3) as u8, block::LAMP | block::GLIMMER)
+    let b = (tex / 3) as u8;
+    b == block::GLIMMER || block::emission(b) > 0
 }
 
 /// What a shadow map was drawn for.
@@ -155,7 +156,7 @@ static SEE_THROUGH: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = (block::is_water(i as u8) || i as u8 == block::GLASS || i as u8 == block::AIR) as u8;
+        t[i] = (block::is_water(i as u8) || block::is_clear(i as u8) || i as u8 == block::AIR) as u8;
         i += 1;
     }
     t
@@ -460,27 +461,11 @@ pub(crate) fn glow(f: &Frame, v: Buffers, width: usize, height: usize, depth: *c
         let off = ((sx / w as f32 - 0.5).abs().max((sy / h as f32 - 0.5).abs()) - 0.5).max(0.0);
         let strength = v.shafts * (1.0 - off * 1.6).max(0.0) * z.min(1.0);
         if strength > 0.0 {
-            const STEPS: usize = 20;
             let out = SyncPtr(tiles.as_mut_ptr());
             pool.run(h, |y| {
-                for x in 0..w {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let (dx, dy) = ((sx - px) / STEPS as f32, (sy - py) / STEPS as f32);
-                    let mut light = 0.0;
-                    for k in 1..=STEPS {
-                        let (qx, qy) = (px + dx * k as f32, py + dy * k as f32);
-                        if qx >= 0.0 && qy >= 0.0 && (qx as usize) < w && (qy as usize) < h {
-                            light += open[qy as usize * w + qx as usize] * (1.0 - 0.5 * k as f32 / STEPS as f32);
-                        }
-                    }
-                    let far = ((sx - px) / w as f32).hypot((sy - py) / h as f32);
-                    let a = light / STEPS as f32 * strength * (1.0 - far * 0.9).max(0.0).powi(2);
-                    // SAFETY: each row its own tiles.
-                    let t = unsafe { &mut *out.get().add(y * w + x) };
-                    for k in 0..3 {
-                        t[k] += f.glow[k] * a;
-                    }
-                }
+                // SAFETY: each row its own tiles.
+                let row = unsafe { std::slice::from_raw_parts_mut(out.get().add(y * w) as *mut f32, w * 3) };
+                kbx_native::vivid::shafts_row(&open, row, (w, h, y), (sx, sy), strength, f.glow);
             });
         }
     }

@@ -46,6 +46,30 @@ pub const GLIMMER_WING: Block = 35;
 
 pub const BLOCK_COUNT: usize = 36;
 
+/// Ids for the blocks of add-ons (see `custom`): the range says how a block
+/// behaves.
+pub const CUSTOM_SOLID: std::ops::Range<Block> = 64..128;
+/// 8 ids for each light level 1, 3, ... 15.
+pub const CUSTOM_GLOWING: std::ops::Range<Block> = 128..192;
+pub const CUSTOM_CLEAR: std::ops::Range<Block> = 192..208;
+pub const CUSTOM_LOOSE: std::ops::Range<Block> = 208..224;
+
+const fn within(b: Block, r: std::ops::Range<Block>) -> bool {
+    b >= r.start && b < r.end
+}
+
+/// Glass and the like: light and sight go through.
+#[inline]
+pub const fn is_clear(b: Block) -> bool {
+    b == GLASS || within(b, CUSTOM_CLEAR)
+}
+
+/// Blocks that fall without support.
+#[inline]
+pub const fn falls(b: Block) -> bool {
+    b == SAND || within(b, CUSTOM_LOOSE)
+}
+
 /// Creative-mode palette for keys 1..9.
 pub const HOTBAR: [Block; 9] = [STONE, DIRT, PLANKS, LOG, COBBLE, BRICK, GLASS, SAND, LAMP];
 
@@ -77,7 +101,8 @@ pub const fn flow_block(level: u8) -> Block {
 #[inline]
 pub const fn opacity(b: Block) -> u8 {
     match b {
-        AIR | GLASS => 0,
+        AIR => 0,
+        _ if is_clear(b) => 0,
         LEAVES => 1,
         _ if is_water(b) => 2,
         _ => 15,
@@ -89,6 +114,7 @@ pub const fn opacity(b: Block) -> u8 {
 pub const fn emission(b: Block) -> u8 {
     match b {
         LAMP => 15,
+        _ if within(b, CUSTOM_GLOWING) => (b - CUSTOM_GLOWING.start) / 8 * 2 + 1,
         _ => 0,
     }
 }
@@ -118,7 +144,7 @@ pub const fn face_visible(b: Block, neighbor: Block) -> bool {
         AIR => true,
         _ if is_water(neighbor) => !is_water(b),
         // Cut-out blocks: what is behind them stays visible.
-        GLASS => b != GLASS,
+        _ if is_clear(neighbor) => !is_clear(b),
         LEAVES => b != LEAVES,
         _ => false,
     }
@@ -131,6 +157,7 @@ pub fn drop_of(b: Block) -> Option<Block> {
         GRASS => Some(DIRT),
         LEAVES | GLASS | BEDROCK | AIR => None,
         _ if is_water(b) => None,
+        _ if b >= CUSTOM_SOLID.start => crate::custom::get(b).and_then(|c| c.drops),
         _ => Some(b),
     }
 }
@@ -153,6 +180,11 @@ pub fn name(b: Block) -> &'static str {
         LAMP => "lamp",
         CACTUS => "cactus",
         _ if is_water(b) => "water",
-        _ => "unknown",
+        _ => crate::custom::get(b).map_or("unknown", |c| &c.name),
     }
+}
+
+/// The block with this name, the game's own or an add-on's.
+pub fn named(n: &str) -> Option<Block> {
+    (0..=CACTUS).find(|&b| name(b) == n).or_else(|| crate::custom::find(n))
 }

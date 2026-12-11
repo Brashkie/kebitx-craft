@@ -1,10 +1,12 @@
-//! From an add-on's JSON to a small typed program: names are resolved and
+//! From what an add-on says to a small typed program: names are resolved and
 //! every mistake is found here, before any code is made.
 
 use kbx_life::fauna;
+use kbx_render::texture::{PATTERNS, pattern};
+use kbx_voxel::custom::{Behaviour, CLEAR_TEXEL, Face, MAX_NAME};
 use kbx_voxel::block::{self, Block};
 
-use super::json::{Error, Kind, Value, err, parse};
+use super::value::{Error, Kind, Value, err};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -129,9 +131,142 @@ const READINGS: [(&str, Func); 8] = [
     ("target.z", Func::TargetAt(2)),
 ];
 
-/// The blocks an add-on may name: those of the mod API.
+/// The blocks an add-on may name: those of the mod API and those of every
+/// add-on (registered before any is compiled).
 fn block_named(name: &str) -> Option<Block> {
-    (0..=block::CACTUS).find(|&b| block::name(b) == name)
+    block::named(name)
+}
+
+// ---- blocks ------------------------------------------------------------------
+
+/// What breaking a block of an add-on gives.
+pub enum Drops {
+    Itself,
+    Nothing,
+    /// Another block, by name and where it was named.
+    Named(usize, String),
+}
+
+pub struct BlockDef {
+    pub at: usize,
+    pub name: String,
+    pub behaviour: Behaviour,
+    pub sounds_like: Block,
+    pub drops: Drops,
+    pub faces: Box<[Face; 3]>,
+}
+
+const SOUND_OF: [(&str, Block); 7] =
+    [("stone", block::STONE), ("dirt", block::DIRT), ("sand", block::SAND), ("wood", block::PLANKS), ("glass", block::GLASS), ("leaves", block::LEAVES), ("snow", block::SNOW)];
+
+/// The `blocks` of an add-on (they get their ids before anything is
+/// compiled, so that every add-on can use every block by name).
+pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
+    let Some(list) = (match &root.kind {
+        Kind::Object(f) => get(f, "blocks"),
+        _ => None,
+    }) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<BlockDef> = Vec::new();
+    for (at, name, v) in object(list, &[])? {
+        let valid = !name.is_empty() && name.len() <= MAX_NAME && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid {
+            return err(*at, format!("a block's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
+        }
+        if (0..=block::CACTUS).any(|b| block::name(b) == name) || ["x", "y", "z"].contains(&name.as_str()) {
+            return err(*at, format!("\"{name}\" is already a block of the game"));
+        }
+        let f = object(v, &["texture", "light", "clear", "falls", "sound", "drops"])?;
+        let flag = |k: &str| match get(f, k).map(|v| &v.kind) {
+            None | Some(Kind::Bool(false)) => Ok(false),
+            Some(Kind::Bool(true)) => Ok(true),
+            _ => err(get(f, k).unwrap().at, format!("\"{k}\" is true or false")),
+        };
+        let light = get(f, "light").map(|v| integer(v).and_then(|l| if (0..=15).contains(&l) { Ok(l) } else { err(v.at, "light goes from 0 to 15") })).transpose()?;
+        let behaviour = match (light.filter(|&l| l > 0), flag("clear")?, flag("falls")?) {
+            (None, false, false) => Behaviour::Solid,
+            (Some(l), false, false) => Behaviour::Glowing(l as u8),
+            (None, true, false) => Behaviour::Clear,
+            (None, false, true) => Behaviour::Loose,
+            _ => return err(v.at, "a block may have one of light, clear or falls, not more"),
+        };
+        let sounds_like = match get(f, "sound") {
+            None => block::STONE,
+            Some(s) => SOUND_OF[index_of(&SOUND_OF.map(|s| s.0), s, "sound of blocks")? as usize].1,
+        };
+        let drops = match get(f, "drops") {
+            None => Drops::Itself,
+            Some(Value { kind: Kind::Text(t), .. }) if t == "nothing" => Drops::Nothing,
+            Some(Value { kind: Kind::Text(t), at }) => Drops::Named(*at, t.clone()),
+            Some(d) => return err(d.at, "\"drops\" is the name of a block, or nothing"),
+        };
+        let texture = need(v, f, "texture")?;
+        let clear = behaviour == Behaviour::Clear;
+        let seed = out.len() as i32 * 7919 + name.len() as i32;
+        let faces = match object(texture, &[]) {
+            Ok(t) if get(t, "side").is_some() => {
+                object(texture, &["top", "side", "bottom"])?;
+                let side = face(need(texture, t, "side")?, clear, seed)?;
+                let other = |k| get(t, k).map_or(Ok(side), |v| face(v, clear, seed + 1));
+                [other("top")?, side, other("bottom")?]
+            }
+            _ => [face(texture, clear, seed)?; 3],
+        };
+        out.push(BlockDef { at: *at, name: name.clone(), behaviour, sounds_like, drops, faces: Box::new(faces) });
+    }
+    Ok(out)
+}
+
+/// `#rrggbb`.
+fn color(v: &Value) -> Result<u32, Error> {
+    match text(v)?.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        Some(c) => Ok(c),
+        None => err(v.at, "a colour is written #rrggbb, like #ff8000"),
+    }
+}
+
+/// One face: a pattern and its colours, or 16 lines of 16 letters.
+fn face(v: &Value, clear: bool, seed: i32) -> Result<Face, Error> {
+    let f = object(v, &["pattern", "colors", "pixels"])?;
+    if let Some(p) = get(f, "pixels") {
+        let colors = need(v, f, "colors")?;
+        let mut palette = Vec::new();
+        for (at, key, c) in object(colors, &[])? {
+            let mut k = key.chars();
+            let (Some(ch), None) = (k.next(), k.next()) else { return err(*at, "each colour is named by one character") };
+            let rgb = match &c.kind {
+                Kind::Text(t) if t == "clear" && clear => CLEAR_TEXEL,
+                Kind::Text(t) if t == "clear" => return err(c.at, "only blocks with \"clear: true\" may have holes"),
+                _ => color(c)?,
+            };
+            palette.push((ch, rgb));
+        }
+        let rows: Vec<&str> = text(p)?.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if rows.len() != 16 || rows.iter().any(|r| r.chars().count() != 16) {
+            return err(p.at, "\"pixels\" are 16 lines of 16 characters");
+        }
+        let mut out = [0; 256];
+        for (i, ch) in rows.iter().flat_map(|r| r.chars()).enumerate() {
+            match palette.iter().find(|p| p.0 == ch) {
+                Some(&(_, c)) => out[i] = c,
+                None => return err(p.at, format!("the character '{ch}' has no colour in \"colors\"")),
+            }
+        }
+        return Ok(out);
+    }
+    object(v, &["pattern", "colors"])?;
+    let (p, colors) = (need(v, f, "pattern")?, need(v, f, "colors")?);
+    let colors: Vec<u32> = match &colors.kind {
+        Kind::List(l) => l.iter().map(color).collect::<Result<_, _>>()?,
+        _ => vec![color(colors)?],
+    };
+    let name = text(p)?;
+    match PATTERNS.iter().find(|q| q.0 == name) {
+        None => err(p.at, format!("there is no pattern \"{name}\": use {}", PATTERNS.map(|q| q.0).join(", "))),
+        Some(&(_, n)) if n != colors.len() => err(v.at, format!("the pattern \"{name}\" takes {n} colour{}", if n == 1 { "" } else { "s" })),
+        Some(_) => Ok(pattern(name, &colors, seed).expect("checked above")),
+    }
 }
 
 fn index_of(list: &[&str], v: &Value, what: &str) -> Result<i32, Error> {
@@ -147,7 +282,7 @@ fn index_of(list: &[&str], v: &Value, what: &str) -> Result<i32, Error> {
 type Fields<'a> = &'a [(usize, String, Value)];
 
 fn object<'a>(v: &'a Value, allowed: &[&str]) -> Result<Fields<'a>, Error> {
-    let Kind::Object(f) = &v.kind else { return err(v.at, format!("expected an object, found {}", v.kind.name())) };
+    let Kind::Object(f) = &v.kind else { return err(v.at, format!("expected fields, found {}", v.kind.name())) };
     match f.iter().find(|f| !allowed.is_empty() && !allowed.contains(&f.1.as_str())) {
         Some((at, name, _)) => err(*at, format!("unknown field \"{name}\": expected {}", allowed.join(", "))),
         None => Ok(f),
@@ -185,14 +320,14 @@ fn need<'a>(v: &Value, f: Fields<'a>, name: &str) -> Result<&'a Value, Error> {
 
 // ---- the add-on --------------------------------------------------------------
 
-pub fn load(source: &str) -> Result<Program, Error> {
-    let root = parse(source)?;
-    let f = object(&root, &["name", "format", "vars", "recipes", "commands", "on"])?;
-    let format = need(&root, f, "format")?;
+/// Checks an add-on already read from its file.
+pub fn load(root: &Value) -> Result<Program, Error> {
+    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks"])?;
+    let format = need(root, f, "format")?;
     if integer(format)? != 1 {
         return err(format.at, "this game reads format 1");
     }
-    let name = need(&root, f, "name")?;
+    let name = need(root, f, "name")?;
     let mut c = Compiler { vars: Vec::new(), locals: Vec::new(), most: 0 };
     let mut p = Program {
         name: kbx_net::protocol::clean_chat(text(name)?).map_or_else(|| err(name.at, "the name is empty"), Ok)?,
@@ -648,11 +783,16 @@ impl ExprReader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::json::position;
+    use super::super::value::position;
+    use super::super::yaml;
     use super::*;
 
+    fn read(source: &str) -> Result<Program, Error> {
+        load(&yaml::parse(source)?)
+    }
+
     fn fails(source: &str) -> (usize, usize, String) {
-        match load(source) {
+        match read(source) {
             Ok(_) => panic!("accepted: {source}"),
             Err(e) => {
                 let (l, c) = position(source, e.at);
@@ -689,8 +829,8 @@ mod tests {
         assert!(fails("{\"name\": \"t\"}").2.contains("format"));
         assert!(fails("{\"format\": 2, \"name\": \"t\"}").2.contains("format 1"));
         assert!(fails("{\"format\": 1, \"name\": \"t\", \"vars\": {\"stone\": 1}}").2.contains("taken"));
-        assert!(load(&with(&format!("\"n = {}1\"", "(".repeat(50_000)))).is_err());
-        assert!(load(&with(&format!("\"n = 1{}\"", " + n".repeat(50_000)))).is_err());
+        assert!(read(&with(&format!("\"n = {}1\"", "(".repeat(50_000)))).is_err());
+        assert!(read(&with(&format!("\"n = 1{}\"", " + n".repeat(50_000)))).is_err());
     }
 
     #[test]

@@ -43,18 +43,20 @@ const ZIG_IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
     flow_lo: crate::block::FLOW_1,
     flow_hi: crate::block::FLOW_7,
     glass: crate::block::GLASS,
+    clear_lo: crate::block::CUSTOM_CLEAR.start,
+    clear_hi: crate::block::CUSTOM_CLEAR.end - 1,
     leaves: crate::block::LEAVES,
 };
 
 // The Zig kernel assumes: water = WATER or FLOW_1..=FLOW_7, and the blocks
-// light can be in are exactly air, water, glass and leaves. If the block
+// light can be in are exactly air, water, glass, clear add-on blocks and leaves. If the block
 // rules change, this stops the build instead of silently diverging.
 const _: () = {
     let mut i = 0;
     while i < 256 {
         let b = i as u8;
         let water = b == WATER || (b >= ZIG_IDS.flow_lo && b <= ZIG_IDS.flow_hi);
-        let open = b == AIR || water || b == ZIG_IDS.glass || b == ZIG_IDS.leaves;
+        let open = b == AIR || water || b == ZIG_IDS.glass || (b >= ZIG_IDS.clear_lo && b <= ZIG_IDS.clear_hi) || b == ZIG_IDS.leaves;
         assert!(water == ((CLASS[i] & CLASS_WATER) != 0), "water rule changed: update zig/lod.zig");
         assert!(open == ((CLASS[i] & CLASS_OPEN) != 0), "opacity rule changed: update zig/lod.zig");
         i += 1;

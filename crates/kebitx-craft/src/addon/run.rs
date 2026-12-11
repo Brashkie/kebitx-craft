@@ -35,11 +35,10 @@ impl Env {
 /// Whole number in 0..n.
 unsafe extern "C" fn random(env: *mut Env, n: i32) -> i32 {
     let env = unsafe { &mut *env };
-    let s = &mut env.seed;
-    *s ^= *s << 13;
-    *s ^= *s >> 17;
-    *s ^= *s << 5;
-    if n <= 0 { 0 } else { ((*s as u64 * n as u64) >> 32) as i32 }
+    let mut r = kbx_math::Rng::resume(env.seed);
+    let v = r.below(n.max(0) as u32) as i32;
+    env.seed = r.state();
+    v
 }
 
 /// A line longer than this is cut by the chat anyway.

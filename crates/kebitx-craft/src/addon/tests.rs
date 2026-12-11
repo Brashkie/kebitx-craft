@@ -3,14 +3,14 @@
 //! add-ons in a real world.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, apply};
 use super::run::{Env, FUEL};
 use super::*;
+use kbx_voxel::custom::Palette;
 use crate::inventory::Inventory;
 use crate::mods::Api;
-use crate::sound::Sfx;
 use kbx_life::fauna::{Herd, Kind};
 use kbx_math::Vec3;
 use kbx_voxel::World;
@@ -339,8 +339,8 @@ fn compiled_code_matches_the_interpreter() {
 fn addon_speed() {
     let source = r#"{ "format": 1, "name": "t", "vars": { "s": 0 }, "on": [ { "event": "start", "do":
         { "repeat": 99999, "as": "i", "do": { "if": "i % 3 == 0 && s < 1000000 || i * 7 > s", "then": "s += i / 2", "else": "s -= i + 1" } } } ] }"#;
-    let p = ir::load(source).unwrap();
-    let addon = Addon::compile(source).unwrap();
+    let p = ir::load(&yaml::parse(source).unwrap()).unwrap();
+    let addon = Addon::compile(source, Language::Yaml).unwrap();
     let mut f = Fake::default();
     let api = fake_api(&mut f);
     let mut best = [f64::MAX; 2];
@@ -365,10 +365,24 @@ fn addon_speed() {
 fn example_addons_play() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding/addons");
     let mut errors = Vec::new();
-    let mut list = load(&dir, &mut errors);
+    let mut palette = Palette::default();
+    let mut list = load(&dir, &mut palette, &mut errors);
     assert_eq!(errors, [""; 0]);
     let names: Vec<&str> = list.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["architect", "fireflies", "treasure hunt", "winter crafts"]);
+    assert_eq!(names, ["architect", "fireflies", "gems", "treasure hunt", "winter crafts"]);
+    // The blocks of gems, each in the range of what it does.
+    use kbx_voxel::block::{emission, falls, is_clear, named};
+    let id = |n: &str| named(n).unwrap_or_else(|| panic!("no {n}"));
+    assert!(emission(id("moonstone")) == 11 && is_clear(id("frost_glass")) && falls(id("gravel")));
+    assert!(emission(id("ruby")) == 0 && !is_clear(id("ruby")) && !falls(id("ruby")));
+    let frost = kbx_voxel::custom::get(id("frost_glass")).unwrap();
+    assert!(frost.faces[1][0] == 0xE8F4FF && frost.faces[1][19] == kbx_voxel::custom::CLEAR_TEXEL);
+    let textures = kbx_render::Textures::generate();
+    let side = |b| textures.get(kbx_render::Textures::index(b, kbx_render::texture::Slot::Side))[0];
+    assert!(side(id("frost_glass")) == 0xE8F4FF && side(id("ruby")) != side(200), "textures of add-on blocks");
+    // The same ids next time, whatever else changes.
+    let again = Palette::parse(&palette.to_text());
+    assert_eq!(again, palette);
 
     let mut world = World::new(1337, 2, None);
     world.headless = true;
@@ -378,22 +392,12 @@ fn example_addons_play() {
     let ground = world.surface_y(8, 8).unwrap();
     let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
     let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.25f32);
-    let sfx = Sfx::new(false);
-    let mut h = Host {
-        world: &mut world,
-        inv: &mut inv,
-        herd: &mut herd,
-        time: &mut time,
-        pos,
-        eye: pos + Vec3::new(0.0, 1.6, 0.0),
-        dir: Vec3::new(0.0, -1.0, 0.0),
-        sfx: &sfx,
-        lines: Vec::new(),
-    };
+    let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
     for a in &mut list {
         a.start(&mut h);
     }
-    let [architect, fireflies, treasure, winter] = &mut list[..] else { unreachable!() };
+    let [architect, fireflies, gems, treasure, winter] = &mut list[..] else { unreachable!() };
+    assert!(gems.recipes.iter().any(|r| r.output.0 == id("moonstone")));
 
     // A tower of the asked height where the player looks, with a lamp on top.
     assert!(architect.command(&mut h, "/tower 6"));
@@ -434,6 +438,7 @@ fn example_addons_play() {
         r#"{ "format": 1, "name": "endless", "vars": { "n": 0 },
              "on": [ { "event": "placed", "do": { "repeat": 2000000000, "do": { "repeat": 2000000000, "do": "n += 1" } } } ],
              "commands": { "n": { "do": { "say": "{n}" } } } }"#,
+        Language::Yaml,
     )
     .unwrap();
     h.lines.clear();
@@ -442,4 +447,50 @@ fn example_addons_play() {
     assert!(endless.command(&mut h, "/n"));
     assert_eq!(h.lines.len(), 2, "{:?}", h.lines);
     assert!(h.lines[0].contains("cut short") && h.lines[1] == (2 * (FUEL - 1)).to_string(), "{:?}", h.lines);
+}
+
+/// JSON is a part of YAML: add-ons of 1.7 and 1.8 keep working, and their
+/// machine code is the same as in TOML.
+#[test]
+fn json_yaml_and_toml_say_the_same() {
+    let json = r#"{"format": 1, "name": "t", "vars": {"n": 0}, "on": [{"event": "broken", "if": "y < 40", "do": ["n += 1", {"say": "{n}"}]}]}"#;
+    let yaml = "format: 1\nname: t\nvars: {n: 0}\non:\n  - event: broken\n    if: y < 40\n    do:\n      - n += 1\n      - say: \"{n}\"\n";
+    let toml = "format = 1\nname = 't'\nvars = { n = 0 }\n[[on]]\nevent = 'broken'\nif = 'y < 40'\ndo = ['n += 1', { say = '{n}' }]\n";
+    let code = |s: &str, l| {
+        let a = Addon::compile(s, l).unwrap();
+        // SAFETY: inside the mapping.
+        unsafe { std::slice::from_raw_parts(a.code.at(0) as *const u8, a.size).to_vec() }
+    };
+    let j = code(json, Language::Yaml);
+    assert_eq!(j, code(yaml, Language::Yaml));
+    assert_eq!(j, code(toml, Language::Toml));
+    assert_eq!(Language::of(Path::new("a.JSON")), Some(Language::Yaml));
+    assert_eq!(Language::of(Path::new("a.txt")), None);
+}
+
+/// No file, however broken, makes a reader panic.
+#[test]
+fn broken_files_are_refused_never_crash() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding/addons");
+    let mut r = Rng(0xFEED_5EED_1234_5678);
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let Some(language) = Language::of(&entry.path()) else { continue };
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for _ in 0..400 {
+            let mut b = text.clone().into_bytes();
+            for _ in 0..1 + r.n(4) {
+                let at = r.n(b.len() as u64) as usize;
+                match r.n(3) {
+                    0 => {
+                        let noise = b"[]{}:,-#'\"|> \n\tx0.=\\";
+                        b[at] = noise[r.n(noise.len() as u64) as usize];
+                    }
+                    1 => drop(b.remove(at)),
+                    _ => b.insert(at, b"\n  - : ["[r.n(8) as usize]),
+                }
+            }
+            let s = String::from_utf8_lossy(&b).into_owned();
+            let _ = compile_all(vec![("x".into(), s, language)], &mut kbx_voxel::custom::Palette::default());
+        }
+    }
 }

@@ -10,9 +10,10 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::block::{AIR, Block, DIRT, GRASS, LEAVES, LOG, SAND, is_solid, is_water, opacity};
+use crate::block::{AIR, Block, DIRT, GRASS, LEAVES, LOG, falls, is_solid, is_water, opacity};
 use crate::chunk::CHUNK_W;
 use crate::world::World;
+use kbx_math::Rng;
 
 const GRAVITY: f32 = 28.0;
 const MAX_SPEED: f32 = 40.0;
@@ -49,17 +50,12 @@ pub(crate) struct Living {
     /// Blocks that started to fall since the last `take_falls`.
     started: Vec<([i32; 3], Block)>,
     grow_timer: f32,
-    rng: u32,
+    rng: Rng,
 }
 
 impl Living {
     fn rand(&mut self, n: u32) -> u32 {
-        let mut s = self.rng | 1;
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        self.rng = s;
-        ((s as u64 * n as u64) >> 32) as u32
+        self.rng.below(n)
     }
 
     fn schedule(&mut self, p: [i32; 3]) {
@@ -67,11 +63,6 @@ impl Living {
             self.loose.push_back(p);
         }
     }
-}
-
-/// Blocks that fall without support.
-pub const fn falls(b: Block) -> bool {
-    b == SAND
 }
 
 impl World {
@@ -272,7 +263,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{STONE, WATER};
+    use crate::block::{SAND, STONE, WATER};
 
     fn world() -> World {
         let mut w = World::new(7, 2, None);

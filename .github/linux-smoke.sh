@@ -28,7 +28,7 @@ pid=$!
 sleep 6
 brightness() { convert "$1" -colorspace Gray -format '%[fx:mean]' info:; }
 import -window root smoke/world.png
-[ "$(grep -c "^add-on compiled" smoke/game.log)" = "$(ls addons/*.json | wc -l)" ] || { echo "::error::an add-on did not load"; cat smoke/game.log; exit 1; }
+[ "$(grep -c "^add-on compiled" smoke/game.log)" = "$(ls addons/*.yaml addons/*.toml | wc -l)" ] || { echo "::error::an add-on did not load"; cat smoke/game.log; exit 1; }
 grep "^audio: PulseAudio" smoke/game.log || { echo "::error::no sound output"; cat smoke/game.log; exit 1; }
 pactl list sink-inputs > smoke/sound-streams.txt
 grep -q "Kebitx Craft" smoke/sound-streams.txt || { echo "::error::the sound server has no stream from the game"; exit 1; }

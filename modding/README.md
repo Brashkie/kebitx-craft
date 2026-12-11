@@ -1,6 +1,6 @@
 # 🧩 Mods para Kebitx Craft
 
-> 📄 **¿No programas, o quieres algo rápido y seguro?** Empieza por los [add-ons en JSON](addons/README.md): un archivo de texto que el juego compila a código máquina. Esta página es para los mods nativos, el nivel con control total.
+> 📄 **¿No programas, o quieres algo rápido y seguro?** Empieza por los [add-ons en YAML o TOML](addons/README.md): un archivo de texto que el juego compila a código máquina, y que puede traer bloques nuevos. Esta página es para los mods nativos, el nivel con control total.
 
 Un mod es una **biblioteca nativa** (`.dll` en Windows, `.so` en Linux) que exporta una sola función C. Sirve cualquier lenguaje que sepa hacer eso: aquí hay un ejemplo en cada uno de los cuatro del motor.
 
@@ -17,7 +17,7 @@ Un mod es una **biblioteca nativa** (`.dll` en Windows, `.so` en Linux) que expo
 
 Crea una carpeta `mods` en el directorio **desde el que arrancas el juego** y copia dentro la biblioteca. Se cargan por orden alfabético; `/mods` en el chat los lista y `--no-mods` los desactiva.
 
-Los mods funcionan solo en **mundos locales**: no se cargan al conectarse a un servidor, ni en el servidor dedicado, ni en los benchmarks.
+Los mods funcionan en **mundos locales** y en el **servidor dedicado** (copiados junto a él, para todos). No se cargan en un cliente conectado a un servidor ni en los benchmarks.
 
 ## Compilar los ejemplos
 

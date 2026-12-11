@@ -1,0 +1,15 @@
+# Three recipes.
+format = 1
+name = "winter crafts"
+
+[[recipes]]
+in = { snow = 4 }
+out = { glass = 1 }
+
+[[recipes]]
+in = { snow = 2, cobblestone = 2 }
+out = { brick = 2 }
+
+[[recipes]]
+in = { leaves = 4, dirt = 1 }
+out = { grass = 1 }

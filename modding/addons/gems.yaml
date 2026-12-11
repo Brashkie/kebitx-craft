@@ -1,0 +1,70 @@
+# Four new blocks, one of each kind, and how to get them.
+format: 1
+name: gems
+
+blocks:
+  ruby:
+    texture:
+      pattern: crystal
+      colors: ["#8c1030", "#ff6080"]
+    sound: glass
+  moonstone:
+    # Shines like a weaker lamp.
+    light: 11
+    texture:
+      pattern: tiles
+      colors: ["#a8c8f0", "#5878b0"]
+    sound: glass
+  frost_glass:
+    # Light and sight go through; "." are holes.
+    clear: true
+    sound: glass
+    texture:
+      colors:
+        "#": "#e8f4ff"
+        "o": "#b8d8f0"
+        ".": clear
+      pixels: |
+        ################
+        #oo..........oo#
+        #o............o#
+        #..............#
+        #....o....o....#
+        #...ooo..ooo...#
+        #....o....o....#
+        #..............#
+        #..............#
+        #....o....o....#
+        #...ooo..ooo...#
+        #....o....o....#
+        #..............#
+        #o............o#
+        #oo..........oo#
+        ################
+  gravel:
+    falls: true
+    sound: sand
+    texture:
+      side:
+        pattern: stone
+        colors: ["#8a8580"]
+      top:
+        pattern: ore
+        colors: ["#8a8580", "#5c5854"]
+
+recipes:
+  - in: {ruby: 1, glass: 1}
+    out: {moonstone: 2}
+  - in: {glass: 2, snow: 1}
+    out: {frost_glass: 2}
+  - in: {cobblestone: 2}
+    out: {gravel: 2}
+
+on:
+  # Deep stone sometimes hides a ruby.
+  - event: broken
+    if: block == stone && y < 30 && random(8) == 0
+    do:
+      - give: ruby
+      - sound: glimmer
+      - say: a ruby!

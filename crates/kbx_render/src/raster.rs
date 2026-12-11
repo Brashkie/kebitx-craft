@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use kbx_jobs::{JobPool, SyncPtr};
 use kbx_math::Vec3;
 use kbx_voxel::Quad;
-use kbx_native::geom::{GeomCtx, Tri, Vert};
+use kbx_native::geom::{GLOW, GeomCtx, Tri, Vert};
 use kbx_voxel::mesh::FACE_NORMALS;
 
 use crate::cull::{BoxRect, HiddenSet};
@@ -226,6 +226,8 @@ impl TaskOut {
 
 /// Per-frame values the geometry phase needs besides the camera.
 struct Lighting {
+    /// Vivid mode: `shade` says which face it is, and shining is lit later.
+    vivid: bool,
     /// Texels per pixel at depth 1 for a surface facing the camera.
     mip_scale: f32,
     face_shade: [u16; 6],
@@ -418,6 +420,7 @@ impl Renderer {
             mip_scale: if self.mipmaps { 16.0 / view.fpx * MIP_BIAS } else { 0.0 },
             // Vivid mode lights each pixel later: here, which face it is.
             face_shade: if self.vivid_on() { [0, 1, 2, 3, 4, 5] } else { self.face_shade },
+            vivid: self.vivid_on(),
         };
         self.update_sky_rows(&view);
 
@@ -829,11 +832,15 @@ fn clip_near(input: &[ClipVert], out: &mut [ClipVert; 8]) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-static WATER: [u8; 256] = {
-    let mut t = [0u8; 256];
+/// By block: 1 water, 2 shines (classic mode draws its texture unlit;
+/// vivid mode lights it itself).
+static KIND: [[u8; 256]; 2] = {
+    let mut t = [[0u8; 256]; 2];
     let mut i = 0;
     while i < 256 {
-        t[i] = kbx_voxel::block::is_water(i as u8) as u8;
+        let water = kbx_voxel::block::is_water(i as u8) as u8;
+        t[0][i] = water | ((kbx_voxel::block::emission(i as u8) > 0) as u8) << 1;
+        t[1][i] = water;
         i += 1;
     }
     t
@@ -867,7 +874,7 @@ fn setup_batch(
         mip_scale: lighting.mip_scale,
         origin,
         scale,
-        water: &WATER,
+        kind: &KIND[lighting.vivid as usize],
         face_shade: lighting.face_shade,
     };
     // SAFETY: `Quad` is `repr(C)`, made of 16 `u8`s.
@@ -912,7 +919,7 @@ fn setup_quads(
         };
         let tex = Textures::index(quad.block, slot) as u16;
         let target = if kbx_voxel::block::is_water(quad.block) { &mut *water } else { &mut *out };
-        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, lighting.face_shade[face], target);
+        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, if KIND[lighting.vivid as usize][quad.block as usize] & 2 != 0 { GLOW } else { lighting.face_shade[face] }, target);
     }
 }
 
@@ -1149,7 +1156,7 @@ mod tests {
             return;
         }
         use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
-        use kbx_voxel::block::{AIR, WATER};
+        use kbx_voxel::block::{AIR, LAMP, WATER};
         let g = WorldGen::new(1337);
         // Terrain with a lake up to height 52.
         let flooded = |cx, cz| {
@@ -1159,6 +1166,10 @@ mod tests {
                 if c.get(x, y, z) == AIR {
                     c.set(x, y, z, WATER);
                 }
+            }
+            // Lamps, which shine with their own colours.
+            for i in 0..16 {
+                c.set(i, 60 + i % 4, (i * 7) % 16, LAMP);
             }
             c
         };
@@ -1222,7 +1233,7 @@ mod tests {
                 let pos = Vec3::new(1.3 + (k % 7) as f32 * 2.0, 44.2 + (k % 9) as f32, 3.1 + (k % 5) as f32 * 2.3);
                 let cam = Camera { pos, yaw: k as f32 * 0.8, pitch: (k % 6) as f32 * 0.4 - 1.0, fov_y: 1.2 };
                 let view = View::new(&cam, 960, 540);
-                let lighting = Lighting { mip_scale: if k % 4 == 0 { 0.0 } else { 0.03 }, face_shade: DEFAULT_FACE_SHADE };
+                let lighting = Lighting { mip_scale: if k % 4 == 0 { 0.0 } else { 0.03 }, face_shade: DEFAULT_FACE_SHADE, vivid: k % 5 == 0 };
                 for (sy, quads) in mesh.sections.iter().enumerate() {
                     let o = [0.0, sy as f32 * 16.0, 0.0];
                     let scale = (1 << lod) as f32;

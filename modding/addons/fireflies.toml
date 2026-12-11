@@ -1,0 +1,8 @@
+# At night, glimmers come out around you.
+format = 1
+name = "fireflies"
+
+[[on]]
+every = 20
+if = "hour >= 20 || hour < 5"
+do = { repeat = 3, do = { spawn = "glimmer", at = ["player.x + random(17) - 8", "player.z + random(17) - 8"] } }
