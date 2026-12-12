@@ -111,12 +111,14 @@ impl Server {
         listener.set_nonblocking(true)?;
         world.headless = true;
         world.record_changes = true;
+        world.loading = true;
         for _ in 0..30_000 {
             if world.stream_around(&[(0, 0)], 3).pending == 0 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        world.loading = false;
         let spawn_y = world.surface_y(8, 8).unwrap_or(80) + 1;
         let world_seed = world.generator.seed;
         world.take_changes();

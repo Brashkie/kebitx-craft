@@ -20,14 +20,14 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.12.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.13.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
 
 <img src="docs/images/hero.png" alt="Paisaje de Kebitx Craft renderizado solo con la CPU" width="100%">
 
-<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~210 FPS en un i5-10400.</sub>
+<sub>Captura real: 1280×720, 16 chunks de distancia, <b>sin GPU</b>, ~190 FPS en un i5-10400.</sub>
 
 </div>
 
@@ -42,8 +42,8 @@ No es una versión "mejorada" de otro juego. Es una **arquitectura propia** pens
 <table>
 <tr>
 <td align="center" width="33%"><h3>0</h3>crates externos<br><sub>solo <code>std</code> + FFI propia al SO</sub></td>
-<td align="center" width="33%"><h3>~445 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~220</sub></td>
-<td align="center" width="33%"><h3>51 MB</h3>RAM del proceso<br><sub>quads de 16 bytes</sub></td>
+<td align="center" width="33%"><h3>~395 FPS</h3>960×540 · 8 chunks<br><sub>sin GPU · 1% low ~180</sub></td>
+<td align="center" width="33%"><h3>79 MB</h3>RAM del proceso<br><sub>quads de 16 bytes</sub></td>
 </tr>
 </table>
 
@@ -59,7 +59,6 @@ Desde la v0.9, Kebitx Craft tiene un estilo visual propio, pensado para no parec
 - **Nubes pintadas:** una capa de nubes suaves a 118 bloques de altura que se mueve con el viento y toma el color del cielo: blancas a mediodía y rosadas al atardecer.
 - **Gradación de color y viñeta:** curva de tono con luces cálidas y sombras frías, como en un etalonaje de cine (tecla **G** para compararlo).
 - **Texturas rediseñadas:** piedra en capas, pradera con flores, arena con ondas, agua con cáusticas, ladrillo de terracota, lámparas de cristal ámbar. Todas generadas por código y repetibles sin costuras.
-- **Pinos cónicos** en la tundra y en parte de los bosques.
 
 Todo esto cuesta **~0,25 ms por frame**: las nubes usan aritmética entera de punto fijo y se saltan el cielo despejado, y la gradación procesa los canales rojo y azul en una sola multiplicación. Un test comprueba que el resultado es idéntico a la fórmula canal por canal.
 
@@ -86,11 +85,24 @@ Iluminación moderna, **opcional y todavía sin GPU**. Se activa en el menú (**
 
 | i5-10400, sin GPU | Clásico | Vivid |
 |---|---:|---:|
-| A ras de suelo · 1280×720 · 16 chunks | ~252 FPS | **~178 FPS** |
-| A ras de suelo · 960×540 · 8 chunks | ~473 FPS | **~311 FPS** |
-| Mar abierto · 1280×720 · 16 chunks | ~317 FPS | **~117 FPS** |
+| Volando · 1280×720 · 16 chunks | ~185 FPS | **~134 FPS** |
+| Volando · 960×540 · 8 chunks | ~380 FPS | **~250 FPS** |
+| Mar abierto · 1280×720 · 16 chunks | ~312 FPS | **~126 FPS** |
 
 Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM.
+
+---
+
+## 🌳 Bosques de verdad
+
+<img src="docs/images/forest.png" alt="Abedules, un roble viejo y arbustos en modo Vivid" width="100%">
+
+Cada árbol **crece con su propia forma**: altura, inclinación, ramas y copa salen de la semilla del mundo y de su sitio.
+
+- **Diez plantas:** robles, robles viejos de copas enormes, abedules, pinos, árboles de copa plana en los llanos secos, sauces, árboles secos, arbustos, cactus y rocas con musgo.
+- **Cada bioma, lo suyo:** pinos nevados en la tundra, manchas de abedules y de hojas de otoño en los bosques.
+- Las copas cruzan de un chunk a otro sin cortes, y en la hierba, la arena y la nieve ya no se ve la cuadrícula de la textura.
+- Tres maderas y cinco tipos de hojas, que también puedes usar para construir.
 
 ---
 
@@ -108,9 +120,9 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 
 ## 🌿 Vida y sonido
 
-<img src="docs/images/creatures.png" alt="Las cuatro criaturas de Kebitx: musguito, cuernoescarchas, saltadunas y lucernas" width="100%">
+<img src="docs/images/creatures.png" alt="Musguitos, galápagos, un ciervo helecho, zorros del ocaso y guijarros vivos" width="100%">
 
-**Cuatro criaturas originales**, todas pacíficas, y las que traigan los add-ons ([ejemplo](modding/addons/critters.yaml)). Cada una vive en su terreno y tiene su carácter:
+**Diez criaturas originales**, todas pacíficas, y las que traigan los add-ons ([ejemplo](modding/addons/critters.yaml)). Cada una vive en su terreno y tiene su carácter:
 
 | | Criatura | Dónde | Cómo es |
 |:-:|---|---|---|
@@ -118,6 +130,14 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 | 🏜️ | **Saltaduna** (*dunehopper*) | Arena, de día | Tímida: avanza a saltos y escapa antes de que llegues. |
 | ❄️ | **Cuernoescarcha** (*frosthorn*) | Nieve, de día | Grande, lanudo y lento: vuelve con su manada y no huye si le pegas. |
 | 🏮 | **Lucerna** (*glimmer*) | Hierba y árboles, de noche | Vuela y brilla con luz propia; acude a las lámparas y se va al amanecer. |
+| 🦌 | **Ciervo helecho** (*fernstag*) | Hierba, de día | Va en manada y sale corriendo si le pegas. |
+| 🪨 | **Guijarro** (*pebblet*) | Piedra y rocas, de día | Una piedrecita curiosa con musgo en la cabeza. |
+| 🐦 | **Alondra** (*skylark*) | Hierba y árboles, de día | Vuela en bandada y canta. |
+| 🐟 | **Aletín** (*finling*) | Agua, de día | Nada en banco y no sale del agua. |
+| 🐢 | **Galápago** (*shellback*) | Arena, de día | Lento y tranquilo. |
+| 🦊 | **Zorro del ocaso** (*duskfox*) | Hierba y nieve, de noche | Curioso y rápido; ladra a lo lejos. |
+
+No hay dos iguales: cada una tiene su tamaño, y una de cada seis es una cría.
 
 <img src="docs/images/night.png" alt="Lucernas brillando sobre la pradera de noche" width="100%">
 
@@ -164,12 +184,12 @@ on:
 ```
 
 Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado.
-- Añaden reglas, comandos del chat, recetas, **bloques nuevos** con su textura (que pueden brillar, ser transparentes o caer) y **criaturas nuevas** con su propio cuerpo.
+- Añaden reglas, comandos del chat, recetas, **bloques nuevos** con su textura (que pueden brillar, ser transparentes o caer), **criaturas nuevas** con su propio cuerpo y **construcciones** que aparecen en el mundo.
 - **En un servidor funcionan para todos:** cada jugador recibe los bloques y las recetas al entrar, sin instalar nada.
 - Sus variables **se guardan con el mundo**.
 - Los errores se avisan con su línea y columna, y los `.json` de antes siguen sirviendo.
 
-📄 Guía completa y cuatro ejemplos en **[modding/addons/README.md](modding/addons/README.md)**.
+📄 Guía completa y siete ejemplos en **[modding/addons/README.md](modding/addons/README.md)**.
 
 ### ⚙️ Mods nativos
 
@@ -179,7 +199,7 @@ Un mod es una biblioteca nativa con una interfaz C, así que se escribe en **cua
 static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); }
 ```
 
-Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y hacer aparecer criaturas. Se copian en la carpeta `mods`, y funcionan en mundos locales y en el servidor dedicado.
+Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y el clima, y hacer aparecer criaturas. Se copian en la carpeta `mods`, y funcionan en mundos locales y en el servidor dedicado.
 
 **Si un mod falla, solo cae él.** Corre en otro proceso, así que no puede tocar la memoria del juego; si se cierra o tarda más de 4 segundos, el juego lo avisa y sigue. Antes de cargarlo, ese proceso renuncia a sus permisos. Una llamada cuesta ~15 µs.
 
@@ -248,8 +268,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Ruta crítica | Ganador | Ventaja sobre el rival |
 |---|:-:|---|
 | Rayos de sol (Vivid) | 🔧 **C** | ×1,11 sobre Fortran, ×2,5 sobre Rust |
-| Ruido 2D (terreno y biomas) | ⚡ **Zig** | ×3,48 sobre Rust; defendido frente a C y Fortran en la ronda 16 |
-| Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
+| Ruido 2D (terreno y biomas) | ⚡ **Zig** | **×5,4** sobre la versión anterior gracias a una fórmula nueva; con ella, C a un 5%, Fortran ×1,9, Rust ×3,5 (ronda 25) |
+| Cuevas (ruido 3D) | ⚡ **Zig** | **×18,6** sobre la versión anterior; con la fórmula nueva, empate con C, Rust ×1,3, Fortran ×4,2 (ronda 25) |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
 | **Propagación de luz** | 🟪 **Fortran** | **×20** sobre la versión anterior en C gracias a una fórmula nueva; con ella, Zig y C a un 1%, ASM a un 5%, Rust ×1,6 (ronda 23) |
 | Huecos de cada sección | ⚡ **Zig** | ×6 sobre la versión anterior en Rust; con la fórmula nueva, Fortran a un 20%, Rust a un 25% (ronda 24) |
@@ -323,6 +343,8 @@ flowchart LR
 **Mundo**
 - Bloques de 1 byte, columnas de 16×128×16.
 - Biomas por temperatura y humedad.
+- El ruido se calcula por columnas enteras: cada esquina de la rejilla se sortea una sola vez.
+- Árboles repartidos en parcelas de 6×6, los mismos se mire desde el chunk que se mire.
 - Cuevas: túneles donde dos campos de ruido 3D se anulan, y cavernas que se ensanchan con la profundidad.
 
 **Luz**
@@ -368,10 +390,10 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 | Configuración | FPS medio | 1% low | 0.1% low | RAM | Carga inicial |
 |---|---:|---:|---:|---:|---:|
-| 960×540 · 8 chunks | **~445** | ~220 | ~200 | 67 MB | 93 ms |
-| 1280×720 · 16 chunks | **~210** | ~137 | ~130 | 110 MB | 322 ms |
+| 960×540 · 8 chunks | **~395** | ~180 | ~165 | 79 MB | 45 ms |
+| 1280×720 · 16 chunks | **~190** | ~115 | ~105 | 109 MB | 145 ms |
 
-<sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds --no-grading</code> se recupera el ~12% que cuesta la identidad visual (~500 FPS a 960×540).</sub>
+<sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds</code> se gana un ~5%. Si quieres más FPS a 16 chunks, <code>--lod 6</code> da ~210.</sub>
 
 <details>
 <summary><b>📈 Evolución por versión</b></summary>
@@ -402,6 +424,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.10 | = 1.9 | +1,7% | Criaturas desde un add-on; rondas 18 y 19 (nubes en C) |
 | 1.11 | = 1.10 | = 1.10 (mar con Vivid: **+10%**) | Clima, mods aislados, Vivid completo; rondas 20 a 22 (ASM, C y ASM) |
 | 1.12 | +2% | +2% (noche con luces en Vivid: **+8%**) | Cargar el mundo **×2,4**; rondas 23 (Fortran) y 24 (Zig) |
+| 1.13 | −15% | −9% (24 chunks: −1%) | Bosques mucho más densos (hasta +52% de triángulos); cargar el mundo **×2**; ronda 25 (Zig) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -428,7 +451,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 91 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 95 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -507,6 +530,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.10**: Criaturas desde un add-on; rondas 18 y 19 con ASM y Fortran
 - [x] **1.11**: Clima; mods aislados en su proceso; sombras de criaturas, luces que respetan paredes y reflejos de todo el mundo; ALSA y X11 completo en Linux; rondas 20 a 22
 - [x] **1.12**: Fortran entra en el motor (luz ×20); cargar el mundo ×2,4 más rápido; luces de Vivid más baratas; rondas 23 y 24; limpieza
+- [x] **1.13**: Árboles todos distintos, seis criaturas nuevas, construcciones en los add-ons; cargar el mundo ×2 más rápido; ronda 25
 
 ---
 
@@ -517,7 +541,9 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - **Clima:** la nieve cae, pero no se acumula.
 - **Mods nativos:** en Windows, un mod aislado todavía puede leer archivos y usar la red. En Linux puede leer archivos, pero no usar la red. Instala solo los de gente en la que confíes.
 - **Linux:** en las pantallas antiguas de paleta, solo las de 256 colores. Las conexiones X11 remotas van sin cifrar, como siempre en X11: usa `ssh -X`.
+- **Bosques:** son más bonitos, pero también cuestan más: entre un 9% y un 15% de FPS en modo clásico frente a la 1.12.
 - **Multijugador:**
+  - El cliente y el servidor deben ser de la misma versión cuando cambia el terreno (la 1.13 no se conecta con las anteriores).
   - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
   - El inventario y los objetos caídos son de cada jugador.
   - El chat no tiene moderación más allá del límite de spam.

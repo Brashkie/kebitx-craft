@@ -23,9 +23,6 @@ pub const CACTUS: Block = 15;
 pub const FLOW_1: Block = 16;
 pub const FLOW_7: Block = 22;
 
-/// Ids below this are world blocks; the rest only exist as textures.
-pub const PLACEABLE_COUNT: usize = 23;
-
 /// Texture-only ids for player avatars (never placed in the world).
 pub const SKIN: Block = 23;
 pub const FACE: Block = 24;
@@ -44,7 +41,50 @@ pub const HORN: Block = 33;
 pub const GLIMMER: Block = 34;
 pub const GLIMMER_WING: Block = 35;
 
-pub const BLOCK_COUNT: usize = 36;
+/// Blocks of the world that came later: other trees, and rocks.
+pub const BIRCH_LEAVES: Block = 36;
+pub const AUTUMN_LEAVES: Block = 37;
+pub const NEEDLES: Block = 38;
+/// Needles with snow on them.
+pub const FROST_NEEDLES: Block = 39;
+pub const BIRCH_LOG: Block = 40;
+pub const PINE_LOG: Block = 41;
+/// Rock with moss.
+pub const MOSSY: Block = 42;
+pub const OTHER_LEAVES: std::ops::Range<Block> = BIRCH_LEAVES..FROST_NEEDLES + 1;
+pub const LATER: std::ops::Range<Block> = BIRCH_LEAVES..MOSSY + 1;
+
+/// Texture-only ids for the creatures that came later.
+pub const STAG_FUR: Block = 43;
+pub const STAG_FACE: Block = 44;
+pub const PEBBLE: Block = 45;
+pub const PEBBLE_FACE: Block = 46;
+pub const FEATHER: Block = 47;
+pub const LARK_FACE: Block = 48;
+pub const SCALES: Block = 49;
+pub const FIN_FACE: Block = 50;
+pub const SHELL: Block = 51;
+pub const TURTLE_SKIN: Block = 52;
+pub const TURTLE_FACE: Block = 53;
+pub const FOX_FUR: Block = 54;
+pub const FOX_FACE: Block = 55;
+pub const BLOCK_COUNT: usize = 56;
+
+/// Whether this is a block of the game (not an add-on's, nor only a texture).
+#[inline]
+pub const fn is_own(b: Block) -> bool {
+    b <= CACTUS || is_water(b) || within(b, LATER)
+}
+
+#[inline]
+pub const fn is_leaves(b: Block) -> bool {
+    b == LEAVES || within(b, OTHER_LEAVES)
+}
+
+#[inline]
+pub const fn is_log(b: Block) -> bool {
+    b == LOG || b == BIRCH_LOG || b == PINE_LOG
+}
 
 /// Ids for the blocks of add-ons (see `custom`): the range says how a block
 /// behaves.
@@ -112,7 +152,7 @@ pub const fn opacity(b: Block) -> u8 {
     match b {
         AIR => 0,
         _ if is_clear(b) => 0,
-        LEAVES => 1,
+        _ if is_leaves(b) => 1,
         _ if is_water(b) => 2,
         _ => 15,
     }
@@ -154,7 +194,7 @@ pub const fn face_visible(b: Block, neighbor: Block) -> bool {
         _ if is_water(neighbor) => !is_water(b),
         // Cut-out blocks: what is behind them stays visible.
         _ if is_clear(neighbor) => !is_clear(b),
-        LEAVES => b != LEAVES,
+        _ if is_leaves(neighbor) => !is_leaves(b),
         _ => false,
     }
 }
@@ -164,7 +204,8 @@ pub fn drop_of(b: Block) -> Option<Block> {
     match b {
         STONE => Some(COBBLE),
         GRASS => Some(DIRT),
-        LEAVES | GLASS | BEDROCK | AIR => None,
+        GLASS | BEDROCK | AIR => None,
+        _ if is_leaves(b) => None,
         _ if is_water(b) => None,
         _ if b >= CUSTOM_SOLID.start => crate::custom::get(b).and_then(|c| c.drops),
         _ => Some(b),
@@ -188,6 +229,13 @@ pub fn name(b: Block) -> &'static str {
         BRICK => "brick",
         LAMP => "lamp",
         CACTUS => "cactus",
+        BIRCH_LEAVES => "birch_leaves",
+        AUTUMN_LEAVES => "autumn_leaves",
+        NEEDLES => "needles",
+        FROST_NEEDLES => "frost_needles",
+        BIRCH_LOG => "birch_log",
+        PINE_LOG => "pine_log",
+        MOSSY => "mossy_stone",
         _ if is_water(b) => "water",
         _ => crate::custom::get(b).map_or("unknown", |c| &c.name),
     }
@@ -195,5 +243,5 @@ pub fn name(b: Block) -> &'static str {
 
 /// The block with this name, the game's own or an add-on's.
 pub fn named(n: &str) -> Option<Block> {
-    (0..=CACTUS).find(|&b| name(b) == n).or_else(|| crate::custom::find(n))
+    (0..=CACTUS).chain(LATER).find(|&b| name(b) == n).or_else(|| crate::custom::find(n))
 }

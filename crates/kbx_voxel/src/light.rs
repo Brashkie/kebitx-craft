@@ -154,7 +154,7 @@ pub const KIND: [usize; 256] = {
         let b = i as u8;
         if b == AIR {
             t[i] = kbx_native::light::AIR;
-        } else if b == crate::block::LEAVES {
+        } else if crate::block::is_leaves(b) {
             t[i] = LEAVES;
         } else if is_water(b) {
             t[i] = WATER;

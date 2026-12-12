@@ -6,23 +6,58 @@
 /// 2D fBm and 3D gradient noise (Zig, `@Vector` SIMD).
 pub mod noise {
     unsafe extern "C" {
-        fn kbx_cave_line(x34: f32, z34: f32, x56: f32, z56: f32, n: usize, seed: u32, mask: *mut u8);
-        fn kbx_fbm2(xs: *const f32, ys: *const f32, n: usize, seed: u32, octaves: u32, out: *mut f32);
+        fn kbx_fbm_avx2(x0: i32, z0: i32, nx: i32, nz: i32, div: f32, seed: u32, octaves: i32, out: *mut f32);
+        fn kbx_fbm_sse41(x0: i32, z0: i32, nx: i32, nz: i32, div: f32, seed: u32, octaves: i32, out: *mut f32);
+        fn kbx_caves_avx2(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
+        fn kbx_caves_sse41(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
     }
 
-    /// `out[i] = fbm2(xs[i], ys[i], seed, octaves)` for independent points.
-    pub fn fbm2(xs: &[f32], ys: &[f32], seed: u32, octaves: u32, out: &mut [f32]) {
-        assert!(ys.len() == xs.len() && out.len() >= xs.len());
-        // SAFETY: all slices are valid for `xs.len()` elements.
-        unsafe { kbx_fbm2(xs.as_ptr(), ys.as_ptr(), xs.len(), seed, octaves, out.as_mut_ptr()) }
+    /// Fractal noise of `octaves` at the `nx * nz` points (x0 + i, z0 + j) /
+    /// `div`, x fastest. A point has the same value whatever grid it is in.
+    pub fn fbm((x0, z0): (i32, i32), (nx, nz): (usize, usize), div: f32, seed: u32, octaves: u32, out: &mut [f32]) {
+        assert!((1..=256).contains(&nx) && nz < 1 << 20 && out.len() == nx * nz && div >= 8.0 && octaves <= 4);
+        let f = if std::arch::is_x86_feature_detected!("avx2") { kbx_fbm_avx2 } else { kbx_fbm_sse41 };
+        // SAFETY: `out` has all the points; 256 of them at least 1 / 8 of a
+        // cell apart, 8 times finer in the last octave, fit in its tables.
+        unsafe { f(x0, z0, nx as i32, nz as i32, div, seed, octaves as i32, out.as_mut_ptr()) }
     }
 
-    /// Cave mask of one (x, z) line for heights `4 .. 4 + mask.len()`:
-    /// `mask[i] = 1` if y = 4 + i is carved (tunnels + deep caverns).
-    /// `x34`, `z34`, `x56`, `z56`: world x / z divided by 34 and by 56.
-    pub fn cave_line(x34: f32, z34: f32, x56: f32, z56: f32, seed: u32, mask: &mut [u8]) {
-        // SAFETY: `mask` is valid for `mask.len()` bytes.
-        unsafe { kbx_cave_line(x34, z34, x56, z56, mask.len(), seed, mask.as_mut_ptr()) }
+    /// Caves of the column whose corner is (x0, z0): 1 for the cells carved,
+    /// for y = 4 ..= `top`; x fastest, then z, then y.
+    pub fn caves((x0, z0): (i32, i32), seed: u32, top: i32, mask: &mut [u8]) {
+        assert!((0..128).contains(&top) && mask.len() == 16 * 16 * 128);
+        let f = if std::arch::is_x86_feature_detected!("avx2") { kbx_caves_avx2 } else { kbx_caves_sse41 };
+        // SAFETY: `mask` has the 128 layers.
+        unsafe { f(x0, z0, seed, top, mask.as_mut_ptr()) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn noise_is_the_same_in_any_grid_and_on_any_cpu() {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                return;
+            }
+            let (x0, z0) = (-300, 77);
+            for (div, octaves) in [(420.0, 4), (40.0, 2), (22.0, 4)] {
+                let (mut a, mut b) = (vec![0f32; 48 * 20], vec![0f32; 48 * 20]);
+                fbm((x0, z0), (48, 20), div, 9, octaves, &mut a);
+                // SAFETY: as above; every CPU with AVX2 has SSE4.1.
+                unsafe { kbx_fbm_sse41(x0, z0, 48, 20, div, 9, octaves as i32, b.as_mut_ptr()) };
+                assert!(a == b && a.iter().any(|v| v.abs() > 0.05) && a.iter().all(|v| v.abs() < 1.5));
+                for i in (0..48 * 20).step_by(37) {
+                    let mut one = [0f32];
+                    fbm((x0 + i as i32 % 48, z0 + i as i32 / 48), (1, 1), div, 9, octaves, &mut one);
+                    assert_eq!(one[0].to_bits(), a[i].to_bits());
+                }
+            }
+            let (mut a, mut b) = (vec![0u8; 32768], vec![0u8; 32768]);
+            caves((160, -32), 5, 110, &mut a);
+            unsafe { kbx_caves_sse41(160, -32, 5, 110, b.as_mut_ptr()) };
+            assert!(a == b && (100..8000).contains(&a.iter().map(|&v| v as u32).sum::<u32>()));
+        }
     }
 }
 
@@ -38,6 +73,9 @@ pub mod lod {
         pub clear_lo: u8,
         pub clear_hi: u8,
         pub leaves: u8,
+        /// Leaves of other trees.
+        pub leaf_lo: u8,
+        pub leaf_hi: u8,
     }
 
     pub const REGION: usize = 48 * 48 * 128;

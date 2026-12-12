@@ -5,6 +5,7 @@ use kbx_life::species::{self, Motion, Part, Species};
 use kbx_render::texture::{PATTERNS, pattern};
 use kbx_voxel::custom::{Behaviour, CLEAR_TEXEL, Face, MAX_NAME};
 use kbx_voxel::block::{self, Block};
+use kbx_voxel::worldgen::Biome;
 
 use super::value::{Error, Kind, Value, err};
 
@@ -36,6 +37,9 @@ pub enum Func {
     /// Player's block position on an axis.
     Player(u8),
     Hour,
+    Raining,
+    /// Of a place: 0 plains, 1 forest, 2 desert, 3 tundra.
+    Biome,
     Target,
     TargetAt(u8),
 }
@@ -68,6 +72,9 @@ pub enum Stmt {
     Spawn { kind: i32, at: [Expr; 2] },
     Sound(i32),
     Hour(Expr),
+    Weather(bool),
+    /// Structure + 256 * quarters of a turn, and where its middle goes.
+    Build { what: Expr, at: [Expr; 3] },
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     /// `counter` is the local that goes from 0 to `times` - 1.
     Repeat { times: Expr, counter: usize, body: Vec<Stmt> },
@@ -80,6 +87,36 @@ pub enum Trigger {
     Placed,
     /// Seconds.
     Every(f32),
+    /// The day or the night begins, it starts or stops raining.
+    Dawn,
+    Dusk,
+    Rain,
+    Clear,
+}
+
+/// Something built with blocks.
+pub struct Structure {
+    pub name: String,
+    /// Where from its middle, at its lowest layer, and what.
+    pub blocks: Vec<([i32; 3], Block)>,
+    /// Appears by itself in new land: on these blocks, once in so many
+    /// columns.
+    pub appears: Option<(Vec<Block>, u32)>,
+}
+
+impl Structure {
+    /// Its blocks, turned some quarters.
+    pub fn turned(&self, quarters: i32) -> impl Iterator<Item = ([i32; 3], Block)> {
+        self.blocks.iter().map(move |&([x, y, z], b)| {
+            let (x, z) = match quarters.rem_euclid(4) {
+                0 => (x, z),
+                1 => (-z, x),
+                2 => (-x, -z),
+                _ => (z, -x),
+            };
+            ([x, y, z], b)
+        })
+    }
 }
 
 /// Code that runs on its own: its first locals are the event's values.
@@ -103,6 +140,7 @@ pub struct Program {
     pub recipes: Vec<(Vec<(Block, u16)>, (Block, u16))>,
     pub on: Vec<(Trigger, Entry)>,
     pub commands: Vec<Command>,
+    pub structures: Vec<Structure>,
 }
 
 /// Most values an event carries: x, y, z, block; commands take as many.
@@ -110,8 +148,9 @@ pub const MAX_ARGS: usize = 4;
 const MAX_VARS: usize = 256;
 /// Most levels of nesting in an expression or of actions inside actions.
 const MAX_DEPTH: usize = 40;
-const SOUNDS: [&str; 8] = ["pickup", "click", "splash", "chat", "mossling", "dunehopper", "frosthorn", "glimmer"];
-const FUNCTIONS: [(&str, Func, usize); 6] = [
+const SOUNDS: [&str; 10] = ["pickup", "click", "splash", "chat", "mossling", "dunehopper", "frosthorn", "glimmer", "skylark", "duskfox"];
+const FUNCTIONS: [(&str, Func, usize); 7] = [
+    ("biome", Func::Biome, 2),
     ("block", Func::Block, 3),
     ("surface", Func::Surface, 2),
     ("random", Func::Random, 1),
@@ -119,7 +158,8 @@ const FUNCTIONS: [(&str, Func, usize); 6] = [
     ("max", Func::Max, 2),
     ("abs", Func::Abs, 1),
 ];
-const READINGS: [(&str, Func); 8] = [
+const READINGS: [(&str, Func); 9] = [
+    ("raining", Func::Raining),
     ("player.x", Func::Player(0)),
     ("player.y", Func::Player(1)),
     ("player.z", Func::Player(2)),
@@ -134,6 +174,63 @@ const READINGS: [(&str, Func); 8] = [
 /// add-on (registered before any is compiled).
 fn block_named(name: &str) -> Option<Block> {
     block::named(name)
+}
+
+/// Names that stand for a number: blocks, and what `biome` gives.
+fn number_named(name: &str) -> Option<i32> {
+    let biome = || Biome::ALL.into_iter().find(|b| b.name() == name).map(|b| b as i32);
+    block_named(name).map(|b| b as i32).or_else(biome)
+}
+
+/// The `structures` of an add-on: layers from the ground up, each a drawing
+/// of 1 character a block (rows are z, columns x).
+fn structures(v: &Value) -> Result<Vec<Structure>, Error> {
+    const MOST: usize = 8192;
+    let mut out: Vec<Structure> = Vec::new();
+    for (at, name, v) in object(v, &[])? {
+        if out.len() >= 255 || name.is_empty() {
+            return err(*at, "an add-on has at most 255 structures, each with a name");
+        }
+        let f = object(v, &["blocks", "layers", "appears"])?;
+        let mut legend: Vec<(char, Block)> = Vec::new();
+        let named = |v: &Value| block_named(text(v)?).map_or_else(|| err(v.at, "not a block"), Ok);
+        for (at, key, b) in object(need(v, f, "blocks")?, &[])? {
+            let mut k = key.chars();
+            let (Some(ch), None) = (k.next(), k.next()) else { return err(*at, "each block is drawn with one character") };
+            legend.push((ch, named(b)?));
+        }
+        let layers = list(need(v, f, "layers")?)?;
+        let mut cells: Vec<([i32; 3], Block)> = Vec::new();
+        let (mut wide, mut deep) = (0, 0);
+        for (y, l) in layers.iter().enumerate() {
+            // (The end of a text block leaves an empty line.)
+            for (z, row) in text(l)?.trim_end_matches('\n').lines().enumerate() {
+                for (x, ch) in row.chars().enumerate().filter(|(_, ch)| *ch != ' ') {
+                    let Some(&(_, b)) = legend.iter().find(|k| k.0 == ch) else { return err(l.at, format!("the character '{ch}' is not in \"blocks\"")) };
+                    cells.push(([x as i32, y as i32, z as i32], b));
+                    (wide, deep) = (wide.max(x as i32), deep.max(z as i32));
+                }
+            }
+        }
+        if cells.is_empty() || cells.len() > MOST || wide > 47 || deep > 47 || layers.len() > 96 {
+            return err(v.at, format!("a structure has 1 to {MOST} blocks, 48 wide, 48 deep and 96 high at most"));
+        }
+        cells.iter_mut().for_each(|c| (c.0[0], c.0[2]) = (c.0[0] - wide / 2, c.0[2] - deep / 2));
+        let appears = match get(f, "appears") {
+            None => None,
+            Some(a) => {
+                let af = object(a, &["on", "one_in"])?;
+                let on = list(need(a, af, "on")?)?.iter().map(named).collect::<Result<Vec<_>, _>>()?;
+                let n = need(a, af, "one_in")?;
+                match integer(n)? {
+                    k @ 4..=1_000_000 => Some((on, k as u32)),
+                    _ => return err(n.at, "\"one_in\" is a number of columns, from 4"),
+                }
+            }
+        };
+        out.push(Structure { name: name.clone(), blocks: cells, appears });
+    }
+    Ok(out)
 }
 
 // ---- blocks ------------------------------------------------------------------
@@ -173,7 +270,7 @@ pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
         if !valid {
             return err(*at, format!("a block's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
         }
-        if (0..=block::CACTUS).any(|b| block::name(b) == name) || ["x", "y", "z"].contains(&name.as_str()) {
+        if (0..=255).any(|b| block::is_own(b) && block::name(b) == name) || ["x", "y", "z"].contains(&name.as_str()) {
             return err(*at, format!("\"{name}\" is already a block of the game"));
         }
         let f = object(v, &["texture", "light", "clear", "falls", "sound", "drops"])?;
@@ -217,7 +314,8 @@ pub struct CreatureDef {
     pub textures: Vec<[Face; 3]>,
 }
 
-const BEHAVIOURS: [&str; 4] = ["curious", "shy", "herd", "flying"];
+const BEHAVIOURS: [&str; 5] = ["curious", "shy", "herd", "flying", "swimming"];
+const VOICES: [&str; 6] = ["mossling", "dunehopper", "frosthorn", "glimmer", "skylark", "duskfox"];
 const MOTIONS: [&str; 5] = ["still", "leg", "wing", "head", "tail"];
 
 fn number(v: &Value, range: std::ops::RangeInclusive<f64>) -> Result<f32, Error> {
@@ -241,17 +339,19 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
         if !valid {
             return err(*at, format!("a creature's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
         }
-        if species::all()[..4].iter().any(|s| s.name == *name) {
+        if species::all()[..species::GAME].iter().any(|s| s.name == *name) {
             return err(*at, format!("\"{name}\" is already a creature of the game"));
         }
         let f = object(v, &["behaviour", "lives_on", "time", "voice", "glows", "speed", "parts"])?;
         let behaviour = species::Behaviour::ALL[index_of(&BEHAVIOURS, need(v, f, "behaviour")?, "behaviour")? as usize];
         // What it does not say, it takes from the game's creature of its ways.
-        let mut s = species::get(behaviour as u8).unwrap().clone();
+        let mut s = behaviour.example().clone();
+        s.parts.clear();
+        let swims = behaviour == species::Behaviour::Swimming;
         (s.name, s.behaviour, s.night, s.glows) = (name.clone(), behaviour, false, false);
         s.lives_on = list(need(v, f, "lives_on")?)?
             .iter()
-            .map(|b| block_named(text(b)?).filter(|&k| k != block::AIR && !block::is_water(k)).map_or_else(|| err(b.at, "not a block it can stand on"), Ok))
+            .map(|b| block_named(text(b)?).filter(|&k| k != block::AIR && block::is_water(k) == swims).map_or_else(|| err(b.at, if swims { "what swims lives on water" } else { "not a block it can stand on" }), Ok))
             .collect::<Result<_, _>>()?;
         if s.lives_on.is_empty() {
             return err(v.at, "\"lives_on\" needs at least one block");
@@ -260,7 +360,7 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
             s.night = index_of(&["day", "night"], t, "time")? == 1;
         }
         if let Some(vo) = get(f, "voice") {
-            s.voice = index_of(&["mossling", "dunehopper", "frosthorn", "glimmer"], vo, "voice")? as u8;
+            s.voice = index_of(&VOICES, vo, "voice")? as u8;
         }
         if let Some(g) = get(f, "glows") {
             s.glows = matches!(g.kind, Kind::Bool(true));
@@ -431,19 +531,22 @@ fn need<'a>(v: &Value, f: Fields<'a>, name: &str) -> Result<&'a Value, Error> {
 
 /// Checks an add-on already read from its file.
 pub fn load(root: &Value) -> Result<Program, Error> {
-    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks", "creatures"])?;
+    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks", "creatures", "structures"])?;
     let format = need(root, f, "format")?;
     if integer(format)? != 1 {
         return err(format.at, "this game reads format 1");
     }
     let name = need(root, f, "name")?;
-    let mut c = Compiler { vars: Vec::new(), locals: Vec::new(), most: 0 };
+    let structures = get(f, "structures").map_or(Ok(Vec::new()), structures)?;
+    let names = structures.iter().map(|s| s.name.clone()).collect();
+    let mut c = Compiler { vars: Vec::new(), locals: Vec::new(), most: 0, structures: names };
     let mut p = Program {
         name: kbx_net::protocol::clean_chat(text(name)?).map_or_else(|| err(name.at, "the name is empty"), Ok)?,
         vars: Vec::new(),
         recipes: Vec::new(),
         on: Vec::new(),
         commands: Vec::new(),
+        structures,
     };
     if let Some(v) = get(f, "vars") {
         for (at, name, v) in object(v, &[])? {
@@ -503,7 +606,11 @@ pub fn load(root: &Value) -> Result<Program, Error> {
                 "start" => (Trigger::Start, &[][..]),
                 "broken" => (Trigger::Broken, here),
                 "placed" => (Trigger::Placed, here),
-                other => return err(e.at, format!("\"{other}\" is not an event: use start, broken or placed")),
+                "dawn" => (Trigger::Dawn, &[][..]),
+                "dusk" => (Trigger::Dusk, &[][..]),
+                "rain" => (Trigger::Rain, &[][..]),
+                "clear" => (Trigger::Clear, &[][..]),
+                other => return err(e.at, format!("\"{other}\" is not an event: use start, broken, placed, dawn, dusk, rain or clear")),
             },
             (None, Some(s)) => match s.kind {
                 Kind::Number(n) if (0.05..=86_400.0).contains(&n) => (Trigger::Every(n as f32), &[][..]),
@@ -520,6 +627,7 @@ struct Compiler {
     vars: Vec<String>,
     locals: Vec<String>,
     most: usize,
+    structures: Vec<String>,
 }
 
 impl Compiler {
@@ -530,7 +638,7 @@ impl Compiler {
         if !valid {
             return err(at, format!("\"{name}\" is not a valid name: use letters, digits and _"));
         }
-        let taken = READINGS.iter().any(|r| r.0 == name) || FUNCTIONS.iter().any(|f| f.0 == name) || ["x", "y", "z"].contains(&name) || block_named(name).is_some();
+        let taken = READINGS.iter().any(|r| r.0 == name) || FUNCTIONS.iter().any(|f| f.0 == name) || ["x", "y", "z"].contains(&name) || number_named(name).is_some();
         if taken || self.vars.iter().chain(&self.locals).any(|v| v == name) {
             return err(at, format!("the name \"{name}\" is already taken"));
         }
@@ -564,9 +672,9 @@ impl Compiler {
         if let Kind::Text(t) = &v.kind {
             return self.assignment(v.at, t);
         }
-        const ACTIONS: &str = "say, place, give, spawn, sound, hour, if, repeat, or a text like \"count = count + 1\"";
+        const ACTIONS: &str = "say, place, build, give, spawn, sound, hour, weather, if, repeat, or a text like \"count = count + 1\"";
         let Kind::Object(f) = &v.kind else { return err(v.at, format!("expected an action ({ACTIONS})")) };
-        let verbs = ["say", "place", "give", "spawn", "sound", "hour", "if", "repeat"];
+        let verbs = ["say", "place", "build", "give", "spawn", "sound", "hour", "weather", "if", "repeat"];
         let Some((_, verb, arg)) = f.iter().find(|f| verbs.contains(&f.1.as_str())) else {
             return err(v.at, format!("no action here: use {ACTIONS}"));
         };
@@ -579,6 +687,20 @@ impl Compiler {
             "place" => {
                 fields(&["place", "at"])?;
                 Stmt::Place { at: self.place_at(v, f)?, block: self.expr(arg)? }
+            }
+            "build" => {
+                fields(&["build", "at", "turn"])?;
+                let name = text(arg)?;
+                let Some(k) = self.structures.iter().position(|s| s == name) else {
+                    return err(arg.at, format!("there is no structure \"{name}\" in this add-on"));
+                };
+                let turn = get(f, "turn").map_or(Ok(Expr::Const(0)), |t| self.expr(t))?;
+                let quarters = binary(Op::Mul, binary(Op::Mod, turn, Expr::Const(4)), Expr::Const(256));
+                Stmt::Build { what: binary(Op::Add, quarters, Expr::Const(k as i32)), at: self.place_at(v, f)? }
+            }
+            "weather" => {
+                fields(&["weather"])?;
+                Stmt::Weather(index_of(&["clear", "rain"], arg, "weather")? == 1)
             }
             "give" => {
                 fields(&["give", "count"])?;
@@ -874,7 +996,7 @@ impl ExprReader<'_> {
                 let local = self.c.locals.iter().position(|l| *l == n).map(Expr::Local);
                 let var = || self.c.vars.iter().position(|v| *v == n).map(Expr::Var);
                 let reading = || READINGS.iter().find(|r| r.0 == n).map(|r| Expr::Call(r.1, Vec::new()));
-                match local.or_else(var).or_else(reading).or_else(|| block_named(&n).map(|b| Expr::Const(b as i32))) {
+                match local.or_else(var).or_else(reading).or_else(|| number_named(&n).map(Expr::Const)) {
                     Some(e) => e,
                     None => {
                         self.i = start;
@@ -948,7 +1070,7 @@ mod tests {
 
     #[test]
     fn operators_bind_as_expected() {
-        let c = Compiler { vars: vec!["n".into()], locals: vec![], most: 0 };
+        let c = Compiler { vars: vec!["n".into()], locals: vec![], most: 0, structures: vec![] };
         let e = |s: &str| ExprReader { c: &c, s, base: 0, i: 0, depth: 0, links: 0 }.whole().unwrap();
         for (s, v) in [
             ("1 + 2 * 3", 7),
@@ -960,6 +1082,7 @@ mod tests {
             ("1 < 2 && 3 >= 4 || !0", 1),
             ("2147483647 + 1", i32::MIN),
             ("grass == 3", 1),
+            ("desert + tundra", 5),
         ] {
             assert_eq!(e(s), Expr::Const(v), "{s}");
         }

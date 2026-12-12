@@ -19,6 +19,9 @@ use crate::worldgen::WorldGen;
 /// Jobs allowed in flight per streaming thread. Small enough that the queue
 /// can be re-prioritised quickly when the player moves.
 const IN_FLIGHT_PER_WORKER: usize = 3;
+/// The same while nobody is playing yet: what comes back at once would make
+/// a frame late, but there are no frames.
+const IN_FLIGHT_LOADING: usize = 16;
 
 pub struct RayHit {
     /// The block that was hit.
@@ -85,6 +88,11 @@ pub struct World {
     pub(crate) fluid: FluidQueue,
     /// Columns whose flowing water waits for their neighbours.
     pub(crate) asleep: HashSet<(i32, i32)>,
+    /// Columns made by the generator since the last `take_fresh`: nobody has
+    /// changed them yet.
+    fresh: Vec<(i32, i32)>,
+    /// While the first columns load, before anybody plays.
+    pub loading: bool,
     /// Server mode: no meshes are ever built.
     pub headless: bool,
     /// When set, every block change is recorded in `changes` (a server
@@ -134,6 +142,8 @@ impl World {
             pending_save: HashSet::new(),
             fluid: FluidQueue::default(),
             asleep: HashSet::new(),
+            fresh: Vec::new(),
+            loading: false,
             headless: false,
             record_changes: false,
             changes: Vec::new(),
@@ -147,6 +157,17 @@ impl World {
     /// Block changes recorded since the last call (see `record_changes`).
     pub fn take_changes(&mut self) -> Vec<([i32; 3], Block)> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// New columns since the last call, to put things in them.
+    pub fn take_fresh(&mut self) -> Vec<(i32, i32)> {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// Whether the column at these chunk coordinates and the 8 around it are
+    /// there.
+    pub fn is_surrounded(&self, (cx, cz): (i32, i32)) -> bool {
+        (0..9).all(|n| self.columns.contains_key(&(cx + n % 3 - 1, cz + n / 3 - 1)))
     }
 
     /// Installs a column received from a server, replacing the locally
@@ -300,6 +321,9 @@ impl World {
                         if loaded && self.simulate && col.blocks.iter().any(|b| (FLOW_1..=FLOW_7).contains(b)) {
                             self.asleep.insert(key);
                         }
+                        if !loaded && self.simulate {
+                            self.fresh.push(key);
+                        }
                         self.columns.insert(key, col);
                         stats.generated += 1;
                     }
@@ -385,7 +409,7 @@ impl World {
                 && col.needs_mesh
                 && d <= radius * radius
                 && !self.pending_mesh.contains(&(x, z))
-                && (0..9).all(|n| self.columns.contains_key(&(x + n % 3 - 1, z + n / 3 - 1)))
+                && self.is_surrounded((x, z))
             {
                 todo.push((!col.edited, d, (x, z))); // edited first, then nearest
             }
@@ -393,8 +417,13 @@ impl World {
         missing.sort_unstable_by_key(|m| m.0);
         todo.sort_unstable();
 
+        // What loading needed at once is not needed to play.
+        if !self.loading {
+            self.spare.truncate(self.streamer.workers() * IN_FLIGHT_PER_WORKER);
+        }
+
         // 4. Submit, keeping the queue short. Player edits always go through.
-        let cap = self.streamer.workers() * IN_FLIGHT_PER_WORKER;
+        let cap = self.streamer.workers() * if self.loading { IN_FLIGHT_LOADING } else { IN_FLIGHT_PER_WORKER };
         for &(not_edited, _, (x, z)) in &todo {
             if not_edited && self.streamer.in_flight() >= cap {
                 break;

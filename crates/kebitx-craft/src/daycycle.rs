@@ -148,27 +148,21 @@ pub fn ambience_at(time: f32, rain: f32) -> Ambience {
 /// A tiling cloud layer generated from the Zig fBm kernel.
 pub fn cloud_layer(seed: u32) -> Clouds {
     const SIZE: usize = 256;
-    let xs: Vec<f32> = (0..SIZE * SIZE).map(|i| (i % SIZE) as f32 / 22.0).collect();
-    let zs: Vec<f32> = (0..SIZE * SIZE).map(|i| (i / SIZE) as f32 / 22.0).collect();
-    let mut v = vec![0.0f32; SIZE * SIZE];
-    kbx_native::noise::fbm2(&xs, &zs, seed ^ 0xC10D, 4, &mut v);
+    let noise = |x0: i32, z0: i32| {
+        let mut v = vec![0.0f32; SIZE * SIZE];
+        kbx_native::noise::fbm((x0, z0), (SIZE, SIZE), 22.0, seed ^ 0xC10D, 4, &mut v);
+        v
+    };
     // Density -> coverage: clear below 0.48, opaque from 0.70 (soft edge between).
     // The layer repeats: near its far edges it turns into what comes before
     // the near ones, so no seam shows.
-    let mut tiled = v.clone();
     const BLEND: usize = 48;
-    let (px, pz): (Vec<f32>, Vec<f32>) = (
-        xs.iter().map(|x| x - SIZE as f32 / 22.0).collect(),
-        zs.iter().map(|z| z - SIZE as f32 / 22.0).collect(),
-    );
-    let mut before = vec![0.0f32; SIZE * SIZE];
-    let noise = |xs: &[f32], zs: &[f32], out: &mut [f32]| kbx_native::noise::fbm2(xs, zs, seed ^ 0xC10D, 4, out);
+    const BACK: i32 = -(SIZE as i32);
+    let mut tiled = noise(0, 0);
     let fade = |i: usize| smoothstep((SIZE - BLEND) as f32, SIZE as f32, i as f32);
-    noise(&px, &zs, &mut before);
+    let before = noise(BACK, 0);
     (0..SIZE * SIZE).for_each(|i| tiled[i] += (before[i] - tiled[i]) * fade(i % SIZE));
-    noise(&xs, &pz, &mut before);
-    let mut corner = vec![0.0f32; SIZE * SIZE];
-    noise(&px, &pz, &mut corner);
+    let (before, corner) = (noise(0, BACK), noise(BACK, BACK));
     (0..SIZE * SIZE).for_each(|i| {
         let above = before[i] + (corner[i] - before[i]) * fade(i % SIZE);
         tiled[i] += (above - tiled[i]) * fade(i / SIZE);

@@ -199,6 +199,12 @@ impl Assembler {
     /// Calls the mod API function at `field`: ctx, then `args` (evaluated in
     /// order). The result is in eax.
     fn api(&mut self, field: usize, args: &[&Expr]) {
+        self.arguments(args);
+        self.call_api(field);
+    }
+
+    /// Evaluates `args` and puts them after the first argument of a call.
+    fn arguments(&mut self, args: &[&Expr]) {
         let before = self.temps;
         let mut at = Vec::new();
         for a in args {
@@ -215,7 +221,6 @@ impl Assembler {
                 }
             }
         }
-        self.call_api(field);
     }
 
     /// The call itself, once the other arguments are in place.
@@ -372,6 +377,8 @@ impl Assembler {
         match f {
             Func::Block => self.api(offset_of!(Api, get_block), &all),
             Func::Surface => self.api(offset_of!(Api, surface_y), &all),
+            Func::Biome => self.api(offset_of!(Api, biome), &all),
+            Func::Raining => self.call_api(offset_of!(Api, get_rain)),
             Func::Random => {
                 self.expr(&args[0]);
                 self.pass_eax();
@@ -505,6 +512,11 @@ impl Assembler {
             Stmt::Place { block, at: [x, y, z] } => self.api(offset_of!(Api, set_block), &[x, y, z, block]),
             Stmt::Give { block, count } => self.api(offset_of!(Api, give), &[block, count]),
             Stmt::Spawn { kind, at: [x, z] } => self.api(offset_of!(Api, spawn_creature), &[&Expr::Const(*kind), x, z]),
+            Stmt::Weather(rain) => self.api(offset_of!(Api, set_rain), &[&Expr::Const(*rain as i32)]),
+            Stmt::Build { what, at: [x, y, z] } => {
+                self.arguments(&[what, x, y, z]);
+                self.call_env(offset_of!(Env, build));
+            }
             Stmt::Sound(n) => self.api(offset_of!(Api, play_sound), &[&Expr::Const(*n)]),
             Stmt::Hour(e) => {
                 self.expr(e);

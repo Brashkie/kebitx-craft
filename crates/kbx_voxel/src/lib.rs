@@ -13,6 +13,7 @@ pub mod noise;
 pub mod persist;
 pub mod stream;
 pub mod world;
+mod flora;
 pub mod worldgen;
 
 pub use block::Block;

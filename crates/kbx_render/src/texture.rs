@@ -249,10 +249,8 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 let c = mix((84, 148, 70), (124, 172, 72), vnoise(x, y, 4, s));
                 let c = add(c, (grain(x, y, s) * 6.0) as i32);
                 let f = hash3(x as i32, y as i32, s, 0xF10) % 100;
-                if f < 2 {
-                    rgb(244, 226, 120)
-                } else if f < 3 {
-                    rgb(240, 238, 230)
+                if f < 1 {
+                    rgb(196, 202, 108)
                 } else {
                     col(c)
                 }
@@ -274,7 +272,20 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             let caustic = if c > 1.45 { 46 } else { 0 };
             col(add((38, 118, 168), caustic + (vnoise(x, y, 4, s + 2) * 14.0) as i32))
         }
-        LOG => match slot {
+        BIRCH_LOG | PINE_LOG if slot == Slot::Side => {
+            let g = (grain(x, y, s) * 5.0) as i32;
+            if block == BIRCH_LOG {
+                // White bark that peels in short dark dashes.
+                let dash = hash3((x / 5) as i32, y as i32, s, 0xB1C) % 7 == 0 && (x + y * 3) % 5 < 3;
+                let curl = hash3((x / 4) as i32, (y / 2) as i32, s, 0xB1D) % 13 == 0;
+                col(if dash { add((62, 56, 52), g) } else if curl { add((186, 176, 160), g) } else { add(mix((226, 222, 212), (206, 198, 184), vnoise(x, y, 4, s)), g) })
+            } else {
+                // Reddish plates between dark cracks.
+                let (d1, d2, id) = cells(x, y, 9, s);
+                col(if d2 - d1 < 0.9 { add((52, 34, 26), g) } else { add((112 + (id % 3) as i32 * 8, 72 + (id % 3) as i32 * 4, 50), g * 2) })
+            }
+        }
+        LOG | BIRCH_LOG | PINE_LOG => match slot {
             Slot::Side => {
                 let wob = (vnoise(0, y, 4, s) * 3.0) as usize;
                 let groove = (x + wob) % 4 == 0;
@@ -294,6 +305,46 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 }
             }
         },
+        NEEDLES | FROST_NEEDLES => {
+            // Short strokes that lean both ways.
+            let v = vnoise(x, y, 8, s) * 0.6 + vnoise(x, y, 4, s + 1) * 0.4;
+            if v < 0.30 {
+                return TRANSPARENT;
+            }
+            let stroke = if (x + y * 2) % 5 == 0 || (x * 2 + 16 - y) % 7 == 0 { 16 } else { -6 };
+            let c = add(mix((24, 70, 52), (52, 108, 70), (v - 0.3) / 0.5), stroke + (grain(x, y, s) * 6.0) as i32);
+            // Snow lies on top and hangs a little over the sides.
+            let snow = match slot {
+                Slot::Top => 0.78,
+                Slot::Side => (0.75 - fy / 9.0).max(0.12),
+                Slot::Bottom => 0.0,
+            };
+            let lies = block == FROST_NEEDLES && vnoise(x, y, 8, s + 4) < snow;
+            col(if lies { add((228, 236, 246), (grain(x, y, s) * 6.0) as i32) } else { c })
+        }
+        BIRCH_LEAVES | AUTUMN_LEAVES => {
+            let v = vnoise(x, y, 4, s) * 0.55 + vnoise(x, y, 8, s + 1) * 0.45;
+            if v < 0.29 {
+                return TRANSPARENT;
+            }
+            let t = (v - 0.29) / 0.5;
+            let c = if block == BIRCH_LEAVES {
+                mix((98, 146, 58), (166, 192, 84), t)
+            } else {
+                // Each little cluster has turned a different colour.
+                let (_, _, id) = cells(x, y, 8, s + 2);
+                mix([(156, 58, 32), (196, 92, 34), (206, 138, 44), (150, 72, 38)][id % 4], [(206, 92, 44), (226, 140, 52), (232, 182, 74), (190, 112, 52)][id % 4], t)
+            };
+            col(add(c, (grain(x, y, s) * 8.0) as i32))
+        }
+        MOSSY => {
+            // Rock, with moss where it is damp.
+            let (d1, d2, id) = cells(x, y, 5, s);
+            let rock = if d2 - d1 < 0.9 { (82, 82, 88) } else { add((124, 124, 130), (id as i32 % 3 - 1) * 8) };
+            let damp = vnoise(x, y, 4, s + 3) + if slot == Slot::Top { 0.22 } else { -fy * 0.012 };
+            let g = (grain(x, y, s) * 6.0) as i32;
+            col(if damp > 0.52 { add(mix((70, 112, 52), (104, 146, 66), vnoise(x, y, 8, s + 4)), g) } else { add(rock, g) })
+        }
         LEAVES => {
             // Rounded leaf clusters with gaps.
             let v = vnoise(x, y, 4, s) * 0.7 + vnoise(x, y, 8, s + 1) * 0.3;
@@ -526,6 +577,82 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             } else {
                 rgb(196, 224, 232)
             }
+        }
+        _ => creature_texel(block, slot, x, y, s),
+    }
+}
+
+/// Skins and faces of the creatures that came later.
+fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
+    let g = (grain(x, y, s) * 9.0) as i32;
+    let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+    // A face with two round eyes, `apart` from the middle, with a glint.
+    let face = |base: C, apart: f32, cy: f32, r: f32| {
+        let nearest = |dx: f32, dy: f32| d(8.0 - apart + dx, cy + dy).min(d(8.0 + apart + dx, cy + dy));
+        let glint = nearest(-r * 0.35, -r * 0.35) < r * 0.4;
+        col(if nearest(0.0, 0.0) >= r { base } else if glint { (246, 244, 238) } else { (28, 24, 28) })
+    };
+    let fy = y as f32;
+    match block {
+        STAG_FUR => {
+            // Russet, pale below, with a fawn's spots on the back.
+            let spot = cells(x, y, 7, s + 1).0 < 1.2 && y < 8;
+            let c = mix((150, 98, 60), (190, 146, 100), if slot == Slot::Side { fy / 15.0 } else { vnoise(x, y, 4, s) * 0.5 });
+            col(if slot == Slot::Bottom { add((216, 196, 164), g / 2) } else if spot { add((228, 208, 176), g / 2) } else { add(c, g) })
+        }
+        STAG_FACE => {
+            let muzzle = y > 8 && (5..11).contains(&x);
+            face(if d(8.0, 13.0) < 1.8 { (46, 34, 32) } else if muzzle { add((212, 186, 150), g / 2) } else { add((162, 110, 70), g) }, 5.2, 7.0, 1.6)
+        }
+        PEBBLE => {
+            let (d1, d2, id) = cells(x, y, 5, s);
+            col(if d2 - d1 < 0.8 { (78, 78, 86) } else { add((132, 130, 138), (id as i32 % 3 - 1) * 10 + g / 2) })
+        }
+        PEBBLE_FACE => face(if y == 12 && (6..10).contains(&x) { (64, 60, 66) } else { add((138, 136, 144), g / 2) }, 3.4, 7.5, 2.1),
+        FEATHER => {
+            let row = (y + (x / 3) % 2 * 2) % 4 == 3;
+            let c = match slot {
+                Slot::Top => mix((92, 112, 150), (124, 146, 182), vnoise(x, y, 4, s)),
+                Slot::Side => mix((132, 148, 178), (238, 230, 212), fy / 13.0),
+                Slot::Bottom => (240, 234, 220),
+            };
+            col(add(c, g / 2 - if row { 14 } else { 0 }))
+        }
+        LARK_FACE => face(if y > 9 { add((240, 232, 214), g / 2) } else { add((112, 132, 168), g / 2) }, 4.6, 6.5, 1.9),
+        SCALES => {
+            let arc = ((x % 4) as f32 - 1.5).powi(2) + ((y + x / 4 % 2 * 2) % 4) as f32 * 1.4 > 4.6;
+            let c = match slot {
+                Slot::Top => (46, 116, 138),
+                Slot::Side => mix((64, 150, 168), (236, 178, 108), (fy - 4.0) / 11.0),
+                Slot::Bottom => (240, 214, 170),
+            };
+            col(add(c, g / 2 - if arc { 18 } else { 0 }))
+        }
+        FIN_FACE => {
+            let mouth = y == 11 && (6..10).contains(&x);
+            face(if mouth { (110, 60, 56) } else { add(mix((70, 154, 172), (236, 186, 120), fy / 15.0), g / 2) }, 5.5, 6.0, 2.2)
+        }
+        SHELL => {
+            let (d1, d2, id) = cells(x, y, 7, s);
+            col(if d2 - d1 < 1.0 { add((64, 48, 34), g / 2) } else { add(mix((126, 98, 56), (158, 134, 74), (id % 3) as f32 / 2.0), 10 - (d1 * 5.0) as i32 + g / 2) })
+        }
+        TURTLE_SKIN => {
+            let plate = cells(x, y, 10, s).0 < 1.3;
+            col(add(if plate { (86, 104, 62) } else { (116, 132, 82) }, g))
+        }
+        TURTLE_FACE => face(if y == 11 && (5..11).contains(&x) { (72, 78, 48) } else { add((124, 140, 88), g / 2) }, 4.6, 6.5, 1.7),
+        FOX_FUR => {
+            let c = match slot {
+                Slot::Top => mix((176, 84, 46), (206, 112, 60), vnoise(x, y, 4, s)),
+                Slot::Side => if y > 11 { (238, 226, 208) } else { mix((186, 92, 50), (216, 128, 72), fy / 12.0) },
+                Slot::Bottom => (240, 228, 210),
+            };
+            col(add(c, g))
+        }
+        FOX_FACE => {
+            // White cheeks that meet at the muzzle.
+            let cheek = fy > 7.0 + (x as f32 - 7.5).abs() * 0.25;
+            face(add(if cheek { (240, 230, 214) } else { (202, 106, 58) }, g / 2), 4.4, 6.8, 1.5)
         }
         _ => rgb(255, 0, 255),
     }

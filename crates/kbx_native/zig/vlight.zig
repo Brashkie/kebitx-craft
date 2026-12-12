@@ -1,6 +1,5 @@
 //! Smooth per-vertex light + ambient occlusion of one face, in Zig
-//! (language-competition round 7). Same results, bit for bit, as Rust's
-//! kbx_voxel::mesh::vertex_light on a full-resolution region.
+//! (language-competition round 7).
 
 const RW: usize = 48;
 const RH: i32 = 128;
@@ -37,6 +36,13 @@ inline fn lightAt(lc: [*]const f32, level: f32) f32 {
     const hi = @min(lo + 1, 15);
     const t = level - @as(f32, @floatFromInt(lo));
     return lc[lo] + (lc[hi] - lc[lo]) * t;
+}
+
+/// Where no light arrives its absence has no shadows either: nobody could see
+/// them, and a third of all the faces of the terrain were apart for them.
+inline fn brightness(g: *const VlCtx, level: f32, ao: usize) u8 {
+    const shade = if (level == 0.0) 1.0 else g.ao_curve[ao];
+    return @intFromFloat(lightAt(g.light_curve, level) * shade * 255.0 + 0.5);
 }
 
 export fn kbx_zig_vertex_light(g: *const VlCtx, fx: i32, fy: i32, fz: i32, ua: u32, va: u32, out_sky: *[4]u8, out_blk: *[4]u8) void {
@@ -77,7 +83,7 @@ export fn kbx_zig_vertex_light(g: *const VlCtx, fx: i32, fy: i32, fz: i32, ua: u
             sb += l[1];
             n += 1.0;
         }
-        out_sky[c] = @intFromFloat(lightAt(g.light_curve, ss / n) * g.ao_curve[ao] * 255.0 + 0.5);
-        out_blk[c] = @intFromFloat(lightAt(g.light_curve, sb / n) * g.ao_curve[ao] * 255.0 + 0.5);
+        out_sky[c] = brightness(g, ss / n, ao);
+        out_blk[c] = brightness(g, sb / n, ao);
     }
 }

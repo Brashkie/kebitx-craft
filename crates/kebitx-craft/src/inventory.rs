@@ -30,6 +30,9 @@ pub struct Recipe {
 /// Kebitx's own recipe book (no crafting grid: ingredients and counts).
 pub const RECIPES: &[Recipe] = &[
     Recipe { inputs: Cow::Borrowed(&[(LOG, 1)]), output: (PLANKS, 4) },
+    Recipe { inputs: Cow::Borrowed(&[(BIRCH_LOG, 1)]), output: (PLANKS, 4) },
+    Recipe { inputs: Cow::Borrowed(&[(PINE_LOG, 1)]), output: (PLANKS, 4) },
+    Recipe { inputs: Cow::Borrowed(&[(MOSSY, 1)]), output: (COBBLE, 1) },
     Recipe { inputs: Cow::Borrowed(&[(COBBLE, 1)]), output: (STONE, 1) },
     Recipe { inputs: Cow::Borrowed(&[(SAND, 2)]), output: (GLASS, 1) },
     Recipe { inputs: Cow::Borrowed(&[(DIRT, 2), (SAND, 2)]), output: (BRICK, 2) },

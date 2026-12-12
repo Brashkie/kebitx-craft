@@ -134,8 +134,8 @@ pub fn run_server(cfg: ServerConfig) {
     {
         let spawn = Vec3::from(server.spawn);
         let mut inv = Inventory::default();
-        let Server { world, herd, time, .. } = &mut server;
-        mods.shutdown(&mut Host::new(world, &mut inv, herd, time, spawn, spawn, Vec3::UP));
+        let Server { world, herd, time, weather, .. } = &mut server;
+        mods.shutdown(&mut Host::new(world, &mut inv, herd, time, weather, spawn, spawn, Vec3::UP));
     }
     server.shutdown();
     save(&mut server, &mods);
@@ -150,8 +150,8 @@ fn start_mods(server: &mut Server, save_dir: Option<&Path>, root: &Path) -> Mods
     let saved = save_dir.map(crate::save::load_variables).unwrap_or_default();
     let spawn = Vec3::from(server.spawn);
     let mut inv = Inventory::default();
-    let Server { world, herd, time, .. } = server;
-    let mut h = Host::new(world, &mut inv, herd, time, spawn, spawn + Vec3::new(0.0, 1.62, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let Server { world, herd, time, weather, .. } = server;
+    let mut h = Host::new(world, &mut inv, herd, time, weather, spawn, spawn + Vec3::new(0.0, 1.62, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let mut mods = Mods::load(&root.join("mods"), &root.join("addons"), &mut palette, &saved, &mut h);
     h.lines.iter().for_each(|l| println!("{l}"));
     if let Some(dir) = save_dir {
@@ -162,7 +162,7 @@ fn start_mods(server: &mut Server, save_dir: Option<&Path>, root: &Path) -> Mods
         .into_iter()
         .map(|(id, c)| NetBlock { id, name: c.name.clone(), sounds_like: c.sounds_like, drops: c.drops, faces: c.faces.clone() })
         .collect();
-    let creatures: Vec<(u8, kbx_life::species::Species)> = kbx_life::species::all().iter().enumerate().skip(Kind::GAME.len()).map(|(i, s)| (i as u8, (*s).clone())).collect();
+    let creatures: Vec<(u8, kbx_life::species::Species)> = kbx_life::species::all().iter().enumerate().skip(kbx_life::species::GAME).map(|(i, s)| (i as u8, (*s).clone())).collect();
     let textures = kbx_voxel::custom::textures().into_iter().map(|(id, f)| (id, Box::new(*f))).collect::<Vec<_>>();
     if !blocks.is_empty() || !recipes.is_empty() || !creatures.is_empty() {
         println!("content for players: {} blocks, {} recipes, {} creatures", blocks.len(), recipes.len(), creatures.len());
@@ -192,8 +192,8 @@ pub fn run_mods(server: &mut Server, mods: &mut Mods, dt: f32) {
     for (event, player) in todo {
         let Some((pos, eye, dir)) = server.view_of(player) else { continue };
         let mut inv = Inventory::default();
-        let Server { world, herd, time, .. } = &mut *server;
-        let mut h = Host::new(world, &mut inv, herd, time, pos, eye, dir);
+        let Server { world, herd, time, weather, .. } = &mut *server;
+        let mut h = Host::new(world, &mut inv, herd, time, weather, pos, eye, dir);
         let mut everyone = false;
         match event {
             Some(Event::Broken { pos, block, .. }) => mods.block_broken(&mut h, pos, block),
@@ -311,7 +311,7 @@ impl Online {
                         kbx_life::species::register_at(id, s);
                     }
                     for b in blocks.into_iter().filter(|b| b.name.len() <= kbx_voxel::custom::MAX_NAME) {
-                        let drops = b.drops.filter(|&d| d <= kbx_voxel::block::CACTUS || d == b.id);
+                        let drops = b.drops.filter(|&d| kbx_voxel::block::is_own(d) || d == b.id);
                         kbx_voxel::custom::register(b.id, Custom { name: b.name, sounds_like: b.sounds_like.min(kbx_voxel::block::CACTUS), drops, faces: b.faces });
                     }
                     let known = |b: u8| kbx_voxel::custom::is_item(b);
@@ -456,8 +456,8 @@ impl Online {
     }
 
     pub fn mob_quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
-        for m in self.mobs.values() {
-            push_creature(out, m.kind, world, m.shown, m.yaw, m.walk, m.swing);
+        for (&id, m) in &self.mobs {
+            push_creature(out, (m.kind, id), world, m.shown, m.yaw, m.walk, m.swing);
         }
     }
 

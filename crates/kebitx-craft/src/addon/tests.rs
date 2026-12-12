@@ -5,13 +5,14 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 
-use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, apply};
+use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, Structure, apply};
 use super::run::{Env, FUEL};
 use super::*;
 use kbx_voxel::custom::Palette;
 use crate::inventory::Inventory;
 use crate::mods::Api;
 use kbx_life::fauna::{Herd, Kind};
+use kbx_life::weather::Weather;
 use kbx_math::Vec3;
 use kbx_voxel::World;
 use kbx_voxel::block::{AIR, GLASS, LAMP, SNOW, STONE};
@@ -85,6 +86,22 @@ unsafe extern "C" fn spawn_creature(c: *mut c_void, k: i32, x: i32, z: i32) -> i
     unsafe { fake(c) }.ask(format!("spawn {k} {x} {z}"))
 }
 
+unsafe extern "C" fn biome(c: *mut c_void, x: i32, z: i32) -> i32 {
+    unsafe { fake(c) }.ask(format!("biome {x} {z}"))
+}
+unsafe extern "C" fn get_rain(c: *mut c_void) -> i32 {
+    unsafe { fake(c) }.ask("rain".into()) & 1
+}
+unsafe extern "C" fn set_rain(c: *mut c_void, r: i32) {
+    unsafe { fake(c) }.ask(format!("set rain {r}"));
+}
+
+/// Two small ones, for the random programs.
+fn some_structures() -> Vec<Structure> {
+    let s = |n: i32| Structure { name: n.to_string(), blocks: (0..n).map(|k| ([k, k / 3, k % 3 - 1], (k % 4) as u8)).collect(), appears: None };
+    vec![s(7), s(40)]
+}
+
 fn fake_api(f: &mut Fake) -> Api {
     Api {
         version: 1,
@@ -103,6 +120,9 @@ fn fake_api(f: &mut Fake) -> Api {
         spawn_mossling,
         play_sound,
         spawn_creature,
+        biome,
+        get_rain,
+        set_rain,
     }
 }
 
@@ -139,6 +159,8 @@ impl Interpreter<'_> {
                     match f {
                         Func::Block => ((*api).get_block)(ctx, v[0], v[1], v[2]),
                         Func::Surface => ((*api).surface_y)(ctx, v[0], v[1]),
+                        Func::Biome => ((*api).biome)(ctx, v[0], v[1]),
+                        Func::Raining => ((*api).get_rain)(ctx),
                         Func::Random => ((*env).random)(env, v[0]),
                         Func::Min => v[0].min(v[1]),
                         Func::Max => v[0].max(v[1]),
@@ -191,6 +213,12 @@ impl Interpreter<'_> {
                         ((*api).spawn_creature)(ctx, *kind, x, self.eval(z));
                     }
                     Stmt::Sound(n) => ((*api).play_sound)(ctx, *n),
+                    Stmt::Weather(r) => ((*api).set_rain)(ctx, *r as i32),
+                    Stmt::Build { what, at: [x, y, z] } => {
+                        let (w, x, y) = (self.eval(what), self.eval(x), self.eval(y));
+                        let z = self.eval(z);
+                        ((*env).build)(env, w, x, y, z);
+                    }
                     Stmt::Hour(e) => ((*api).set_time)(ctx, self.eval(e).wrapping_sub(6) as f32 / 24.0),
                     Stmt::If(t, yes, no) => {
                         let body = if self.eval(t) != 0 { yes } else { no };
@@ -256,7 +284,9 @@ fn expr(r: &mut Rng, depth: u64, locals: usize) -> Expr {
                 (Func::Target, 0),
                 (Func::TargetAt(0), 0),
                 (Func::TargetAt(2), 0),
-            ][r.n(13) as usize];
+                (Func::Biome, 2),
+                (Func::Raining, 0),
+            ][r.n(15) as usize];
             Expr::Call(f, (0..n).map(|_| *sub(r)).collect())
         }
         _ => Expr::Bin(OPS[r.n(13) as usize], sub(r), sub(r)),
@@ -268,14 +298,16 @@ fn body(r: &mut Rng, depth: u64, locals: usize, most: &mut usize) -> Vec<Stmt> {
     (0..1 + r.n(4))
         .map(|_| {
             let e = |r: &mut Rng| expr(r, 3, locals);
-            match r.n(if depth == 0 { 8 } else { 11 }) {
+            match r.n(if depth == 0 { 10 } else { 13 }) {
                 0 | 1 | 2 => Stmt::Set(r.n(VARS as u64) as usize, e(r)),
                 3 => Stmt::Say(vec![Piece::Text("ñ=".into()), Piece::Number(e(r)), Piece::Text("; ".into()), Piece::Number(e(r))]),
                 4 => Stmt::Place { block: e(r), at: [e(r), e(r), e(r)] },
                 5 => Stmt::Give { block: e(r), count: e(r) },
                 6 => Stmt::Spawn { kind: r.n(4) as i32, at: [e(r), e(r)] },
                 7 => if r.n(2) == 0 { Stmt::Sound(r.n(8) as i32) } else { Stmt::Hour(e(r)) },
-                8 | 9 => {
+                8 => Stmt::Weather(r.n(2) == 0),
+                9 => Stmt::Build { what: Expr::Bin(Op::Add, Box::new(Expr::Const(r.n(3) as i32)), Box::new(Expr::Const(256 * r.n(5) as i32))), at: [e(r), e(r), e(r)] },
+                10 | 11 => {
                     let test = e(r);
                     let then = body(r, depth - 1, locals, most);
                     let other = if r.n(2) == 0 { Vec::new() } else { body(r, depth - 1, locals, most) };
@@ -294,6 +326,7 @@ fn body(r: &mut Rng, depth: u64, locals: usize, most: &mut usize) -> Vec<Stmt> {
 #[test]
 fn compiled_code_matches_the_interpreter() {
     let mut r = Rng(kbx_math::Rng::new(0xD00D_F00D));
+    let structures = some_structures();
     let (mut calls, mut cut) = (0, 0);
     for k in 0..4000 {
         let mut most = MAX_ARGS;
@@ -312,10 +345,10 @@ fn compiled_code_matches_the_interpreter() {
         let (mut v1, mut v2) = (start.clone(), start);
         let (api1, api2) = (fake_api(&mut f1), fake_api(&mut f2));
         let fuel = 20;
-        let mut e1 = Env::new(&api1, v1.as_mut_ptr(), 77);
+        let mut e1 = Env::new(&api1, v1.as_mut_ptr(), 77, &structures);
         e1.fuel = fuel;
         unsafe { std::mem::transmute::<*const c_void, EntryFn>(code.at(at))(&mut e1, args.as_ptr()) };
-        let mut e2 = Env::new(&api2, std::ptr::null_mut(), 77);
+        let mut e2 = Env::new(&api2, std::ptr::null_mut(), 77, &structures);
         e2.fuel = fuel;
         let mut locals = args.to_vec();
         locals.resize(most, 0);
@@ -344,11 +377,11 @@ fn addon_speed() {
     let (mut v1, mut v2) = ([0], [0]);
     for _ in 0..50 {
         let t = std::time::Instant::now();
-        let mut env = Env::new(&api, v1.as_mut_ptr(), 1);
+        let mut env = Env::new(&api, v1.as_mut_ptr(), 1, &[]);
         unsafe { std::mem::transmute::<*const c_void, EntryFn>(addon.code.at(addon.on[0].1))(&mut env, [0; 4].as_ptr()) };
         best[0] = best[0].min(t.elapsed().as_secs_f64());
         let t = std::time::Instant::now();
-        let mut env = Env::new(&api, std::ptr::null_mut(), 1);
+        let mut env = Env::new(&api, std::ptr::null_mut(), 1, &[]);
         Interpreter { env: &mut env, vars: &mut v2, locals: vec![0; 1] }.run(&p.on[0].1.body).unwrap();
         best[1] = best[1].min(t.elapsed().as_secs_f64());
     }
@@ -366,7 +399,7 @@ fn example_addons_play() {
     let mut list = load(&dir, &mut palette, &mut errors);
     assert_eq!(errors, [""; 0]);
     let names: Vec<&str> = list.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["architect", "critters", "fireflies", "gems", "treasure hunt", "winter crafts"]);
+    assert_eq!(names, ["architect", "critters", "fireflies", "gems", "ruins", "treasure hunt", "winter crafts"]);
     // The blocks of gems, each in the range of what it does.
     use kbx_voxel::block::{emission, falls, is_clear, named};
     let id = |n: &str| named(n).unwrap_or_else(|| panic!("no {n}"));
@@ -389,11 +422,12 @@ fn example_addons_play() {
     let ground = world.surface_y(8, 8).unwrap();
     let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
     let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.25f32);
-    let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+    let mut weather = Weather::new(1);
+    let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
     for a in &mut list {
         a.start(&mut h);
     }
-    let [architect, critters, fireflies, gems, treasure, winter] = &mut list[..] else { unreachable!() };
+    let [architect, critters, fireflies, gems, _ruins, treasure, winter] = &mut list[..] else { unreachable!() };
     // The creatures of critters: their own kinds, bodies and textures.
     use kbx_life::species;
     let (puff, bat) = (species::find("puffball").unwrap(), species::find("ember_bat").unwrap());
@@ -440,10 +474,10 @@ fn example_addons_play() {
     assert!(!puffs.is_empty() && puffs.iter().all(|&k| k == puff), "{puffs:?}");
     // Drawn from their parts, and a glowing one glows.
     let mut quads = Vec::new();
-    crate::creature::push_creature(&mut quads, kbx_life::fauna::Kind(puff), h.world, pos, 0.0, 1.0, 1.0);
+    crate::creature::push_creature(&mut quads, (kbx_life::fauna::Kind(puff), 1), h.world, pos, 0.0, 1.0, 1.0);
     assert!(quads.len() == 4 * 6 && quads.iter().all(|q| q.glow == 0.0));
     quads.clear();
-    crate::creature::push_creature(&mut quads, kbx_life::fauna::Kind(bat), h.world, pos, 0.0, 1.0, 1.0);
+    crate::creature::push_creature(&mut quads, (kbx_life::fauna::Kind(bat), 1), h.world, pos, 0.0, 1.0, 1.0);
     assert!(quads.len() == 3 * 6 && quads.iter().all(|q| q.glow == 255.0));
     let r = winter.recipes.iter().find(|r| r.output.0 == GLASS).unwrap();
     assert!(!h.inv.craft(r));
@@ -510,4 +544,76 @@ fn broken_files_are_refused_never_crash() {
             let _ = compile_all(vec![("x".into(), s, language)], &mut kbx_voxel::custom::Palette::default());
         }
     }
+}
+
+/// Structures: built where a rule says, turned, and by themselves in new
+/// land; and the events of the sky.
+#[test]
+fn structures_stand_and_the_sky_has_events() {
+    let source = r##"format: 1
+name: houses
+vars: {dawns: 0, dusks: 0, rains: 0, clears: 0, here: 9}
+structures:
+  post:
+    blocks: {"X": brick, "o": lamp, ".": air}
+    layers:
+      - "XXX"
+      - "X.o"
+    appears: {on: [grass, sand, snow, stone], one_in: 4}
+on:
+  - {event: dawn, do: dawns += 1}
+  - {event: dusk, do: dusks += 1}
+  - {event: rain, do: rains += 1}
+  - {event: clear, do: clears += 1}
+commands:
+  post:
+    args: {t: 0}
+    do:
+      - {build: post, at: [player.x, 110, player.z], turn: t}
+      - here = biome(player.x, player.z) == plains || biome(player.x, player.z) == forest
+  wet: {do: {weather: rain}}
+"##;
+    let mut world = World::new(1337, 2, None);
+    world.headless = true;
+    while world.stream(0, 0, 4).pending > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let dir = std::env::temp_dir().join(format!("kbx-houses-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("houses.yaml"), source).unwrap();
+    let (mut inv, mut herd, mut time, mut weather) = (Inventory::default(), Herd::new(1), 0.1f32, Weather::new(1));
+    let p = Vec3::new(8.5, 100.0, 8.5);
+    let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, p, p, Vec3::UP);
+    let mut mods = crate::mods::Mods::load(&dir.join("none"), &dir, &mut Palette::default(), "", &mut h);
+    assert!(h.lines.is_empty(), "{:?}", h.lines);
+    use kbx_voxel::block::BRICK;
+    for (turn, lamp) in [(0, [9, 8]), (1, [8, 9]), (2, [7, 8]), (-1, [8, 7])] {
+        assert!(mods.command(&mut h, &format!("/post {turn}")));
+        assert_eq!(h.world.get_block(lamp[0], 111, lamp[1]), LAMP, "turn {turn}");
+        assert_eq!((h.world.get_block(8, 110, 8), h.world.get_block(8, 111, 8)), (BRICK, AIR));
+    }
+    // In new land, some columns get one, with its feet on the ground.
+    mods.tick(&mut h, 0.05);
+    let mut found = 0;
+    for (x, z) in (0..96 * 96).map(|i| (i % 96 - 48, i / 96 - 48)) {
+        let Some(y) = h.world.surface_y(x, z).filter(|&y| h.world.get_block(x, y, z) == LAMP && y < 105) else { continue };
+        assert_eq!(h.world.get_block(x, y - 1, z), BRICK);
+        assert!(kbx_voxel::block::is_solid(h.world.get_block(x, y - 2, z)));
+        found += 1;
+    }
+    assert!((4..40).contains(&found), "{found} posts");
+    // A day goes by, with a shower.
+    for t in [0.2, 0.49, 0.51, 0.9, 0.99, 0.01, 0.3] {
+        *h.time = t;
+        mods.tick(&mut h, 0.05);
+    }
+    assert!(mods.command(&mut h, "/wet"));
+    mods.tick(&mut h, 0.05);
+    h.weather.set(false);
+    mods.tick(&mut h, 0.05);
+    let v = mods.variables();
+    for want in ["dawns\t1", "dusks\t1", "rains\t1", "clears\t1", "here\t1"] {
+        assert!(v.contains(want), "{want} in {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

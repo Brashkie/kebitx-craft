@@ -1,10 +1,5 @@
-//! Integer hashing for procedural generation (no external crates).
-//!
-//! The gradient noise itself (2D fBm and 3D noise) lives in Zig:
-//! `kbx_native/zig/noise.zig`. Both beat their Rust versions in the
-//! language competition (x3.48 and x1.85) with bit-identical output, so the
-//! Rust versions were removed. These hashes must stay identical to the ones
-//! in the Zig file.
+//! Integer hashing for procedural generation. The gradient noise itself is in
+//! Zig (`kbx_native/zig/noise.zig`), which hashes its corners in the same way.
 
 #[inline]
 pub fn hash2(x: i32, y: i32, seed: u32) -> u32 {

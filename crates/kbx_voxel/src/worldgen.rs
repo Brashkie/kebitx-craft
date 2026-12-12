@@ -8,23 +8,19 @@ pub const SEA_LEVEL: i32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Biome {
-    Plains,
+    Plains = 0,
     Forest,
     Desert,
     Tundra,
 }
 
 impl Biome {
+    pub const ALL: [Biome; 4] = [Biome::Plains, Biome::Forest, Biome::Desert, Biome::Tundra];
+
     pub fn name(self) -> &'static str {
-        match self {
-            Biome::Plains => "plains",
-            Biome::Forest => "forest",
-            Biome::Desert => "desert",
-            Biome::Tundra => "tundra",
-        }
+        ["plains", "forest", "desert", "tundra"][self as usize]
     }
 }
-
 
 pub struct WorldGen {
     pub seed: u32,
@@ -35,41 +31,30 @@ impl WorldGen {
         WorldGen { seed }
     }
 
-    /// Terrain height (top solid block, before caves) and biome for all
-    /// 16 x 16 cells of a column. Every noise field is evaluated for the 256
-    /// cells in one batch call.
+    /// Terrain height (top solid block, before caves) and biome of the `nx *
+    /// nz` points from (x0, z0), x fastest. A point has the same whatever
+    /// grid it is asked in: columns agree on the trees between them.
     ///
     /// Biome borders are softened twice: medium-scale noise makes them organic
     /// instead of smooth contour lines, and a per-block random jitter turns
     /// the hard cut into a dithered blend a few blocks wide.
-    fn climate(&self, cx: i32, cz: i32, heights: &mut [i32; 256], biomes: &mut [Biome; 256]) {
-        const N: usize = CHUNK_W * CHUNK_W;
+    pub(crate) fn climate(&self, (x0, z0): (i32, i32), (nx, nz): (usize, usize), heights: &mut [i32], biomes: &mut [Biome]) {
         let s = self.seed;
-        let wxi: [i32; N] = std::array::from_fn(|i| cx * CHUNK_W as i32 + (i % CHUNK_W) as i32);
-        let wzi: [i32; N] = std::array::from_fn(|i| cz * CHUNK_W as i32 + (i / CHUNK_W) as i32);
-        let field = |div: f32, seed: u32, octaves: u32| {
-            let xs: [f32; N] = std::array::from_fn(|i| wxi[i] as f32 / div);
-            let zs: [f32; N] = std::array::from_fn(|i| wzi[i] as f32 / div);
-            let mut out = [0.0f32; N];
-            // Zig SIMD fBm: beat Rust x3.48 (x1.30 on whole-column generation).
-            kbx_native::noise::fbm2(&xs, &zs, seed, octaves, &mut out);
-            out
-        };
-        let continent = field(420.0, s, 4);
-        let hills = field(90.0, s ^ 0xA5A5, 4);
-        let ridge_raw = field(200.0, s ^ 0x5151, 3);
-        let temp_raw = field(700.0, s ^ 0x0B10, 3);
-        let wet_raw = field(520.0, s ^ 0x04E7, 3);
-        let wob_t = field(40.0, s ^ 0x51, 2);
-        let wob_w = field(40.0, s ^ 0x61, 2);
-
-        for i in 0..N {
+        let mut fields = [[0.0f32; CHUNK_W * CHUNK_W]; 7];
+        let n = nx * nz;
+        let kinds = [(420.0, s, 4), (90.0, s ^ 0xA5A5, 4), (200.0, s ^ 0x5151, 3), (700.0, s ^ 0x0B10, 3), (520.0, s ^ 0x04E7, 3), (40.0, s ^ 0x51, 2), (40.0, s ^ 0x61, 2)];
+        for (f, (div, seed, octaves)) in fields.iter_mut().zip(kinds) {
+            kbx_native::noise::fbm((x0, z0), (nx, nz), div, seed, octaves, &mut f[..n]);
+        }
+        let [continent, hills, ridge_raw, temp_raw, wet_raw, wob_t, wob_w] = &fields;
+        for i in 0..n {
             let ridge = 1.0 - (ridge_raw[i] * 2.0).abs();
             let mountain = (continent[i] * 1.6 + 0.15).clamp(0.0, 1.0) * ridge.max(0.0).powi(2);
             let h = SEA_LEVEL as f32 + 2.0 + continent[i] * 22.0 + hills[i] * 9.0 + mountain * 48.0;
             heights[i] = (h as i32).clamp(4, CHUNK_H as i32 - 12);
 
-            let dither = |salt: u32| ((hash2(wxi[i], wzi[i], s ^ salt) & 0xFFFF) as f32 / 65535.0 - 0.5) * 0.07;
+            let (wx, wz) = (x0 + (i % nx) as i32, z0 + (i / nx) as i32);
+            let dither = |salt: u32| ((hash2(wx, wz, s ^ salt) & 0xFFFF) as f32 / 65535.0 - 0.5) * 0.07;
             let temp = temp_raw[i] + wob_t[i] * 0.06 + dither(0x52);
             let wet = wet_raw[i] + wob_w[i] * 0.06 + dither(0x62);
             biomes[i] = if temp > 0.18 && wet < 0.0 {
@@ -84,186 +69,72 @@ impl WorldGen {
         }
     }
 
+    /// What the ground is made of where it is `h` high: its top, and the few
+    /// blocks under it.
+    pub(crate) fn ground(&self, h: i32, biome: Biome, wx: i32, wz: i32) -> (Block, Block) {
+        if h <= SEA_LEVEL + 1 {
+            (SAND, SAND)
+        } else if h >= 92 {
+            (SNOW, STONE)
+        } else if h >= 80 && hash2(wx, wz, self.seed ^ 77) % 3 != 0 {
+            (STONE, STONE)
+        } else {
+            match biome {
+                Biome::Desert => (SAND, SAND),
+                Biome::Tundra => (SNOW, DIRT),
+                _ => (GRASS, DIRT),
+            }
+        }
+    }
+
+    /// Biome of one place.
+    pub fn biome(&self, x: i32, z: i32) -> Biome {
+        let (mut h, mut b) = ([0], [Biome::Plains]);
+        self.climate((x, z), (1, 1), &mut h, &mut b);
+        b[0]
+    }
+
     /// Biome of every cell of a column, x fastest.
     pub fn biomes(&self, cx: i32, cz: i32) -> [Biome; CHUNK_W * CHUNK_W] {
         let (mut heights, mut biomes) = ([0; CHUNK_W * CHUNK_W], [Biome::Plains; CHUNK_W * CHUNK_W]);
-        self.climate(cx, cz, &mut heights, &mut biomes);
+        self.climate((cx * CHUNK_W as i32, cz * CHUNK_W as i32), (CHUNK_W, CHUNK_W), &mut heights, &mut biomes);
         biomes
     }
 
-    /// Cave carving for one (x, z) line, y in `4..=cave_top`: "spaghetti"
-    /// tunnels where two 3D noise fields are both near zero, plus deep
-    /// caverns that widen with depth. Computed entirely by the Zig SIMD
-    /// kernel `kbx_cave_line` (8 heights per step, second tunnel field only
-    /// where the first one allows a tunnel).
-    fn cave_line(&self, wx: i32, wz: i32, cave_top: i32, mask: &mut [u8; CHUNK_H]) {
-        mask.fill(0);
-        if cave_top < 4 {
-            return;
-        }
-        let n = (cave_top - 3) as usize;
-        let (x, z) = (wx as f32, wz as f32);
-        kbx_native::noise::cave_line(x / 34.0, z / 34.0, x / 56.0, z / 56.0, self.seed, &mut mask[4..4 + n]);
-    }
-
     pub fn generate(&self, cx: i32, cz: i32) -> Column {
+        const N: usize = CHUNK_W * CHUNK_W;
         let mut col = Column::new(cx, cz);
-        let mut heights = [0i32; CHUNK_W * CHUNK_W];
-        let mut biomes = [Biome::Plains; CHUNK_W * CHUNK_W];
-        let mut cave_mask = [0u8; CHUNK_H];
-        self.climate(cx, cz, &mut heights, &mut biomes);
-
-        for z in 0..CHUNK_W {
-            for x in 0..CHUNK_W {
-                let wx = cx * CHUNK_W as i32 + x as i32;
-                let wz = cz * CHUNK_W as i32 + z as i32;
-                let h = heights[z * CHUNK_W + x];
-                let biome = biomes[z * CHUNK_W + x];
-
-                let beach = h <= SEA_LEVEL + 1;
-                let peak = h >= 92;
-                let rocky = h >= 80 && hash2(wx, wz, self.seed ^ 77) % 3 != 0;
-                let (top, filler) = if beach {
-                    (SAND, SAND)
-                } else if peak {
-                    (SNOW, STONE)
-                } else if rocky {
-                    (STONE, STONE)
+        let (mut heights, mut biomes) = ([0i32; N], [Biome::Plains; N]);
+        let corner = (cx * CHUNK_W as i32, cz * CHUNK_W as i32);
+        self.climate(corner, (CHUNK_W, CHUNK_W), &mut heights, &mut biomes);
+        // Under water and beaches, keep caves away from the floor so the
+        // ocean never hangs over an open hole.
+        let roof = heights.map(|h| if h <= SEA_LEVEL + 2 { h - 6 } else { h });
+        let mut caves = vec![0u8; N * CHUNK_H];
+        kbx_native::noise::caves(corner, self.seed, roof.iter().copied().max().unwrap().max(4), &mut caves);
+        let ground: [(Block, Block); N] = std::array::from_fn(|i| self.ground(heights[i], biomes[i], corner.0 + (i % CHUNK_W) as i32, corner.1 + (i / CHUNK_W) as i32));
+        let highest = heights.iter().copied().max().unwrap().max(SEA_LEVEL);
+        for (y, (layer, caves)) in col.blocks.chunks_exact_mut(N).zip(caves.chunks_exact(N)).enumerate().take(highest as usize + 1) {
+            let y = y as i32;
+            for i in 0..N {
+                let h = heights[i];
+                layer[i] = if y == 0 {
+                    BEDROCK
+                } else if y > h {
+                    if y <= SEA_LEVEL { WATER } else { AIR }
+                } else if y > 3 && y <= roof[i] && caves[i] != 0 {
+                    AIR
+                } else if y == h {
+                    ground[i].0
+                } else if y >= h - 4 {
+                    ground[i].1
                 } else {
-                    match biome {
-                        Biome::Desert => (SAND, SAND),
-                        Biome::Tundra => (SNOW, DIRT),
-                        _ => (GRASS, DIRT),
-                    }
+                    STONE
                 };
-                // Under water and beaches, keep caves away from the floor so
-                // the ocean never hangs over an open hole.
-                let cave_top = if h <= SEA_LEVEL + 2 { h - 6 } else { h };
-                self.cave_line(wx, wz, cave_top, &mut cave_mask);
-
-                for y in 0..CHUNK_H as i32 {
-                    let b = if y == 0 {
-                        BEDROCK
-                    } else if y <= h {
-                        if y > 3 && y <= cave_top && cave_mask[y as usize] != 0 {
-                            AIR
-                        } else if y < h - 4 {
-                            STONE
-                        } else if y < h {
-                            filler
-                        } else {
-                            top
-                        }
-                    } else if y <= SEA_LEVEL {
-                        WATER
-                    } else {
-                        break;
-                    };
-                    col.set(x, y as usize, z, b);
-                }
             }
         }
-
-        self.plant(&mut col, &heights, &biomes);
+        crate::flora::grow(self, &mut col, &heights, &biomes);
         col
-    }
-
-    /// Trees and cacti. They stay 2 blocks away from the column border so
-    /// they never need to write into a neighbouring column.
-    fn plant(&self, col: &mut Column, heights: &[i32], biomes: &[Biome]) {
-        let (cx, cz) = (col.cx, col.cz);
-        for z in 2..CHUNK_W - 2 {
-            for x in 2..CHUNK_W - 2 {
-                let h = heights[z * CHUNK_W + x];
-                let ground = col.get(x, h as usize, z);
-                let wx = cx * CHUNK_W as i32 + x as i32;
-                let wz = cz * CHUNK_W as i32 + z as i32;
-                let r = hash2(wx, wz, self.seed ^ 0x1234);
-                let biome = biomes[z * CHUNK_W + x];
-
-                if biome == Biome::Desert && ground == SAND && h > SEA_LEVEL + 1 {
-                    if r % 1000 < 6 {
-                        let tall = 1 + (r >> 12) as i32 % 3;
-                        for y in h + 1..=h + tall {
-                            col.set(x, y as usize, z, CACTUS);
-                        }
-                    }
-                    continue;
-                }
-
-                let on_soil = ground == GRASS || (ground == SNOW && biome == Biome::Tundra);
-                if !on_soil {
-                    continue;
-                }
-                let chance = match biome {
-                    Biome::Forest => 34,
-                    Biome::Tundra => 4,
-                    _ => 3,
-                }; // per 1000
-                if r % 1000 >= chance {
-                    continue;
-                }
-                // Conifers: all tundra trees and half of the forest ones.
-                let pine = biome == Biome::Tundra || (biome == Biome::Forest && (r >> 16) & 1 == 0);
-                if pine {
-                    let trunk = 6 + (r >> 10) as i32 % 3;
-                    let top = h + trunk;
-                    if top + 2 >= CHUNK_H as i32 {
-                        continue;
-                    }
-                    // Layers from the tip down: narrow, wide, narrow, wide...
-                    const RADII: [i32; 7] = [0, 1, 1, 2, 1, 2, 2];
-                    for (k, &radius) in RADII.iter().enumerate() {
-                        let ly = top + 1 - k as i32;
-                        if ly <= h + 2 {
-                            break;
-                        }
-                        for dz in -radius..=radius {
-                            for dx in -radius..=radius {
-                                if dx.abs() + dz.abs() > radius + radius / 2 {
-                                    continue; // rounded layers
-                                }
-                                let (lx, lz) = ((x as i32 + dx) as usize, (z as i32 + dz) as usize);
-                                if col.get(lx, ly as usize, lz) == AIR {
-                                    col.set(lx, ly as usize, lz, LEAVES);
-                                }
-                            }
-                        }
-                    }
-                    for y in h + 1..=top {
-                        col.set(x, y as usize, z, LOG);
-                    }
-                    col.set(x, h as usize, z, DIRT);
-                    continue;
-                }
-
-                let trunk = 4 + (r >> 10) as i32 % 3;
-                let top = h + trunk;
-                if top + 3 >= CHUNK_H as i32 {
-                    continue;
-                }
-                for dy in -2..=1i32 {
-                    let radius: i32 = if dy >= 0 { 1 } else { 2 };
-                    for dz in -radius..=radius {
-                        for dx in -radius..=radius {
-                            if dx.abs() == radius && dz.abs() == radius && (r >> (dy + 3)) & 1 == 0 {
-                                continue; // trim some corners
-                            }
-                            let (lx, ly, lz) =
-                                ((x as i32 + dx) as usize, (top + dy) as usize, (z as i32 + dz) as usize);
-                            if col.get(lx, ly, lz) == AIR {
-                                col.set(lx, ly, lz, LEAVES);
-                            }
-                        }
-                    }
-                }
-                col.set(x, (top + 2) as usize, z, LEAVES);
-                for y in h + 1..=top {
-                    col.set(x, y as usize, z, LOG);
-                }
-                col.set(x, h as usize, z, DIRT);
-            }
-        }
     }
 }
 
@@ -281,6 +152,6 @@ mod tests {
         for (x, z) in [(0, 0), (5, -3), (-20, 14), (40, 40)] {
             all.extend_from_slice(&g.generate(x, z).blocks);
         }
-        assert_eq!(crate::persist::crc32(&all), 3_699_280_064);
+        assert_eq!(crate::persist::crc32(&all), 3_196_502_394);
     }
 }

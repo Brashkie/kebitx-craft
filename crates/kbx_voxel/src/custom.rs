@@ -169,8 +169,8 @@ impl Palette {
 
 /// Whether a player may hold and place this block.
 pub fn is_item(b: Block) -> bool {
-    use crate::block::{BEDROCK, CACTUS, is_water};
-    b != AIR && b != BEDROCK && !is_water(b) && (b <= CACTUS || get(b).is_some())
+    use crate::block::{BEDROCK, is_own, is_water};
+    b != AIR && b != BEDROCK && !is_water(b) && (is_own(b) || get(b).is_some())
 }
 
 #[cfg(test)]

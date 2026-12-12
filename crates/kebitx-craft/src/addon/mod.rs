@@ -16,7 +16,7 @@ mod yaml;
 
 use std::path::{Path, PathBuf};
 
-use ir::{Drops, MAX_ARGS, Program, Trigger};
+use ir::{Drops, MAX_ARGS, Program, Structure, Trigger};
 use run::Env;
 
 use crate::inventory::Recipe;
@@ -42,6 +42,9 @@ pub struct Addon {
     /// When, where in `code`, and seconds since it last ran.
     on: Vec<(Trigger, usize, f32)>,
     commands: Vec<Command>,
+    structures: Vec<Structure>,
+    /// Whether it was day, and raining, the last time it was looked.
+    sky: Option<[bool; 2]>,
     code: Code,
     /// Machine code and texts, in bytes.
     pub size: usize,
@@ -101,6 +104,8 @@ impl Addon {
             vars,
             on,
             commands,
+            structures: p.structures,
+            sky: None,
             code: Code::new(&bytes)?,
             size,
             seed: 0x9E37_79B9,
@@ -109,10 +114,10 @@ impl Addon {
     }
 
     fn run(&mut self, h: &mut Host, entry: usize, args: [i32; MAX_ARGS]) {
-        let (vars, seed, code) = (self.vars.as_mut_ptr(), self.seed, self.code.at(entry));
+        let (vars, seed, code, structures) = (self.vars.as_mut_ptr(), self.seed, self.code.at(entry), &self.structures[..]);
         let stopped;
         (stopped, self.seed) = with_api(h, |api| {
-            let mut env = Env::new(api, vars, seed);
+            let mut env = Env::new(api, vars, seed, structures);
             // SAFETY: `x64` made this entry with this signature; `env`, the
             // variables, the API table and the host outlive the call.
             unsafe {
@@ -162,7 +167,57 @@ impl Addon {
         self.fire(h, Trigger::Placed, [x, y, z, b as i32]);
     }
 
+    /// Whether some structure of it appears in new land.
+    pub fn settles(&self) -> bool {
+        self.structures.iter().any(|s| s.appears.is_some())
+    }
+
+    /// Puts its structures in a new column, in one out of so many. Which and
+    /// where depends only on the world: it is the same every time.
+    pub fn settle(&self, h: &mut Host, (cx, cz): (i32, i32)) {
+        use kbx_voxel::noise::hash3;
+        for (k, s) in self.structures.iter().enumerate() {
+            let Some((on, one_in)) = &s.appears else { continue };
+            let name = self.name.bytes().chain(s.name.bytes()).fold(k as u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            let seed = h.world.generator.seed ^ name;
+            if hash3(cx, 0, cz, seed) % one_in != 0 {
+                continue;
+            }
+            // The flattest of a few places.
+            let corners = [[-3, -3], [3, -3], [-3, 3], [3, 3], [0, 0]];
+            let place = (1..9).filter_map(|n| {
+                let r = hash3(cx, n, cz, seed);
+                let (x, z) = (cx * 16 + (r & 15) as i32, cz * 16 + (r >> 4 & 15) as i32);
+                let ys: Vec<i32> = corners.iter().filter_map(|c| h.world.surface_y(x + c[0], z + c[1])).collect();
+                let (low, high) = (*ys.iter().min()?, *ys.iter().max()?);
+                let y = h.world.surface_y(x, z)?;
+                let dry = !block::is_water(h.world.get_block(x, y + 1, z));
+                (ys.len() == 5 && high - low <= 3 && dry && on.contains(&h.world.get_block(x, y, z))).then_some((high - low, [x, y, z], (r >> 8) as i32 & 3))
+            });
+            let Some((_, [x, y, z], turn)) = place.min_by_key(|p| p.0) else { continue };
+            for ([dx, dy, dz], b) in s.turned(turn) {
+                let p = [x + dx, y + 1 + dy, z + dz];
+                h.world.set_block(p[0], p[1], p[2], b);
+                // Its lowest layer stands on something.
+                let mut under = p[1] - 1;
+                while dy == 0 && b != block::AIR && under > p[1] - 6 && !block::is_solid(h.world.get_block(p[0], under, p[2])) {
+                    h.world.set_block(p[0], under, p[2], b);
+                    under -= 1;
+                }
+            }
+        }
+    }
+
     pub fn tick(&mut self, h: &mut Host, dt: f32) {
+        let now = [(0.0..0.5).contains(&*h.time), h.weather.raining()];
+        if let Some([day, rain]) = self.sky.replace(now) {
+            if day != now[0] {
+                self.fire(h, if now[0] { Trigger::Dawn } else { Trigger::Dusk }, [0; MAX_ARGS]);
+            }
+            if rain != now[1] {
+                self.fire(h, if now[1] { Trigger::Rain } else { Trigger::Clear }, [0; MAX_ARGS]);
+            }
+        }
         for i in 0..self.on.len() {
             let (Trigger::Every(period), entry, since) = &mut self.on[i] else { continue };
             *since += dt;

@@ -19,7 +19,8 @@ typedef struct {
     float fpx, cx, cy, tan_x, tan_y, w, h, mip_scale;
     float origin[3], scale;
     float clip; /* nothing below this height */
-    /* Per block: 1 water, 2 shines (drawn with its own colours). */
+    /* Per block: 1 water, 2 shines (drawn with its own colours), 4 and 8 its
+     * texture may start anywhere across and down. */
     const uint8_t *kind;
     uint16_t face_shade[6];
 } Ctx;
@@ -87,11 +88,20 @@ size_t kbx_geom(const Ctx *c, const Quad *quads, size_t n, Tri *op, size_t *opn,
         F4 sx = S4(c->cx) + x * S4(c->fpx) * iw, sy = S4(c->cy) - y * S4(c->fpx) * iw;
         F4 tu = (axis == 2 ? du : dv) * S4(t);
         F4 tv = (axis == 0 ? S4(wf) - du : axis == 1 ? du : S4(hf) - dv) * S4(t);
+        const uint8_t kind = c->kind[q->block];
+        if (kind & 12) {
+            /* Each face of these starts elsewhere in its texture, by its
+             * place, so that a field or a crown is not a grid of copies. */
+            uint32_t n = (uint32_t)((int32_t)c->origin[0] + q->p[0]) * 0x9E3779B1u ^ (uint32_t)((int32_t)c->origin[1] + q->p[1]) * 0x85EBCA77u ^ (uint32_t)((int32_t)c->origin[2] + q->p[2]) * 0xC2B2AE3Du;
+            n ^= n >> 15;
+            if (kind & 4) tu += S4((float)(n & 15));
+            if (kind & 8) tv += S4((float)(n >> 4 & 15));
+        }
         F4 uw = tu * iw, vw = tv * iw, sw = sky * iw, bw = blk * iw;
         Vert v[4];
         for (int k = 0; k < 4; k++) v[k] = (Vert){sx[k], sy[k], iw[k], uw[k], vw[k], sw[k], bw[k]};
         uint16_t tex = (uint16_t)(q->block * 3 + (q->face == 2 ? 0 : q->face == 3 ? 2 : 1));
-        const int water = c->kind[q->block] & 1, glow = c->kind[q->block] & 2;
+        const int water = kind & 1, glow = kind & 2;
         for (int k = 1; k < 3; k++) {
             float min_y = minf(minf(sy[0], sy[k]), sy[k + 1]), max_y = maxf(maxf(sy[0], sy[k]), sy[k + 1]);
             float min_x = minf(minf(sx[0], sx[k]), sx[k + 1]), max_x = maxf(maxf(sx[0], sx[k]), sx[k + 1]);

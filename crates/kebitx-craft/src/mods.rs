@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use kbx_audio::Sound;
 use kbx_life::fauna::{Herd, Kind};
+use kbx_life::weather::Weather;
 use kbx_math::Vec3;
 use kbx_platform::sandbox::Leash;
 use kbx_voxel::World;
 use kbx_voxel::custom::Palette;
-use kbx_voxel::block::{Block, CACTUS, GRASS};
+use kbx_voxel::block::{Block, GRASS, is_own};
 
 use crate::addon::{self, Addon};
 use crate::inventory::{Inventory, Recipe};
@@ -30,7 +31,7 @@ const HOST_ARGS: [&str; 1] = ["--mod-host"];
 const HOST_ARGS: [&str; 4] = ["mods::tests::process_of_a_mod", "--exact", "--ignored", "--nocapture"];
 
 /// The sounds of the mod API, by number.
-pub const SOUNDS: [Sound; 8] = [Sound::Pickup, Sound::Click, Sound::Splash, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime];
+pub const SOUNDS: [Sound; 10] = [Sound::Pickup, Sound::Click, Sound::Splash, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Chirp, Sound::Bark];
 
 /// What a callback can see and change, borrowed from the game for one call.
 pub struct Host<'a> {
@@ -38,6 +39,7 @@ pub struct Host<'a> {
     pub inv: &'a mut Inventory,
     pub herd: &'a mut Herd,
     pub time: &'a mut f32,
+    pub weather: &'a mut Weather,
     pub pos: Vec3,
     pub eye: Vec3,
     pub dir: Vec3,
@@ -49,8 +51,8 @@ pub struct Host<'a> {
 impl<'a> Host<'a> {
     /// The world as seen from a player at `pos` looking along `dir`.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(world: &'a mut World, inv: &'a mut Inventory, herd: &'a mut Herd, time: &'a mut f32, pos: Vec3, eye: Vec3, dir: Vec3) -> Host<'a> {
-        Host { world, inv, herd, time, pos, eye, dir, lines: Vec::new(), sounds: Vec::new() }
+    pub fn new(world: &'a mut World, inv: &'a mut Inventory, herd: &'a mut Herd, time: &'a mut f32, weather: &'a mut Weather, pos: Vec3, eye: Vec3, dir: Vec3) -> Host<'a> {
+        Host { world, inv, herd, time, weather, pos, eye, dir, lines: Vec::new(), sounds: Vec::new() }
     }
 }
 
@@ -74,6 +76,9 @@ pub struct Api {
     pub spawn_mossling: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
     pub play_sound: unsafe extern "C" fn(Ctx, i32),
     pub spawn_creature: unsafe extern "C" fn(Ctx, i32, i32, i32) -> i32,
+    pub biome: unsafe extern "C" fn(Ctx, i32, i32) -> i32,
+    pub get_rain: unsafe extern "C" fn(Ctx) -> i32,
+    pub set_rain: unsafe extern "C" fn(Ctx, i32),
 }
 
 #[repr(C)]
@@ -150,17 +155,19 @@ pub struct View {
     pub pos: Vec3,
     pub dir: Vec3,
     pub time: f32,
+    pub rain: bool,
 }
 
 impl View {
     fn write(&self, out: &mut Vec<u8>) {
         let (p, d) = (self.pos, self.dir);
         put(out, &[p.x, p.y, p.z, d.x, d.y, d.z, self.time].map(|v| v.to_bits() as i32));
+        out.push(self.rain as u8);
     }
 
     pub fn read(r: &mut Reader) -> Option<View> {
         let mut v = || Some(Vec3::new(r.f32()?, r.f32()?, r.f32()?));
-        Some(View { pos: v()?, dir: v()?, time: r.f32()? })
+        Some(View { pos: v()?, dir: v()?, time: r.f32()?, rain: r.u8()? != 0 })
     }
 }
 
@@ -211,16 +218,30 @@ impl Host<'_> {
         if grass { self.spawn(Kind::MOSSLING.0 as i32, x, z) } else { 0 }
     }
 
+    fn biome(&self, x: i32, z: i32) -> i32 {
+        self.world.generator.biome(x, z) as i32
+    }
+
+    fn rain(&self) -> bool {
+        self.weather.raining()
+    }
+
+    fn set_rain(&mut self, rain: bool) {
+        if rain != self.rain() {
+            self.weather.set(rain);
+        }
+    }
+
     fn play_sound(&mut self, sound: i32) {
         self.sounds.extend(usize::try_from(sound).ok().and_then(|i| SOUNDS.get(i)));
     }
 }
 
-/// Blocks a mod may place or give: the 16 ids of the header, and those of
-/// the add-ons.
+/// Blocks a mod may place or give: those of the header, and those of the
+/// add-ons.
 fn valid_block(b: i32) -> Option<Block> {
     let b = u8::try_from(b).ok()?;
-    (b <= CACTUS || kbx_voxel::custom::get(b).is_some()).then_some(b)
+    (is_own(b) && b < 16 || kbx_voxel::custom::is_item(b)).then_some(b)
 }
 
 /// The table of functions for code in this process: add-ons. SAFETY (all of
@@ -278,6 +299,15 @@ mod direct {
     pub unsafe extern "C" fn spawn_creature(ctx: Ctx, kind: i32, x: i32, z: i32) -> i32 {
         unsafe { host(ctx) }.spawn(kind, x, z)
     }
+    pub unsafe extern "C" fn biome(ctx: Ctx, x: i32, z: i32) -> i32 {
+        unsafe { host(ctx) }.biome(x, z)
+    }
+    pub unsafe extern "C" fn get_rain(ctx: Ctx) -> i32 {
+        unsafe { host(ctx) }.rain() as i32
+    }
+    pub unsafe extern "C" fn set_rain(ctx: Ctx, rain: i32) {
+        unsafe { host(ctx) }.set_rain(rain != 0);
+    }
     pub unsafe extern "C" fn play_sound(ctx: Ctx, sound: i32) {
         unsafe { host(ctx) }.play_sound(sound);
     }
@@ -302,6 +332,9 @@ pub fn with_api<R>(h: &mut Host, f: impl FnOnce(*const Api) -> R) -> R {
         spawn_mossling: direct::spawn_mossling,
         play_sound: direct::play_sound,
         spawn_creature: direct::spawn_creature,
+        biome: direct::biome,
+        get_rain: direct::get_rain,
+        set_rain: direct::set_rain,
     };
     f(&api)
 }
@@ -393,7 +426,7 @@ impl Mod {
         }
         let mut m = vec![tag::CALL];
         call.write(&mut m);
-        View { pos: h.pos, dir: h.dir, time: *h.time }.write(&mut m);
+        View { pos: h.pos, dir: h.dir, time: *h.time, rain: h.rain() }.write(&mut m);
         *self.watched.deadline.lock().unwrap() = Some(Instant::now() + PATIENCE);
         let r = self.converse(h, &m);
         let late = self.watched.deadline.lock().unwrap().take().is_some_and(|d| Instant::now() > d);
@@ -443,6 +476,7 @@ fn apply(h: &mut Host, batch: &[u8]) -> Option<()> {
             change::LOG => h.log(&String::from_utf8_lossy(r.bytes()?)),
             change::TIME => h.set_time(r.f32()?),
             change::SOUND => h.play_sound(r.i32()?),
+            change::RAIN => h.set_rain(r.i32()? != 0),
             _ => return None,
         }
     }
@@ -461,6 +495,7 @@ fn answer(h: &mut Host, r: &mut Reader) -> Option<Vec<u8>> {
         ask::TARGET => put(&mut out, h.target().as_ref().map_or(&[], |b| b)),
         ask::GIVE => put(&mut out, &[h.give(r.i32()?, r.i32()?)]),
         ask::SPAWN => put(&mut out, &[h.spawn(r.i32()?, r.i32()?, r.i32()?)]),
+        ask::BIOME => put(&mut out, &[h.biome(r.i32()?, r.i32()?)]),
         ask::MOSSLING => put(&mut out, &[h.spawn_mossling(r.i32()?, r.i32()?)]),
         _ => return None,
     }
@@ -473,6 +508,8 @@ pub struct Mods {
     addons: Vec<Addon>,
     /// Saved variables of add-ons that are not here now: they may come back.
     kept: Vec<String>,
+    /// New columns whose neighbours are not there yet.
+    fresh: Vec<(i32, i32)>,
 }
 
 impl Mods {
@@ -558,6 +595,18 @@ impl Mods {
         for a in &mut self.addons {
             a.tick(h, dt);
         }
+        // What the add-ons put in new land.
+        self.fresh.extend(h.world.take_fresh());
+        if !self.addons.iter().any(Addon::settles) {
+            return self.fresh.clear();
+        }
+        let (ready, waiting) = std::mem::take(&mut self.fresh).into_iter().partition(|&c| h.world.is_surrounded(c));
+        self.fresh = waiting;
+        self.fresh.retain(|c| h.world.columns.contains_key(c));
+        let ready: Vec<(i32, i32)> = ready;
+        for a in &self.addons {
+            ready.iter().for_each(|&c| a.settle(h, c));
+        }
     }
 
     /// Offers a `/command` to the mods in order; true if one took it.
@@ -636,7 +685,8 @@ mod tests {
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.49f32);
         let ground = world.surface_y(8, 8).unwrap();
         let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+        let mut weather = Weather::new(1);
+        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
         let mut mods = Mods::load(&dir, &dir.join("none"), &mut Palette::default(), "", &mut h);
         assert_eq!(mods.names(), ["builder (C)", "lucky miner (ASM)", "shepherd (Rust)", "town crier (Zig)"]);
 
@@ -741,7 +791,8 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
         }
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.3f32);
         let p = Vec3::new(8.5, 80.0, 8.5);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, p, p, Vec3::new(0.0, -1.0, 0.0));
+        let mut weather = Weather::new(1);
+        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, p, p, Vec3::new(0.0, -1.0, 0.0));
         let mut mods = Mods::load(&dir, &dir.join("none"), &mut Palette::default(), "", &mut h);
         assert_eq!(mods.names(), ["a", "b", "c", "d"]);
 
@@ -786,7 +837,8 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
         std::fs::write(dir.join("count.yaml"), "format: 1\nname: counter\nvars:\n  broken: 0\n  best: 7\non:\n  - event: broken\n    do: broken += 1\n").unwrap();
         let mut world = World::new(1, 1, None);
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.3f32);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, Vec3::ZERO, Vec3::ZERO, Vec3::UP);
+        let mut weather = Weather::new(1);
+        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, Vec3::ZERO, Vec3::ZERO, Vec3::UP);
         let open = |saved: &str, h: &mut Host| Mods::load(&dir.join("none"), &dir, &mut Palette::default(), saved, h);
         let mut mods = open("", &mut h);
         assert_eq!(h.lines, [""; 0], "it compiles");

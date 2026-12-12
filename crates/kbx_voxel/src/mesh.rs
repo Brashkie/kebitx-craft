@@ -583,6 +583,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(crate::persist::crc32(&bytes), 2_200_081_658, "{} bytes", bytes.len());
+        assert_eq!(crate::persist::crc32(&bytes), 3_422_470_191, "{} bytes", bytes.len());
     }
 }

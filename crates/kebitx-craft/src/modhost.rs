@@ -45,6 +45,7 @@ pub mod change {
     pub const LOG: u8 = 2;
     pub const TIME: u8 = 3;
     pub const SOUND: u8 = 4;
+    pub const RAIN: u8 = 5;
 }
 
 /// A question the process waits for.
@@ -54,6 +55,7 @@ pub mod ask {
     pub const GIVE: u8 = 3;
     pub const SPAWN: u8 = 4;
     pub const MOSSLING: u8 = 5;
+    pub const BIOME: u8 = 6;
 }
 
 pub fn put(out: &mut Vec<u8>, v: &[i32]) {
@@ -199,6 +201,9 @@ fn serve(info: &ModInfo, remote: &RefCell<Remote>, body: &[u8]) -> Option<i32> {
         spawn_mossling,
         play_sound,
         spawn_creature,
+        biome,
+        get_rain,
+        set_rain,
     };
     let a: *const Api = &api;
     // SAFETY: the mod declared API version 1, whose signatures these are,
@@ -396,4 +401,19 @@ unsafe extern "C" fn play_sound(ctx: *mut c_void, sound: i32) {
 
 unsafe extern "C" fn spawn_creature(ctx: *mut c_void, kind: i32, x: i32, z: i32) -> i32 {
     with(ctx, |r| r.ask_number(ask::SPAWN, &[kind, x, z]))
+}
+
+unsafe extern "C" fn biome(ctx: *mut c_void, x: i32, z: i32) -> i32 {
+    with(ctx, |r| r.ask_number(ask::BIOME, &[x, z]))
+}
+
+unsafe extern "C" fn get_rain(ctx: *mut c_void) -> i32 {
+    with(ctx, |r| r.view.rain as i32)
+}
+
+unsafe extern "C" fn set_rain(ctx: *mut c_void, rain: i32) {
+    with(ctx, |r| {
+        r.view.rain = rain != 0;
+        r.change(change::RAIN, &[rain], &[]);
+    });
 }

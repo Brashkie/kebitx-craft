@@ -22,6 +22,8 @@ pub const LodIds = extern struct {
     clear_lo: u8, // clear blocks of add-ons: first and last id
     clear_hi: u8,
     leaves: u8,
+    leaf_lo: u8, // leaves of other trees: first and last id
+    leaf_hi: u8,
 };
 
 fn evenOdd(comptime odd: bool) @Vector(LW, i32) {
@@ -77,7 +79,7 @@ export fn kbx_lod_build(
                 const am = mask(id == sp(0));
                 const solid = ~(wm | am);
                 pick |= id & mask(pick == sp(0)) & solid;
-                const open = am | wm | mask(id == sp(ids.glass)) | mask(id == sp(ids.leaves)) | (mask(id >= sp(ids.clear_lo)) & mask(id <= sp(ids.clear_hi)));
+                const open = am | wm | mask(id == sp(ids.glass)) | mask(id == sp(ids.leaves)) | (mask(id >= sp(ids.leaf_lo)) & mask(id <= sp(ids.leaf_hi))) | (mask(id >= sp(ids.clear_lo)) & mask(id <= sp(ids.clear_hi)));
                 s = @max(s, half(sky + r0, odd) & open);
                 b = @max(b, half(blk + r0, odd) & open);
                 water |= wm;

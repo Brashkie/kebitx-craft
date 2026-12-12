@@ -25,6 +25,8 @@ const ZIG_IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
     clear_lo: crate::block::CUSTOM_CLEAR.start,
     clear_hi: crate::block::CUSTOM_CLEAR.end - 1,
     leaves: crate::block::LEAVES,
+    leaf_lo: crate::block::OTHER_LEAVES.start,
+    leaf_hi: crate::block::OTHER_LEAVES.end - 1,
 };
 
 // The Zig kernel assumes: water = WATER or FLOW_1..=FLOW_7, and the blocks
@@ -35,7 +37,7 @@ const _: () = {
     while i < 256 {
         let b = i as u8;
         let water = b == WATER || (b >= ZIG_IDS.flow_lo && b <= ZIG_IDS.flow_hi);
-        let open = b == AIR || water || b == ZIG_IDS.glass || (b >= ZIG_IDS.clear_lo && b <= ZIG_IDS.clear_hi) || b == ZIG_IDS.leaves;
+        let open = b == AIR || water || b == ZIG_IDS.glass || (b >= ZIG_IDS.clear_lo && b <= ZIG_IDS.clear_hi) || b == ZIG_IDS.leaves || (b >= ZIG_IDS.leaf_lo && b <= ZIG_IDS.leaf_hi);
         assert!(water == is_water(b), "water rule changed: update zig/lod.zig");
         assert!(open == (KIND[i] != kbx_native::light::OPAQUE), "opacity rule changed: update zig/lod.zig");
         i += 1;

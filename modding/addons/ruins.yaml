@@ -1,0 +1,107 @@
+# Old stones in new land, and a hut of your own with /hut.
+# The sky has its say too: dawn, dusk and the rain are events.
+format: 1
+name: ruins
+vars:
+  days: 0
+structures:
+  well:
+    blocks: {"#": mossy_stone, "~": water, "|": pine_log, "=": planks, "*": lamp}
+    # From the ground up. A space leaves what there is.
+    layers:
+      - |
+        ###
+        #~#
+        ###
+      - |
+        | |
+
+        | |
+      - |
+        | |
+
+        | |
+      - |
+        ===
+        =*=
+        ===
+    appears: {on: [grass], one_in: 90}
+  tower:
+    blocks: {"#": cobblestone, "m": mossy_stone, ".": air, "*": lamp}
+    layers:
+      - |
+        .#m#.
+        #...#
+        m...m
+        #...#
+        .#.#.
+      - |
+        .m##.
+        #...#
+        #...m
+        m...#
+        .#.#.
+      - |
+        .##..
+        #...#
+        m.*.#
+        #....
+        .###.
+      - |
+        .#...
+        #....
+        #...m
+
+        .m#
+      - |
+        .#
+
+        m
+    appears: {on: [grass, snow, sand], one_in: 160}
+  hut:
+    blocks: {"L": birch_log, "#": planks, "o": glass, ".": air, "*": lamp}
+    layers:
+      - |
+        L###L
+        #...#
+        #...#
+        #...#
+        L#.#L
+      - |
+        L#o#L
+        #...#
+        o...o
+        #...#
+        L#.#L
+      - |
+        L###L
+        #...#
+        #.*.#
+        #...#
+        L###L
+      - |
+        #####
+        #####
+        #####
+        #####
+        #####
+on:
+  - event: dawn
+    do:
+      - days += 1
+      - say: "day {days}"
+  - event: rain
+    if: biome(player.x, player.z) == tundra
+    do: {say: the snow begins}
+commands:
+  hut:
+    args: {turn: 0}
+    do:
+      if: target
+      then: {build: hut, at: [target.x, target.y + 1, target.z], turn: turn}
+      else: {say: look at the ground first}
+  sky:
+    do:
+      if: raining
+      then: {weather: clear}
+      else: {weather: rain}

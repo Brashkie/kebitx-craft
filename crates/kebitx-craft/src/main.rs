@@ -393,7 +393,6 @@ fn main() {
     let stream_threads = (pool.threads() / 3).max(2);
     let mut world = World::new(seed, stream_threads, save_dir.as_ref().map(|d| d.join("columns")));
     world.simulate = online.is_none();
-    // Default: full detail for the nearest ~2/3 of the view distance.
     let mut renderer = Renderer::new(cfg.width, cfg.height);
     renderer.set_simd(!cfg.no_simd);
     renderer.mipmaps = !cfg.no_mips;
@@ -421,6 +420,7 @@ fn main() {
         _ => (8.5, 8.5),
     };
     let (scx, scz) = ((sx.floor() as i32).div_euclid(CHUNK_W as i32), (sz.floor() as i32).div_euclid(CHUNK_W as i32));
+    world.loading = true;
     loop {
         let s = world.stream(scx, scz, cfg.distance);
         if s.pending == 0 {
@@ -431,6 +431,7 @@ fn main() {
             return;
         }
     }
+    world.loading = false;
     println!(
         "spawn area ready: {} columns in {:.0} ms",
         world.columns.len(),
@@ -483,11 +484,14 @@ fn main() {
         // Two of each kind on the ground in front of the camera.
         let f = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
         let r = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
-        let spots = [(5.6, -3.4), (7.2, -4.6), (5.0, 2.0), (5.6, 2.6), (6.0, -0.8), (9.5, -4.5), (4.0, -1.0), (6.5, 2.0)];
-        for (i, (a, b)) in spots.into_iter().enumerate() {
-            let p = cam.pos + f * a + r * b;
-            if let Some(id) = herd.place(Kind::GAME[i / 2], &world, p.x.floor() as i32, p.z.floor() as i32) {
-                herd.face(id, cam.pos - r * 2.0);
+        // Two of each, in rows: the smallest in front.
+        let spots = [(6.0, -3.6), (4.6, 2.6), (9.5, -5.5), (4.0, -1.0), (10.5, 3.6), (3.6, 0.9), (5.4, 0.2), (0.0, 0.0), (4.4, -2.2), (6.6, 1.6)];
+        for (kind, (a, b)) in Kind::game().zip(spots).filter(|(k, _)| !k.swims()) {
+            for (da, db) in [(0.0, 0.0), (1.1, 0.9)] {
+                let p = cam.pos + f * (a + da) + r * (b + db);
+                if let Some(id) = herd.place(kind, &world, p.x.floor() as i32, p.z.floor() as i32) {
+                    herd.face(id, cam.pos - r * 2.0);
+                }
             }
         }
         println!("demo: {} creatures", herd.mobs.len());
@@ -526,7 +530,7 @@ fn main() {
     let mut mod_lines: Vec<String> = Vec::new();
     macro_rules! host {
         () => {
-            mods::Host::new(&mut world, &mut inv, &mut herd, &mut time_of_day, player.pos, player.eye(), cam.forward())
+            mods::Host::new(&mut world, &mut inv, &mut herd, &mut time_of_day, &mut weather, player.pos, player.eye(), cam.forward())
         };
     }
     // Runs `$body` with the mods' view of the game in `$h`, then shows what
@@ -1170,8 +1174,8 @@ fn draw_item(cx: i32, cz: i32, sy: usize, col: &kbx_voxel::Column) -> DrawItem<'
 
 /// Applies the player settings to the world, the renderer and the sound.
 fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut World, r: &mut Renderer, sfx: &sound::Sfx) {
-    // Full detail for the nearest ~2/3 of the view distance.
-    world.lod_start = match lod.unwrap_or((st.distance * 2 / 3).max(4)) {
+    // Full detail for the nearest half of the view distance.
+    world.lod_start = match lod.unwrap_or((st.distance / 2).max(5)) {
         0 => 10_000,
         n => n,
     };

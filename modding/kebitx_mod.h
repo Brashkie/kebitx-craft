@@ -29,16 +29,26 @@ enum {
     KBX_AIR = 0, KBX_STONE = 1, KBX_DIRT = 2, KBX_GRASS = 3, KBX_SAND = 4,
     KBX_WATER = 5, KBX_LOG = 6, KBX_LEAVES = 7, KBX_PLANKS = 8,
     KBX_BEDROCK = 9, KBX_COBBLE = 10, KBX_SNOW = 11, KBX_GLASS = 12,
-    KBX_BRICK = 13, KBX_LAMP = 14, KBX_CACTUS = 15
+    KBX_BRICK = 13, KBX_LAMP = 14, KBX_CACTUS = 15,
+    /* Since 1.13. */
+    KBX_BIRCH_LEAVES = 36, KBX_AUTUMN_LEAVES = 37, KBX_NEEDLES = 38, KBX_FROST_NEEDLES = 39,
+    KBX_BIRCH_LOG = 40, KBX_PINE_LOG = 41, KBX_MOSSY_STONE = 42
 };
 
 /* Sounds for play_sound. */
 enum { KBX_SOUND_PICKUP = 0, KBX_SOUND_CLICK = 1, KBX_SOUND_SPLASH = 2, KBX_SOUND_CHAT = 3,
     /* The calls of the creatures; 5 to 7 are silent before 1.6. */
-    KBX_SOUND_CRITTER = 4, KBX_SOUND_YIP = 5, KBX_SOUND_HORN = 6, KBX_SOUND_CHIME = 7 };
+    KBX_SOUND_CRITTER = 4, KBX_SOUND_YIP = 5, KBX_SOUND_HORN = 6, KBX_SOUND_CHIME = 7,
+    /* Since 1.13. */
+    KBX_SOUND_CHIRP = 8, KBX_SOUND_BARK = 9 };
 
 /* Creatures for spawn_creature. */
-enum { KBX_MOSSLING = 0, KBX_DUNEHOPPER = 1, KBX_FROSTHORN = 2, KBX_GLIMMER = 3 };
+enum { KBX_MOSSLING = 0, KBX_DUNEHOPPER = 1, KBX_FROSTHORN = 2, KBX_GLIMMER = 3,
+    /* Since 1.13. Finlings only fit in water. */
+    KBX_FERNSTAG = 4, KBX_PEBBLET = 5, KBX_SKYLARK = 6, KBX_FINLING = 7, KBX_SHELLBACK = 8, KBX_DUSKFOX = 9 };
+
+/* What `biome` returns. */
+enum { KBX_PLAINS = 0, KBX_FOREST = 1, KBX_DESERT = 2, KBX_TUNDRA = 3 };
 
 /* What the game offers. Pass `ctx` as the first argument of every function.
  * New functions are only ever added at the end: check `size` before using
@@ -80,6 +90,12 @@ typedef struct KbxApi {
      * A creature on the surface at (x, z), whatever the ground is: 1 if it
      * could be placed. Glimmers leave by day. */
     int32_t (*spawn_creature)(void *ctx, int32_t kind, int32_t x, int32_t z);
+
+    /* Since 1.13. The biome of a place, loaded or not; whether it rains, and
+     * to make it start (1) or stop (0). */
+    int32_t (*biome)(void *ctx, int32_t x, int32_t z);
+    int32_t (*get_rain)(void *ctx);
+    void (*set_rain)(void *ctx, int32_t rain);
 } KbxApi;
 
 /* What a mod provides. Callbacks may be null. */

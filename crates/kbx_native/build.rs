@@ -10,6 +10,7 @@ use std::process::Command;
 /// C sources; those of the second list twice, for CPUs with and without AVX2.
 const C: [&str; 5] = ["post", "geom", "vivid", "fall", "confine"];
 const C_TWICE: [&str; 1] = ["bits"];
+const ZIG_TWICE: [&str; 1] = ["noise"];
 const FORTRAN_TWICE: [&str; 1] = ["flood"];
 const ASM: [&str; 5] = ["crc32", "scale", "walk", "lightvol", "pack"];
 
@@ -60,7 +61,9 @@ fn main() {
     // Without "slow_unaligned_mem_32" the AVX2 parts do not read in halves,
     // for the sake of CPUs that have no AVX2: up to 25 % faster.)
     let (zig_cpu, cc_arch) = if flags.contains("target-cpu=native") {
-        ("native", "-march=native")
+        // (The compiler likes AVX2 gathers; with the fixes for "Downfall" they
+        // are several times slower than plain loads.)
+        ("native-fast_gather", "-mcpu=native-fast_gather")
     } else if flags.contains("target-cpu=x86-64-v2") {
         ("x86_64_v2-slow_unaligned_mem_32", "-mcpu=x86_64_v2-slow_unaligned_mem_32")
     } else {
@@ -92,6 +95,16 @@ fn main() {
         .args(["--name", "kbx_zig"])
         .arg(format!("-femit-bin={}", path(&out.join(lib_name("kbx_zig", zig_target)))))
         .arg(src("zig", "kbx", "zig")));
+
+    for n in ZIG_TWICE {
+        for (suffix, cpu) in [("_avx2", format!("{zig_cpu}+avx2")), ("_sse41", "x86_64_v2".to_string())] {
+            zig(zig_command()
+                .args(["build-obj", "-target", zig_target, "-O", "ReleaseFast", "-mcpu", &cpu, "-fstrip"])
+                .args(pic)
+                .arg(format!("-femit-bin={}", path(&object(format!("{n}{suffix}_z")))))
+                .arg(src("zig", n, "zig")));
+        }
+    }
 
     // C. `-ffp-contract=off`: clang would otherwise fuse a*b+c into FMA and
     // round differently from the reference.

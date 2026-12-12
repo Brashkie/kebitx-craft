@@ -1,220 +1,217 @@
-//! Kebitx native: 3D gradient noise, 8 samples per iteration with @Vector.
+//! Gradient noise over a grid, for the terrain. Built twice, with and without
+//! AVX2; the names say which.
 //!
-//! Evaluates perlin3(x, ys[i], z) for a whole vertical line at once (x and z
-//! fixed, one lane per y). Bit-for-bit the same arithmetic as the Rust
-//! reference `kbx_voxel::noise::perlin3` (same operation order, no FMA), so
-//! generated worlds do not change.
+//! The corners of a noise cell only change every few blocks, so they are
+//! hashed once and kept, not once per sample: x5 for the heights (the same
+//! bits as before) and x18 for the caves, where besides the noise along y is a
+//! straight line between two corners. Zig kept both in language-competition
+//! round 25: C was 5 % behind and 4 % ahead, Rust x3.5 and x1.3 behind,
+//! Fortran x1.9 and x4.2.
 
-const L = 8;
-const V = @Vector(L, f32);
-const U = @Vector(L, u32);
-const I = @Vector(L, i32);
-const S5 = @Vector(L, u5);
-
-inline fn splatF(v: f32) V {
+const std = @import("std");
+inline fn hash2(x: u32, y: u32, seed: u32) u32 {
+    var h: u32 = (x *% 0x27D4EB2D) ^ (y *% 0x165667B1) ^ (seed *% 0x9E3779B9);
+    h ^= h >> 15;
+    h *%= 0x85EBCA6B;
+    h ^= h >> 13;
+    h *%= 0xC2B2AE35;
+    return h ^ h >> 16;
+}
+const F = @Vector(8, f32);
+inline fn s(v: f32) F {
     return @splat(v);
 }
-inline fn splatU(v: u32) U {
-    return @splat(v);
-}
-
-inline fn hash2(x: U, y: U, seed: u32) U {
-    var h: U = (x *% splatU(0x27D4_EB2D)) ^ (y *% splatU(0x1656_67B1)) ^ splatU(seed *% 0x9E37_79B9);
-    h ^= h >> @as(S5, @splat(15));
-    h *%= splatU(0x85EB_CA6B);
-    h ^= h >> @as(S5, @splat(13));
-    h *%= splatU(0xC2B2_AE35);
-    return h ^ (h >> @as(S5, @splat(16)));
-}
-
-/// hash3(x, y, z) = hash2(x, y ^ (z * 0x5BD1E995), seed), x and z per call.
-inline fn hash3(x: i32, y: I, z: i32, seed: u32) U {
-    const zm: u32 = @as(u32, @bitCast(z)) *% 0x5BD1_E995;
-    return hash2(splatU(@bitCast(x)), @as(U, @bitCast(y)) ^ splatU(zm), seed);
-}
-
-/// Gradient for h % 12 (12 cube-edge directions) as gx*x + gy*y + gz*z with
-/// g in {-1, 0, 1}: exactly equal to the reference's `x + y`, `-x + z`, ...
-inline fn grad3(h: U, x: V, y: V, z: V) V {
-    const idx = h % splatU(12);
-    const one = splatF(1.0);
-    const neg = splatF(-1.0);
-    const zero = splatF(0.0);
-    const lt4 = idx < splatU(4);
-    const lt8 = idx < splatU(8);
-    const odd = (idx & splatU(1)) != splatU(0);
-    const gx = @select(f32, lt8, @select(f32, odd, neg, one), zero);
-    const gy = @select(f32, lt4, @select(f32, idx < splatU(2), one, neg), @select(f32, lt8, zero, @select(f32, odd, neg, one)));
-    const gz = @select(f32, lt4, zero, @select(f32, lt8, @select(f32, idx < splatU(6), one, neg), @select(f32, idx < splatU(10), one, neg)));
-    return gx * x + gy * y + gz * z;
-}
-
-inline fn fade(t: V) V {
-    return t * t * t * (t * (t * splatF(6.0) - splatF(15.0)) + splatF(10.0));
-}
-
-inline fn fade1(t: f32) f32 {
-    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-}
-
-inline fn lerp(a: V, b: V, t: V) V {
-    return a + t * (b - a);
-}
-
-/// 2D gradient for h & 7, as gx*dx + gy*dy (exactly the reference's cases).
-inline fn grad2(h: U, dx: V, dy: V) V {
-    const k = h & splatU(7);
-    const one = splatF(1.0);
-    const neg = splatF(-1.0);
-    const zero = splatF(0.0);
-    // gx: 0,1,4 -> 1; 2,3,5 -> -1; 6,7 -> 0.  gy: 0,2,6 -> 1; 1,3,7 -> -1; 4,5 -> 0.
-    const gx = @select(f32, k < splatU(2), one, @select(f32, k < splatU(4), neg, @select(f32, k == splatU(4), one, @select(f32, k == splatU(5), neg, zero))));
-    // k in {4, 5}  <=>  k >> 1 == 2
-    const four_or_five = (k >> @as(S5, @splat(1))) == splatU(2);
-    const gy = @select(f32, four_or_five, zero, @select(f32, (k & splatU(1)) == splatU(0), one, neg));
-    return gx * dx + gy * dy;
-}
-
-inline fn perlin2(x: V, y: V, seed: u32) V {
-    const xf0 = @floor(x);
-    const yf0 = @floor(y);
-    const x0: I = @intFromFloat(xf0);
-    const y0: I = @intFromFloat(yf0);
-    const x1 = x0 +% @as(I, @splat(1));
-    const y1 = y0 +% @as(I, @splat(1));
-    const dx = x - xf0;
-    const dy = y - yf0;
-    const u = fade(dx);
-    const v = fade(dy);
-    const n00 = grad2(hash2(@bitCast(x0), @bitCast(y0), seed), dx, dy);
-    const n10 = grad2(hash2(@bitCast(x1), @bitCast(y0), seed), dx - splatF(1.0), dy);
-    const n01 = grad2(hash2(@bitCast(x0), @bitCast(y1), seed), dx, dy - splatF(1.0));
-    const n11 = grad2(hash2(@bitCast(x1), @bitCast(y1), seed), dx - splatF(1.0), dy - splatF(1.0));
-    const a = n00 + u * (n10 - n00);
-    const b = n01 + u * (n11 - n01);
-    return (a + v * (b - a)) * splatF(0.7);
-}
-
-/// Fractal Brownian motion for `n` independent points (8 per iteration):
-/// `out[i] = fbm2(xs[i], ys[i], seed, octaves)`, bit-identical to Rust.
-export fn kbx_fbm2(xs: [*]const f32, ys: [*]const f32, n: usize, seed: u32, octaves: u32, out: [*]f32) void {
-    var i: usize = 0;
-    while (i < n) : (i += L) {
-        const m = @min(L, n - i);
-        var bx: [L]f32 = @splat(0.0);
-        var by: [L]f32 = @splat(0.0);
-        for (0..m) |k| {
-            bx[k] = xs[i + k];
-            by[k] = ys[i + k];
+inline fn fade(t: anytype) @TypeOf(t) {
+    const k = struct {
+        inline fn f(v: f32) @TypeOf(t) {
+            return if (@TypeOf(t) == f32) v else @splat(v);
         }
-        const x: V = bx;
-        const y: V = by;
-        var sum = splatF(0.0);
-        var amp: f32 = 1.0;
-        var freq: f32 = 1.0;
-        var norm: f32 = 0.0;
-        var o: u32 = 0;
-        while (o < octaves) : (o += 1) {
-            sum += perlin2(x * splatF(freq), y * splatF(freq), seed +% o *% 1013) * splatF(amp);
-            norm += amp;
-            amp *= 0.5;
-            freq *= 2.0;
+    }.f;
+    return t * t * t * (t * (t * k(6) - k(15)) + k(10));
+}
+const G2 = [8][2]f32{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 }, .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+inline fn ld(p: [*]const f32, i: usize) F {
+    return p[i..][0..8].*;
+}
+/// Fractal noise at (x0 + i, z0 + j) / div, `nx` (256 at most) by `nz`, x
+/// fastest.
+fn fbm(x0: i32, z0: i32, nxi: i32, nzi: i32, div: f32, seed: u32, octaves: i32, out: [*]f32) callconv(.C) void {
+    const nx: usize = @intCast(nxi);
+    const nz: usize = @intCast(nzi);
+    var amp: f32 = 1;
+    var freq: f32 = 1;
+    var norm: f32 = 0;
+    @memset(out[0 .. nx * nz], 0);
+    var o: u32 = 0;
+    while (o < octaves) : (o += 1) {
+        const sd = seed +% o *% 1013;
+        var dx: [264]f32 = undefined;
+        var u: [264]f32 = undefined;
+        var at: [264]usize = undefined;
+        var e: [2][4][264]f32 = undefined;
+        const first: i32 = @intFromFloat(@floor(@as(f32, @floatFromInt(x0)) / div * freq));
+        for (0..nx) |i| {
+            const x = @as(f32, @floatFromInt(x0 + @as(i32, @intCast(i)))) / div * freq;
+            const f = @floor(x);
+            at[i] = @intCast(@as(i32, @intFromFloat(f)) - first);
+            dx[i] = x - f;
+            u[i] = fade(dx[i]);
         }
-        const r: [L]f32 = sum / splatF(norm);
-        for (0..m) |k| out[i + k] = r[k];
+        const cells = at[nx - 1] + 2;
+        var row: i32 = std.math.minInt(i32);
+        for (0..nz) |j| {
+            const y = @as(f32, @floatFromInt(z0 + @as(i32, @intCast(j)))) / div * freq;
+            const f = @floor(y);
+            const dy = s(y - f);
+            const dy1 = s((y - f) - 1);
+            const v = s(fade(y - f));
+            const r0: i32 = @intFromFloat(f);
+            if (r0 != row) {
+                row = r0;
+                for (0..2) |r| {
+                    var g: [300][2]f32 = undefined;
+                    for (0..cells) |c| g[c] = G2[hash2(@bitCast(first + @as(i32, @intCast(c))), @bitCast(row + @as(i32, @intCast(r))), sd) & 7];
+                    for (0..nx) |i| {
+                        e[r][0][i] = g[at[i]][0];
+                        e[r][1][i] = g[at[i]][1];
+                        e[r][2][i] = g[at[i] + 1][0];
+                        e[r][3][i] = g[at[i] + 1][1];
+                    }
+                }
+            }
+            var i: usize = 0;
+            while (i < nx) : (i += 8) {
+                const x = ld(&dx, i);
+                const x1 = x - s(1);
+                const uu = ld(&u, i);
+                const n00 = ld(&e[0][0], i) * x + ld(&e[0][1], i) * dy;
+                const n10 = ld(&e[0][2], i) * x1 + ld(&e[0][3], i) * dy;
+                const n01 = ld(&e[1][0], i) * x + ld(&e[1][1], i) * dy1;
+                const n11 = ld(&e[1][2], i) * x1 + ld(&e[1][3], i) * dy1;
+                const a = n00 + uu * (n10 - n00);
+                const b = n01 + uu * (n11 - n01);
+                const t: [8]f32 = (a + v * (b - a)) * s(0.7) * s(amp);
+                const q = out + j * nx + i;
+                if (i + 8 <= nx) {
+                    q[0..8].* = @as(F, q[0..8].*) + @as(F, t);
+                } else for (0..nx - i) |k| {
+                    q[k] += t[k];
+                }
+            }
+        }
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
     }
+    for (out[0 .. nx * nz]) |*p| p.* /= norm;
 }
-
-/// A vertical noise line at fixed (x, z): the x/z part of perlin3 is
-/// computed once, then 8 heights are evaluated per call.
-const Line3 = struct {
-    x0: i32,
-    z0: i32,
-    dx: V,
-    dz: V,
-    dx1: V,
-    dz1: V,
-    u: V,
-    w: V,
-    seed: u32,
-
-    fn init(x: f32, z: f32, seed: u32) Line3 {
-        const fx = @floor(x);
-        const fz = @floor(z);
-        return .{
-            .x0 = @intFromFloat(fx),
-            .z0 = @intFromFloat(fz),
-            .dx = splatF(x - fx),
-            .dz = splatF(z - fz),
-            .dx1 = splatF((x - fx) - 1.0),
-            .dz1 = splatF((z - fz) - 1.0),
-            .u = splatF(fade1(x - fx)),
-            .w = splatF(fade1(z - fz)),
-            .seed = seed,
+const G3 = [12][3]f32{ .{ 1, 1, 0 }, .{ -1, 1, 0 }, .{ 1, -1, 0 }, .{ -1, -1, 0 }, .{ 1, 0, 1 }, .{ -1, 0, 1 }, .{ 1, 0, -1 }, .{ -1, 0, -1 }, .{ 0, 1, 1 }, .{ 0, -1, 1 }, .{ 0, 1, -1 }, .{ 0, -1, -1 } };
+const X = @Vector(16, f32);
+inline fn sx(v: f32) X {
+    return @splat(v);
+}
+/// A 3D field over a column. `a` + `b` * dy is its value next to each lattice
+/// height, for the row of 16 cells `row` prepared.
+const Field = struct {
+    at: [16]usize,
+    dx: X,
+    u: X,
+    div: f32,
+    ty: f32,
+    fz: i32,
+    g: [8][3][3][3]f32,
+    a: [8]X,
+    b: [8]X,
+    inline fn init(f: *Field, x0: i32, z0: i32, div: f32, ty: f32, seed: u32, planes: usize) void {
+        const fx: i32 = @intFromFloat(@floor(@as(f32, @floatFromInt(x0)) / div));
+        f.fz = @intFromFloat(@floor(@as(f32, @floatFromInt(z0)) / div));
+        f.div = div;
+        f.ty = ty;
+        var dx: [16]f32 = undefined;
+        for (0..16) |i| {
+            const x = @as(f32, @floatFromInt(x0 + @as(i32, @intCast(i)))) / div;
+            f.at[i] = @intCast(@as(i32, @intFromFloat(@floor(x))) - fx);
+            dx[i] = x - @floor(x);
+        }
+        f.dx = dx;
+        f.u = fade(f.dx);
+        for (0..planes) |k| for (0..3) |c| for (0..3) |d| {
+            const z: u32 = @bitCast(f.fz + @as(i32, @intCast(c)));
+            f.g[k][c][d] = G3[hash2(@bitCast(fx + @as(i32, @intCast(d))), @as(u32, @intCast(k)) ^ z *% 0x5BD1E995, seed) % 12];
         };
     }
-
-    /// perlin3(x, y[k], z) for the 8 lanes of `y`.
-    inline fn eval(self: Line3, y: V) V {
-        const fy = @floor(y);
-        const y0: I = @intFromFloat(fy);
-        const dy = y - fy;
-        const dy1 = dy - splatF(1.0);
-        const y1 = y0 +% @as(I, @splat(1));
-        const v = fade(dy);
-        const s = self.seed;
-        const x0 = self.x0;
-        const z0 = self.z0;
-        const g000 = grad3(hash3(x0, y0, z0, s), self.dx, dy, self.dz);
-        const g100 = grad3(hash3(x0 +% 1, y0, z0, s), self.dx1, dy, self.dz);
-        const g010 = grad3(hash3(x0, y1, z0, s), self.dx, dy1, self.dz);
-        const g110 = grad3(hash3(x0 +% 1, y1, z0, s), self.dx1, dy1, self.dz);
-        const g001 = grad3(hash3(x0, y0, z0 +% 1, s), self.dx, dy, self.dz1);
-        const g101 = grad3(hash3(x0 +% 1, y0, z0 +% 1, s), self.dx1, dy, self.dz1);
-        const g011 = grad3(hash3(x0, y1, z0 +% 1, s), self.dx, dy1, self.dz1);
-        const g111 = grad3(hash3(x0 +% 1, y1, z0 +% 1, s), self.dx1, dy1, self.dz1);
-        const x00 = lerp(g000, g100, self.u);
-        const x10 = lerp(g010, g110, self.u);
-        const x01 = lerp(g001, g101, self.u);
-        const x11 = lerp(g011, g111, self.u);
-        return lerp(lerp(x00, x10, v), lerp(x01, x11, v), self.w) * splatF(0.9);
+    inline fn row(f: *Field, zz: i32, planes: usize) void {
+        const z = @as(f32, @floatFromInt(zz)) / f.div;
+        const dz = sx(z - @floor(z));
+        const z1 = dz - sx(1);
+        const w = fade(dz);
+        const c: usize = @intCast(@as(i32, @intFromFloat(@floor(z))) - f.fz);
+        const x1 = f.dx - sx(1);
+        for (0..planes) |k| {
+            var e: [12][16]f32 = undefined;
+            for (0..16) |i| for (0..3) |m| {
+                const d = f.at[i];
+                e[m][i] = f.g[k][c][d][m];
+                e[3 + m][i] = f.g[k][c][d + 1][m];
+                e[6 + m][i] = f.g[k][c + 1][d][m];
+                e[9 + m][i] = f.g[k][c + 1][d + 1][m];
+            };
+            const v: [12]X = @bitCast(e);
+            const p00 = v[0] * f.dx + v[2] * dz;
+            const p10 = v[3] * x1 + v[5] * dz;
+            const p01 = v[6] * f.dx + v[8] * z1;
+            const p11 = v[9] * x1 + v[11] * z1;
+            const p0 = p00 + f.u * (p10 - p00);
+            const p1 = p01 + f.u * (p11 - p01);
+            const q0 = v[1] + f.u * (v[4] - v[1]);
+            const q1 = v[7] + f.u * (v[10] - v[7]);
+            f.a[k] = p0 + w * (p1 - p0);
+            f.b[k] = q0 + w * (q1 - q0);
+        }
+    }
+    inline fn line(f: *const Field, y: f32) X {
+        const t = y / f.ty;
+        const dy = t - @floor(t);
+        const k: usize = @intFromFloat(@floor(t));
+        const l = f.a[k] + f.b[k] * sx(dy);
+        const h = f.a[k + 1] + f.b[k + 1] * sx(dy - 1);
+        return (l + sx(fade(dy)) * (h - l)) * sx(0.9);
     }
 };
-
-/// Cave mask for heights y = 4 .. 4+n-1 of one (x, z) line. `mask[i]` = 1
-/// if y = 4+i is carved:
-///   tunnel  = |a| < 0.11 && a*a + b*b < 0.010   (a, b: spaghetti fields)
-///   cavern  = y < 34 && c > 0.5 - (34 - y) / 30 * 0.12
-/// `b` is only evaluated for groups of 8 heights where some |a| < 0.11
-/// (it cannot change the result elsewhere); `c` only below y = 34.
-/// x34/z34 and x56/z56 are the world coordinates already divided by 34
-/// and 56 (as the Rust caller has always done).
-export fn kbx_cave_line(x34: f32, z34: f32, x56: f32, z56: f32, n: usize, seed: u32, mask: [*]u8) void {
-    const la = Line3.init(x34, z34, seed ^ 0xCA7E);
-    const lb = Line3.init(x34, z34, seed ^ 0xB0B0);
-    const lc = Line3.init(x56, z56, seed ^ 0xC0DE);
-    var i: usize = 0;
-    while (i < n) : (i += L) {
-        const m = @min(L, n - i);
-        var yi: [L]f32 = undefined;
-        for (0..L) |k| yi[k] = @floatFromInt(4 + i + k);
-        const yv: V = yi;
-        const a = la.eval(yv / splatF(22.0));
-        var tunnel: @Vector(L, bool) = @splat(false);
-        const near = @abs(a) < splatF(0.11);
-        if (@reduce(.Or, near)) {
-            const b = lb.eval(yv / splatF(22.0));
-            const both = a * a + b * b < splatF(0.010);
-            tunnel = @select(bool, near, both, @as(@Vector(L, bool), @splat(false)));
+/// 1 in `mask` (x, z, then y) for what is carved in the column whose corner is
+/// (x0, z0), for y = 4 ..= top: tunnels where two fields are both near zero,
+/// and caverns that widen with depth.
+fn caves(x0: i32, z0: i32, seed: u32, top: i32, mask: [*]u8) callconv(.C) void {
+    var a: Field = undefined;
+    var b: Field = undefined;
+    var c: Field = undefined;
+    a.init(x0, z0, 34, 22, seed ^ 0xCA7E, 7);
+    b.init(x0, z0, 34, 22, seed ^ 0xB0B0, 7);
+    c.init(x0, z0, 56, 30, seed ^ 0xC0DE, 3);
+    const B = @Vector(16, u1);
+    for (0..16) |z| {
+        const zz = z0 + @as(i32, @intCast(z));
+        a.row(zz, 7);
+        b.row(zz, 7);
+        c.row(zz, 3);
+        var y: usize = 4;
+        while (y <= top) : (y += 1) {
+            const yf: f32 = @floatFromInt(y);
+            const va = a.line(yf);
+            const near = @abs(va) < sx(0.11);
+            var m: B = @splat(0);
+            if (@reduce(.Or, near)) {
+                const vb = b.line(yf);
+                m = @as(B, @bitCast(near)) & @as(B, @bitCast(va * va + vb * vb < sx(0.010)));
+            }
+            if (y < 34) m |= @as(B, @bitCast(c.line(yf) > sx(0.5 - (34.0 - yf) / 30.0 * 0.12)));
+            mask[(y * 16 + z) * 16 ..][0..16].* = @as(@Vector(16, u8), m);
         }
-        var cavern: @Vector(L, bool) = @splat(false);
-        if (4 + i < 34) {
-            const c = lc.eval(yv / splatF(30.0));
-            const thr = splatF(0.5) - (splatF(34.0) - yv) / splatF(30.0) * splatF(0.12);
-            const deep = yv < splatF(34.0);
-            cavern = @select(bool, deep, c > thr, @as(@Vector(L, bool), @splat(false)));
-        }
-        const carve: [L]bool = @select(bool, tunnel, tunnel, cavern);
-        for (0..m) |k| mask[i + k] = @intFromBool(carve[k]);
     }
+}
+
+comptime {
+    const wide = std.Target.x86.featureSetHas(@import("builtin").cpu.features, .avx2);
+    @export(&fbm, .{ .name = if (wide) "kbx_fbm_avx2" else "kbx_fbm_sse41" });
+    @export(&caves, .{ .name = if (wide) "kbx_caves_avx2" else "kbx_caves_sse41" });
 }

@@ -42,6 +42,9 @@ pub enum Sound {
     Yip,
     Horn,
     Chime,
+    /// A bird, and a fox or a stag.
+    Chirp,
+    Bark,
 }
 
 impl Sound {
@@ -51,7 +54,7 @@ impl Sound {
         for m in Material::ALL {
             v.extend([Sound::Break(m), Sound::Place(m), Sound::Step(m)]);
         }
-        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Rain]);
+        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Rain, Sound::Chirp, Sound::Bark]);
         v
     }
 }
@@ -116,6 +119,8 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
         Sound::Yip => (secs(0.2), 0.4),
         Sound::Horn => (secs(0.9), 0.55),
         Sound::Chime => (secs(0.6), 0.3),
+        Sound::Chirp => (secs(0.55), 0.22),
+        Sound::Bark => (secs(0.26), 0.4),
     };
     let mut buf = vec![0.0f32; len];
     let b = &mut buf[..];
@@ -171,6 +176,21 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
                 let end = (start + secs(0.05)).min(b.len());
                 tone(&mut b[start..end], f, f * 1.6, 0.015, 0.25);
             }
+        }
+        Sound::Chirp => {
+            // A few notes that slide, of different heights.
+            let mut at = 0;
+            for _ in 0..4 {
+                let (long, f) = (secs(0.05 + (rng.signed() + 1.0) * 0.03), 2600.0 + rng.signed() * 900.0);
+                let end = (at + long).min(b.len());
+                tone(&mut b[at..end], f * pitch, f * pitch * (1.0 + rng.signed() * 0.35), 0.02, 0.9);
+                at = (end + secs(0.03)).min(b.len());
+            }
+        }
+        Sound::Bark => {
+            noise_burst(b, &mut rng, 350.0, 1700.0 * pitch, 0.05, 1.0, 1.0);
+            tone(b, 520.0 * pitch, 250.0 * pitch, 0.045, 0.9);
+            tone(b, 1040.0 * pitch, 480.0 * pitch, 0.04, 0.35);
         }
         Sound::Rain => {
             // Two layers of noise, the far hiss and the near patter, under a

@@ -64,6 +64,10 @@ static inline F8 sel(I8 m, F8 a, F8 b) { return (F8)_mm256_blendv_ps((__m256)b, 
 static inline F8 tof(I8 a) { return (F8)_mm256_cvtepi32_ps((__m256i)a); }
 static inline I8 toi(F8 a) { return (I8)_mm256_cvttps_epi32((__m256)a); }
 /* p[i], lane by lane: on many CPUs one `vgatherdps` costs more than this. */
+static inline I8 gather32(const void *from, I8 i) {
+    const int32_t *p = from;
+    return (I8){p[i[0]], p[i[1]], p[i[2]], p[i[3]], p[i[4]], p[i[5]], p[i[6]], p[i[7]]};
+}
 static inline F8 gather(const float *p, I8 i) { return (F8){p[i[0]], p[i[1]], p[i[2]], p[i[3]], p[i[4]], p[i[5]], p[i[6]], p[i[7]]}; }
 /* A value per face tag: most groups of 8 pixels are on one face. */
 static inline F8 by_tag(const float *p, I8 tag, int same) { return same ? S(p[tag[0]]) : gather(p, tag); }
@@ -173,7 +177,7 @@ static inline F8 arrives(const Light *q, V3 p, int face) {
             __builtin_memcpy(&pair, q->cells + at[0] + next, 4);
             v[k] = SI(pair);
         } else {
-            v[k] = (I8)_mm256_i32gather_epi32((const int *)q->cells, (__m256i)(at + next), 2);
+            for (int i = 0; i < 8; i++) __builtin_memcpy((char *)&v[k] + i * 4, q->cells + at[i] + next, 4);
         }
         differ |= (v[k] ^ v[k] >> 8) & SI(0xFF00FF);
     }
@@ -353,8 +357,8 @@ int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth,
                 F8 tx = mx - tof(ix), ty = my - tof(iy);
                 I8 at = (iy * w2->width + ix) & on;
                 const int *img = (const int *)w2->color;
-                I8 t00 = (I8)_mm256_i32gather_epi32(img, (__m256i)at, 4), t10 = (I8)_mm256_i32gather_epi32(img + 1, (__m256i)at, 4);
-                I8 t01 = (I8)_mm256_i32gather_epi32(img + w2->width, (__m256i)at, 4), t11 = (I8)_mm256_i32gather_epi32(img + w2->width + 1, (__m256i)at, 4);
+                I8 t00 = gather32(img, at), t10 = gather32(img + 1, at);
+                I8 t01 = gather32(img + w2->width, at), t11 = gather32(img + w2->width + 1, at);
                 F8 *to[3] = {&mir.x, &mir.y, &mir.z};
                 for (int k = 0; k < 3; k++) {
                     const int s8 = 16 - 8 * k;
@@ -386,7 +390,7 @@ int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth,
             I8 hit = live & (there > iq) & (qz - tz < reach * S(2.5f));
             if (any(hit)) hit &= gather(all_water, at) == S(0.0f);
             if (any(hit)) {
-                I8 c8 = (I8)_mm256_i32gather_epi32((const int *)all, (__m256i)at, 4);
+                I8 c8 = gather32(all, at);
                 /* Fades towards the edges of the screen. */
                 F8 ex = vmin(sx, S((float)w) - sx) * S(12.0f / (float)w), ey = vmin(sy, S((float)c->height) - sy) * S(12.0f / (float)c->height);
                 F8 edge = (F8)((I8)sat(vmin(ex, ey)) & hit);

@@ -10,7 +10,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::block::{AIR, Block, DIRT, GRASS, LEAVES, LOG, falls, is_solid, is_water, opacity};
+use crate::block::{AIR, Block, DIRT, GRASS, falls, is_leaves, is_log, is_solid, is_water, opacity};
 use crate::chunk::CHUNK_W;
 use crate::world::World;
 use kbx_math::Rng;
@@ -78,12 +78,12 @@ impl World {
         if !is_solid(new) && falls(self.get_block(x, y + 1, z)) {
             self.living.schedule([x, y + 1, z]);
         }
-        if old == LOG && new != LOG {
+        if is_log(old) && !is_log(new) {
             for dy in -HOLD..=HOLD {
                 for dz in -HOLD..=HOLD {
                     for dx in -HOLD..=HOLD {
                         let q = [x + dx, y + dy, z + dz];
-                        if self.get_block(q[0], q[1], q[2]) == LEAVES {
+                        if is_leaves(self.get_block(q[0], q[1], q[2])) {
                             let wait = 2.0 + self.living.rand(1000) as f32 * 0.012;
                             self.living.withering.push((q, wait));
                         }
@@ -188,7 +188,7 @@ impl World {
             *wait > 0.0
         });
         for [x, y, z] in due {
-            if self.get_block(x, y, z) == LEAVES && !self.held(x, y, z) {
+            if is_leaves(self.get_block(x, y, z)) && !self.held(x, y, z) {
                 self.set_block(x, y, z, AIR);
             }
         }
@@ -220,7 +220,7 @@ impl World {
 
     /// Whether a trunk is near enough to hold the leaves at a cell.
     fn held(&self, x: i32, y: i32, z: i32) -> bool {
-        (-HOLD..=HOLD).any(|dy| (-HOLD..=HOLD).any(|dz| (-HOLD..=HOLD).any(|dx| self.get_block(x + dx, y + dy, z + dz) == LOG)))
+        (-HOLD..=HOLD).any(|dy| (-HOLD..=HOLD).any(|dz| (-HOLD..=HOLD).any(|dx| is_log(self.get_block(x + dx, y + dy, z + dz)))))
     }
 
     /// Grass grows and dies around `centres` (chunks), slowly: a few random
@@ -263,6 +263,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::{LEAVES, LOG};
     use crate::block::{SAND, STONE, WATER};
 
     fn world() -> World {

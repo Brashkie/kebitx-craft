@@ -4,7 +4,7 @@
 
 use kbx_audio::{Audio, Material, Sound};
 use kbx_voxel::Block;
-use kbx_voxel::block::*;
+use kbx_voxel::block::{self, *};
 
 use crate::player::Player;
 
@@ -13,12 +13,13 @@ const STRIDE: f32 = 1.7;
 
 pub fn material_of(b: Block) -> Option<Material> {
     Some(match b {
-        STONE | COBBLE | BEDROCK | BRICK => Material::Stone,
+        STONE | COBBLE | BEDROCK | BRICK | block::MOSSY => Material::Stone,
         DIRT | GRASS => Material::Dirt,
         SAND => Material::Sand,
-        LOG | PLANKS | CACTUS => Material::Wood,
+        _ if block::is_log(b) => Material::Wood,
+        PLANKS | CACTUS => Material::Wood,
         GLASS | LAMP => Material::Glass,
-        LEAVES => Material::Leaves,
+        _ if block::is_leaves(b) => Material::Leaves,
         SNOW => Material::Snow,
         _ => return kbx_voxel::custom::get(b).and_then(|c| material_of(c.sounds_like)),
     })
@@ -131,11 +132,10 @@ pub fn write_sound_test(path: &str) -> std::io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kbx_voxel::block;
 
     #[test]
     fn every_world_block_but_air_and_water_has_a_material() {
-        for b in 0..block::PLACEABLE_COUNT as Block {
+        for b in (0..=255).filter(|&b| block::is_own(b)) {
             let silent = b == AIR || block::is_water(b);
             assert_eq!(material_of(b).is_none(), silent, "block {b}");
         }

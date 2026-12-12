@@ -1,6 +1,6 @@
 # 📄 Add-ons en YAML y TOML
 
-Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura, **criaturas nuevas** con su cuerpo, y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada.
+Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura, **criaturas nuevas** con su cuerpo, **construcciones** y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada.
 
 Se escribe en **YAML** (`.yaml`, `.yml`) o en **TOML** (`.toml`), lo que te resulte más cómodo. Los dos dan exactamente el mismo código máquina. Los add-ons en JSON de las versiones 1.7 y 1.8 (`.json`) siguen funcionando: todo JSON es YAML válido.
 
@@ -24,6 +24,7 @@ Crea una carpeta `addons` en el directorio **desde el que arrancas el juego** (o
 |---|:-:|---|
 | [`critters.yaml`](critters.yaml) | YAML | **Dos criaturas nuevas:** el pompón (curioso, de día) y el murciélago de brasa (vuela de noche y brilla); `/puffs` llama a tres pompones |
 | [`gems.yaml`](gems.yaml) | YAML | **Cuatro bloques nuevos** (rubí, piedra lunar que brilla, cristal escarchado con agujeros, grava que cae) y sus recetas |
+| [`ruins.yaml`](ruins.yaml) | YAML | **Pozos y torres en ruinas** repartidos por el mundo; `/hut` construye una cabaña y `/sky` cambia el clima |
 | [`architect.yaml`](architect.yaml) | YAML | `/tower ALTURA` levanta una torre hueca con una lámpara donde miras |
 | [`treasure_hunt.toml`](treasure_hunt.toml) | TOML | Cada 10 piedras de las profundidades, una lámpara; `/treasure` dice cuántas llevas |
 | [`fireflies.toml`](fireflies.toml) | TOML | De noche aparecen lucernas a tu alrededor |
@@ -86,6 +87,7 @@ do = ["rotos += 1", { say = "llevas {rotos} piedras del fondo" }]
 | `name` | Nombre del add-on (obligatorio) |
 | `blocks` | Bloques nuevos |
 | `creatures` | Criaturas nuevas |
+| `structures` | Construcciones |
 | `vars` | Variables propias y su valor inicial. **Se guardan con el mundo.** Si cambias el valor inicial de una, los mundos donde ya existía conservan el suyo |
 | `on` | Lista de reglas |
 | `commands` | Comandos del chat |
@@ -98,6 +100,8 @@ do = ["rotos += 1", { say = "llevas {rotos} piedras del fondo" }]
 | `event: start`: al abrir el mundo | |
 | `event: broken`: el jugador rompe un bloque | `x`, `y`, `z`, `block` |
 | `event: placed`: el jugador coloca un bloque | `x`, `y`, `z`, `block` |
+| `event: dawn` / `event: dusk`: sale / se pone el sol | |
+| `event: rain` / `event: clear`: empieza / deja de llover | |
 | `every: 5`: cada 5 segundos | |
 
 **Comandos**: `/tower 20` ejecuta el comando `tower` con `height` a 20. Sin número, se usa el valor por defecto. Hasta 4 valores.
@@ -154,7 +158,7 @@ Cada mundo recuerda qué número interno tiene cada bloque (el archivo `blocks.t
 ```yaml
 creatures:
   puffball:
-    behaviour: curious      # curious, shy, herd o flying
+    behaviour: curious      # curious, shy, herd, flying o swimming
     lives_on: [grass]       # dónde aparece (bloques del juego o de add-ons)
     time: day               # day o night
     voice: mossling         # la llamada de una de las criaturas del juego
@@ -174,8 +178,32 @@ creatures:
 | `shy` | Avanza a saltos y escapa antes de que llegues |
 | `herd` | Vuelve con los de su especie; si le pegas, no huye |
 | `flying` | Vuela sobre el suelo y acude a las lámparas; las de noche se van al amanecer |
+| `swimming` | Nada en grupo y no sale del agua; en `lives_on` se pone `water` |
 
 Cada pieza es una caja con su textura (como las de los bloques, también con `top`, `side` y `bottom`) y una forma de moverse: `still`, `leg` (las esquinas opuestas a la vez, como al andar), `wing`, `head` o `tail`. Su tamaño para chocar sale de las piezas. Caben hasta 24 piezas, 8 texturas distintas por criatura y 60 especies nuevas.
+
+## Construcciones
+
+```yaml
+structures:
+  well:
+    blocks: {"#": mossy_stone, "~": water, "=": planks, "*": lamp}
+    layers:            # de abajo arriba; cada dibujo es una capa vista desde el cielo
+      - |
+        ###
+        #~#
+        ###
+      - |
+        ===
+        =*=
+        ===
+    appears: {on: [grass], one_in: 90}
+```
+
+- **`blocks`** dice qué bloque es cada carácter. Un **espacio** deja lo que haya; para vaciar, dale un carácter a `air`.
+- **`appears`** (opcional): sale sola en el terreno **nuevo**, sobre esos bloques y, como mucho, en uno de cada `one_in` chunks (desde 4). Busca el sitio más llano y se gira al azar. En un mundo ya empezado aparece en los chunks que no hayas tocado, cuando se generan.
+- **Con una acción:** `build: well` y `at: [x, y, z]`, que es el centro de la capa de abajo. `turn: 1` la gira un cuarto de vuelta.
+- Hasta 8.192 bloques, 48×48 de planta y 96 capas.
 
 ## Acciones
 
@@ -184,27 +212,32 @@ Cada pieza es una caja con su textura (como las de los bloques, también con `to
 | Cambiar una variable | `n = n * 2 + 1`, y también `+=`, `-=`, `*=` |
 | Escribir en el chat | `say: "van {n} de {n + 10}"` (para una llave suelta, `{{`) |
 | Poner un bloque | `place: lamp` y `at: [x, y + 1, z]` (con `air` se quita) |
+| Construir | `build: hut`, `at: [x, y, z]` y, si quieres, `turn: 1` |
 | Dar objetos | `give: glass` y `count: 3` |
 | Hacer aparecer una criatura | `spawn: mossling` y `at: [player.x, player.z]` |
 | Reproducir un sonido | `sound: pickup` |
 | Cambiar la hora | `hour: 6` (0 a 23; amanece a las 6) |
+| Cambiar el clima | `weather: rain` o `weather: clear` |
 | Decidir | `if: n > 3`, `then: [...]`, `else: [...]` |
 | Repetir | `repeat: 10`, `as: i`, `do: [...]` (`i` va de 0 a 9) |
 
-- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`, y las de cualquier add-on.
-- **Sonidos:** `pickup`, `click`, `splash`, `chat`, y el nombre de cada criatura para su voz.
+- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `fernstag`, `pebblet`, `skylark`, `finling` (solo en el agua), `shellback`, `duskfox`, y las de cualquier add-on.
+- **Sonidos:** `pickup`, `click`, `splash`, `chat`, y las voces `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `skylark` y `duskfox`.
 
 ## Expresiones
 
 Donde va un número puedes escribir una expresión. Todos los números son enteros.
 
 - **Operadores:** `+ - * / %`, `== != < <= > >=`, `&& || !` y paréntesis. Una condición vale 1 o 0.
-- **Bloques, por su nombre:** `air`, `stone`, `dirt`, `grass`, `sand`, `water`, `log`, `leaves`, `planks`, `bedrock`, `cobblestone`, `snow`, `glass`, `brick`, `lamp`, `cactus`, y los de cualquier add-on.
+- **Bloques, por su nombre:** `air`, `stone`, `dirt`, `grass`, `sand`, `water`, `log`, `leaves`, `planks`, `bedrock`, `cobblestone`, `snow`, `glass`, `brick`, `lamp`, `cactus`, `birch_leaves`, `autumn_leaves`, `needles`, `frost_needles`, `birch_log`, `pine_log`, `mossy_stone`, y los de cualquier add-on.
 - **El jugador:** `player.x`, `player.y`, `player.z`.
 - **El bloque que mira:** `target` (1 si hay alguno, hasta 64 bloques), `target.x`, `target.y`, `target.z`.
 - **La hora:** `hour`, de 0 a 23.
+- **El clima:** `raining`, 1 si llueve.
+- **Los biomas:** `plains`, `forest`, `desert`, `tundra`, para comparar con `biome(x, z)`.
 - **Funciones:**
   - `block(x, y, z)`: qué bloque hay (-1 si esa zona no está cargada).
+  - `biome(x, z)`: en qué bioma está, aunque no esté cargado.
   - `surface(x, z)`: altura del bloque sólido más alto.
   - `random(n)`: un número al azar de 0 a n - 1.
   - `min(a, b)`, `max(a, b)`, `abs(a)`.

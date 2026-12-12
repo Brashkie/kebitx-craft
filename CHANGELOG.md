@@ -6,6 +6,54 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.13.0] - 2026-12-12
+
+**Ya no hay dos árboles iguales.** Seis criaturas nuevas, construcciones en los add-ons, y el mundo carga el doble de rápido otra vez.
+
+### Añadido
+- **Árboles que crecen:** diez plantas (roble, roble viejo, abedul, pino, copa plana, sauce, árbol seco, arbusto, cactus y roca con musgo), cada una con su altura, sus ramas y su inclinación. Las copas cruzan de un chunk a otro.
+- **Siete bloques:** hojas de abedul, de otoño, agujas de pino y agujas nevadas, troncos de abedul y de pino, y piedra con musgo, con sus recetas.
+- **Seis criaturas:** ciervo helecho, guijarro, alondra (en bandada), aletín (nada en banco), galápago y zorro del ocaso (nocturno). Dos voces nuevas.
+- **Cada criatura tiene su tamaño**, y una de cada seis es una cría.
+- **Add-ons:**
+  - `structures`: construcciones dibujadas con texto, que aparecen solas en el terreno nuevo o con la acción `build`.
+  - Acción `weather`, lectura `raining`, función `biome(x, z)`, y eventos `dawn`, `dusk`, `rain` y `clear`.
+  - Criaturas que nadan (`behaviour: swimming`).
+  - Ejemplo nuevo: [`ruins.yaml`](modding/addons/ruins.yaml), con pozos y torres en ruinas, y `/hut`.
+- **Mods nativos:** `biome`, `get_rain` y `set_rain`.
+
+### Mejorado
+- La textura de la hierba, la arena, la nieve y otros bloques empieza en un punto distinto en cada cara: desaparece la cuadrícula a lo lejos.
+
+### Rendimiento
+Binarios portables de la 1.12 y la 1.13 alternados, mediana de 3 ejecuciones (FPS medio):
+
+| | 1.12 | 1.13 | |
+|---|---:|---:|---:|
+| **Cargar el mundo a 24 chunks** | 642 ms | **328 ms** | **×2** |
+| **Cargar el mundo a 16 chunks** | 287 ms | **145 ms** | **×2** |
+| Generar una columna | 634 µs | **99 µs** | **×6,4** |
+| Volando · 960×540 · 8 chunks | 469 | 396 | −15% |
+| Volando · 1280×720 · 16 chunks | 209 | 189 | −9% |
+| Lo mismo, con Vivid | 142 | 134 | −6% |
+| Volando · 1280×720 · 24 chunks | 143 | 141 | −1% |
+
+- **Los FPS bajan porque hay más que dibujar:** en ese recorrido, hasta un 52% más de triángulos visibles. Con `--lod 6` (media resolución desde más cerca), 16 chunks vuelven a ~210 FPS.
+- **El terreno se calcula de otra forma:** cada esquina de la rejilla de ruido se sortea una vez por columna, no una vez por bloque. El resultado es el mismo.
+- La sombra de las esquinas ya no se calcula donde no hay luz: un 19% menos de quads.
+- El shader de Vivid lee la memoria valor a valor en lugar de con *gathers*, que son lentos en muchos Intel: el mar gana un 2%.
+
+### Competición de lenguajes
+- **Ronda 25, ruido y cuevas → Zig se queda:** ×5,4 y ×18,6 sobre lo que había, con C muy cerca.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Cambiado
+- **Multijugador:** el terreno es distinto, así que el cliente y el servidor deben ser los dos de la 1.13.
+- **Mundos de antes:** se conservan tus construcciones y todo chunk que hayas tocado. El resto se genera con los árboles nuevos, así que puede haber cortes en los bordes.
+- **Tests (95 en total):** bosques variados y sin cortes, ruido, peces y zorros, construcciones y clima de los add-ons.
+
+---
+
 ## [1.12.0] - 2026-12-12
 
 **Fortran entra en el motor**, el mundo carga más del doble de rápido y las luces de Vivid cuestan menos.

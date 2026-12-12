@@ -420,6 +420,25 @@ La versión en Rust recorría las 4.096 celdas una a una. La nueva trabaja con f
 
 - ✅ **Gana Zig**, un 20% por delante de Fortran.
 
+### Ronda 25: el ruido del terreno y las cuevas (v1.13)
+
+Generar una columna era lo más caro de cargar un mundo.
+
+**Primero, la fórmula.** El ruido vale al azar en las esquinas de una rejilla y se interpola entre ellas. La versión anterior volvía a sortear las esquinas en cada bloque, aunque 16 bloques seguidos comparten casi todas. La nueva sortea cada esquina **una vez por columna** y luego solo interpola filas enteras.
+
+| Por columna, `x86-64-v2` | 7 campos de ruido 2D | Cuevas (3D) |
+|---|---:|---:|
+| **Zig** | **6,2 µs** | 31,6 µs |
+| C | 6,5 µs | **30,4 µs** |
+| Fortran | 11,8 µs | 132 µs |
+| Rust | 21,9 µs | 42,1 µs |
+| *La versión en Zig que había* | *33,8 µs* | *587 µs* |
+
+- ✅ **Zig se queda.** Gana el ruido 2D por un 5%; en las cuevas C va un 4% por delante, menos del 5% que se pide para quitarle el sitio al titular.
+- ASM no participó en esta ronda.
+- El ruido 2D da los mismos bits, y en 231.424 celdas de cueva no cambió ninguna.
+- Con esto y los árboles nuevos, generar una columna pasa de 634 a 99 µs.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -447,8 +466,9 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 ## Próxima ronda
 
-- **Generar terreno:** ahora que mallar cuesta 466 µs, generar una columna (634 µs, Zig) es lo más caro de cargar un mundo.
-- **Rasterizado:** tres cuartas partes de un frame en modo clásico.
+- **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más.
+- **Mallado:** vuelve a ser lo más caro de cargar un mundo.
+- **Ruido y cuevas en ASM**, que faltó en la ronda 25.
 
 ## Reproducir
 

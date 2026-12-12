@@ -12,8 +12,8 @@ use kbx_voxel::block::{GLIMMER, GLIMMER_WING, HOPPER_FACE, HOPPER_FUR, HORN, HOR
 
 use crate::entity::{Body, light_at};
 
-/// The calls of the game's four, which every kind borrows one of.
-const VOICES: [Sound; 4] = [Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime];
+/// The calls: every kind has one of these.
+const VOICES: [Sound; 6] = [Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Chirp, Sound::Bark];
 
 pub fn call_of(kind: Kind) -> Sound {
     VOICES[kind.species().voice as usize % VOICES.len()]
@@ -31,13 +31,13 @@ pub fn lights(herd: &Herd, online: Option<&crate::netplay::Online>) -> Vec<Vec3>
 /// Quads of every creature of a herd.
 pub fn herd_quads(herd: &Herd, world: &World, out: &mut Vec<FreeQuad>) {
     for m in &herd.mobs {
-        push_creature(out, m.kind, world, m.pos, m.yaw, m.walk, m.swing);
+        push_creature(out, (m.kind, m.id), world, m.pos, m.yaw, m.walk, m.swing);
     }
 }
 
 /// One creature with its feet at `feet`, facing `yaw`; `walk` and `swing`
-/// as in `Kind::animate`.
-pub fn push_creature(out: &mut Vec<FreeQuad>, kind: Kind, world: &World, feet: Vec3, yaw: f32, walk: f32, swing: f32) {
+/// as in `Kind::animate`. Its `id` says how big it is.
+pub fn push_creature(out: &mut Vec<FreeQuad>, (kind, id): (Kind, u32), world: &World, feet: Vec3, yaw: f32, walk: f32, swing: f32) {
     let light = light_at(world, feet + Vec3::new(0.0, 0.5, 0.0));
     let first = out.len();
     let mut body = Body { out, feet, yaw, light };
@@ -48,12 +48,18 @@ pub fn push_creature(out: &mut Vec<FreeQuad>, kind: Kind, world: &World, feet: V
         Kind::GLIMMER => glimmer(&mut body, walk),
         _ => described(&mut body, &kind.species().parts, walk, swing),
     }
-    if kind.species().glows {
-        out[first..].iter_mut().for_each(|q| q.glow = 255.0);
+    let (size, glows) = (kind.size_of(id), kind.species().glows);
+    for q in &mut out[first..] {
+        for p in &mut q.pos {
+            *p = [feet.x + (p[0] - feet.x) * size, feet.y + (p[1] - feet.y) * size, feet.z + (p[2] - feet.z) * size];
+        }
+        if glows {
+            q.glow = 255.0;
+        }
     }
 }
 
-/// A body an add-on describes: boxes, and how each moves.
+/// A body described by its species: boxes, and how each moves.
 fn described(b: &mut Body, parts: &[Part], walk: f32, swing: f32) {
     for p in parts {
         let half = p.size.map(|v| v * 0.5);

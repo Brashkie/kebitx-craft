@@ -963,15 +963,26 @@ fn clip_near(input: &[ClipVert], out: &mut [ClipVert; 8]) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-/// By block: 1 water, 2 shines (classic mode draws its texture unlit;
-/// vivid mode lights it itself).
+/// By block: 1 water, 2 shines (classic mode draws its texture unlit; vivid
+/// mode lights it itself), 4 and 8 its texture has no beginning across and
+/// down, so each face may start anywhere in it.
 static KIND: [[u8; 256]; 2] = {
     let mut t = [[0u8; 256]; 2];
     let mut i = 0;
     while i < 256 {
         let water = kbx_voxel::block::is_water(i as u8) as u8;
-        t[0][i] = water | ((kbx_voxel::block::emission(i as u8) > 0) as u8) << 1;
-        t[1][i] = water;
+        let anywhere = {
+            use kbx_voxel::block::*;
+            match i as u8 {
+                // Their sides have a top: moss or snow that hangs over.
+                GRASS | FROST_NEEDLES => 4,
+                STONE | DIRT | SAND | SNOW | COBBLE | MOSSY => 12,
+                b if is_leaves(b) => 12,
+                _ => 0,
+            }
+        };
+        t[0][i] = water | ((kbx_voxel::block::emission(i as u8) > 0) as u8) << 1 | anywhere;
+        t[1][i] = water | anywhere;
         i += 1;
     }
     t
@@ -1041,7 +1052,15 @@ fn setup_quads(
         if (face % 2 == 0 && d <= 0.0) || (face % 2 == 1 && d >= 0.0) {
             continue;
         }
-        let q = quad.corners(origin, scale);
+        let mut q = quad.corners(origin, scale);
+        let kind = KIND[lighting.vivid as usize][quad.block as usize];
+        // (As in the C kernel.)
+        let n = [quad.x, quad.y, quad.z].iter().zip(origin).zip([0x9E37_79B1u32, 0x85EB_CA77, 0xC2B2_AE3D]).fold(0, |n, ((&p, o), k)| n ^ (o as i32 + p as i32).wrapping_mul(k as i32)) as u32;
+        let n = n ^ n >> 15;
+        for uv in &mut q.uv {
+            uv[0] += if kind & 4 != 0 { (n & 15) as f32 } else { 0.0 };
+            uv[1] += if kind & 8 != 0 { (n >> 4 & 15) as f32 } else { 0.0 };
+        }
         let sky: [f32; 4] = q.sky.map(|v| v as f32);
         let blk: [f32; 4] = q.blk.map(|v| v as f32);
         let slot = match face {
@@ -1051,7 +1070,7 @@ fn setup_quads(
         };
         let tex = Textures::index(quad.block, slot) as u16;
         let target = if kbx_voxel::block::is_water(quad.block) { &mut *water } else { &mut *out };
-        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, if KIND[lighting.vivid as usize][quad.block as usize] & 2 != 0 { GLOW } else { lighting.face_shade[face] }, target);
+        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, if kind & 2 != 0 { GLOW } else { lighting.face_shade[face] }, target);
     }
 }
 
