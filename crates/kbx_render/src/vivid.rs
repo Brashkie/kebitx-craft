@@ -94,6 +94,8 @@ struct Shadow {
 
 /// Where the light of a moving light arrives.
 struct Volume {
+    /// The place and radius `light` was made for.
+    at: Option<(Vec3, f32)>,
     /// Cell of the light and `World::mesh_version` `cells` is for.
     key: ([i32; 3], u64),
     cells: Cells,
@@ -118,6 +120,8 @@ pub struct Vivid {
     solids: Vec<u8>,
     tables: Tables,
     near: Vec<Light>,
+    /// First and last row each of `near` may reach.
+    rows: Vec<[f32; 2]>,
     /// Milliseconds spent on the shadow map the last time it was drawn.
     pub shadow_ms: f32,
 }
@@ -139,6 +143,8 @@ pub struct Buffers {
     bloom: SyncPtr<f32>,
     solids: SyncPtr<u8>,
     shafts: f32,
+    /// Rows of each of `Frame::lights`.
+    light_rows: SyncPtr<[f32; 2]>,
 }
 
 // Tags: 0..=5 are the block faces; 16.. are 10 heights of 24 directions.
@@ -213,6 +219,7 @@ impl Vivid {
             solids: vec![0; width.div_ceil(TILE) * height.div_ceil(TILE)],
             tables: Tables { lambert: [0.0; 256], bias: [0.0; 256], up: [0.0; 256], normals },
             near: Vec::new(),
+            rows: Vec::new(),
             shadow_ms: 0.0,
         }
     }
@@ -313,7 +320,8 @@ impl Vivid {
                 s.map[y * N + x0..][..w].copy_from_slice(&s.under[end + k * w..][..w]);
             }
         }
-        (s.under.clear(), s.moved.clear());
+        s.under.clear();
+        s.moved.clear();
         let half = N as f32 * 0.5;
         // World positions -> the map.
         let row = |v: Vec3, c: f32| [v.x, v.y, v.z, c - v.dot(key.centre)];
@@ -362,7 +370,7 @@ impl Vivid {
                 let key = ([i32::MIN; 3], 0);
                 let spare = (i..self.volumes.len()).rev().find(|&j| !self.lights[i..].iter().any(|l| self.volumes[j].key == (cell(l), version)));
                 let j = spare.unwrap_or_else(|| {
-                    self.volumes.push(Volume { key, cells: Cells::default(), light: vec![0; lightvol::CELLS] });
+                    self.volumes.push(Volume { at: None, key, cells: Cells::default(), light: vec![0; lightvol::CELLS] });
                     self.volumes.len() - 1
                 });
                 self.volumes.swap(i, j);
@@ -370,11 +378,15 @@ impl Vivid {
         }
         let (lights, columns) = (&self.lights, &world.columns);
         let out = SyncPtr(self.volumes.as_mut_ptr());
-        pool.run(lights.len(), |i| {
+        let make = |i: usize| {
             // SAFETY: every task has its own volume.
             let v = unsafe { &mut *out.get().add(i) };
             let l = &lights[i];
             let key = (cell(l), version);
+            if v.key == key && v.at == Some((l.pos, l.radius)) {
+                return; // it has not moved
+            }
+            v.at = Some((l.pos, l.radius));
             if v.key != key {
                 v.key = key;
                 fill_cells(&mut v.cells, key.0, columns);
@@ -382,7 +394,9 @@ impl Vivid {
             let frac = [l.pos.x, l.pos.y, l.pos.z].map(|p| p - p.floor());
             // SAFETY: vivid mode exists only with AVX2.
             unsafe { v.cells.light(frac, (l.radius.ceil() as i32 + 1).clamp(1, 16), &mut v.light) };
-        });
+        };
+        // A few take less than waking other threads.
+        if lights.len() < 4 { (0..lights.len()).for_each(make) } else { pool.run(lights.len(), make) }
     }
 
     /// Lends to `other` what does not depend on the view (or takes it back).
@@ -406,12 +420,15 @@ impl Vivid {
             self.tables.up[tag] = n.y * 0.5 + 0.5;
         }
         let volumes = self.volumes.iter().map(Some).chain(std::iter::repeat(None));
-        self.near = (self.lights.iter().take(MAX_LIGHTS).zip(volumes))
-            .map(|(l, vol)| {
-                let corner = l.pos.floor() - Vec3::new(1.0, 1.0, 1.0) * lightvol::CENTRE as f32;
-                Light { pos: xyz(l.pos - v.pos), radius: l.radius, color: l.color, corner: xyz(corner - v.pos), cells: vol.map_or(std::ptr::null(), |v| v.light.as_ptr()) }
-            })
-            .collect();
+        self.near.clear();
+        self.rows.clear();
+        for (l, vol) in self.lights.iter().take(MAX_LIGHTS).zip(volumes) {
+            let Some([x0, x1, y0, y1]) = v.ball(l.pos, l.radius) else { continue };
+            let corner = l.pos.floor() - Vec3::new(1.0, 1.0, 1.0) * lightvol::CENTRE as f32 - v.pos;
+            let cells = vol.map_or(std::ptr::null(), |v| v.light.as_ptr());
+            self.near.push(Light { pos: xyz(l.pos - v.pos), radius: l.radius, color: l.color, corner: xyz(corner), x: [x0, x1], cells });
+            self.rows.push([y0, y1]);
+        }
         // The map was drawn around another point: shift by how far we went.
         let shift = self.shadow.key.map_or(Vec3::ZERO, |k| v.pos - k.centre);
         let half = SHADOW_SIZE as f32 * 0.5;
@@ -465,6 +482,7 @@ impl Vivid {
             bloom: SyncPtr(self.bloom.as_mut_ptr()),
             solids: SyncPtr(self.solids.as_mut_ptr()),
             shafts: self.ambience.shafts,
+            light_rows: SyncPtr(self.rows.as_mut_ptr()),
         }
     }
 }
@@ -542,7 +560,18 @@ fn padded<T: Copy + Default>(row: &[T], to: &mut Vec<T>) {
 pub(crate) fn light_rows(f: &Frame, v: Buffers, ys: Range<usize>, width: usize, color: &mut [u32], depth: &[f32]) {
     let tiles = width.div_ceil(TILE) * 3;
     let (mut c, mut m, mut d) = (Vec::new(), Vec::new(), Vec::new());
+    // SAFETY: made by `frame`, one for each light; nobody writes them now.
+    let (all, reach) = unsafe { (std::slice::from_raw_parts(f.lights, f.lights_n as usize), std::slice::from_raw_parts(v.light_rows.get(), f.lights_n as usize)) };
+    let mut f = f.clone();
+    let mut here: Vec<Light> = Vec::new();
     for y in ys.clone() {
+        // The lights that reach this row of tiles.
+        if y % TILE == 0 || y == ys.start {
+            here.clear();
+            here.extend(all.iter().zip(reach).filter(|(_, r)| r[0] < (y + TILE) as f32 && r[1] > y as f32).map(|(l, _)| *l));
+            (f.lights, f.lights_n) = (here.as_ptr(), here.len() as u32);
+        }
+        let f = &f;
         let k = (y - ys.start) * width;
         let (row, depth) = (&mut color[k..][..width], &depth[k..][..width]);
         // SAFETY: rows of this band; bands are whole rows of tiles. AVX2 is

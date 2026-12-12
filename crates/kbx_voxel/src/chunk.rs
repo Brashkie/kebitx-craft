@@ -72,12 +72,6 @@ impl Column {
         self.blocks[Self::index(x, y, z)] = b;
     }
 
-    /// True when the 16-high section `sy` contains only air.
-    pub fn section_empty(&self, sy: usize) -> bool {
-        let start = Self::index(0, sy * 16, 0);
-        self.blocks[start..start + 16 * 16 * 16].iter().all(|&b| b == AIR)
-    }
-
     pub fn quad_count(&self) -> usize {
         self.sections.iter().map(Vec::len).sum()
     }

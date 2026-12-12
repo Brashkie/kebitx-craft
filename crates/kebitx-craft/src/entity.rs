@@ -96,14 +96,9 @@ impl Entities {
             let bob = (it.age * 3.0).sin() * 0.05 + 0.08;
             let centre = it.pos + Vec3::new(0.0, SIZE * 0.5 + bob, 0.0);
             let rot = |v: Vec3| Vec3::new(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
-            // Sky-exposed items are lit by the sun; covered ones are dim.
-            let (bx, by, bz) = (it.pos.x.floor() as i32, it.pos.y.floor() as i32, it.pos.z.floor() as i32);
-            let covered = world.surface_y(bx, bz).is_some_and(|top| top > by);
-            let light = if covered { 70.0 } else { 255.0 };
+            let light = light_at(world, it.pos);
             let h = SIZE * 0.5;
-            let side = Textures::index(it.block, Slot::Side) as u16;
-            let tex = [side, side, side, side, Textures::index(it.block, Slot::Top) as u16, Textures::index(it.block, Slot::Bottom) as u16];
-            push_box(out, centre, [h, h, h], [rot(Vec3::new(1.0, 0.0, 0.0)), Vec3::UP, rot(Vec3::new(0.0, 0.0, 1.0))], tex, light);
+            push_box(out, centre, [h, h, h], [rot(Vec3::new(1.0, 0.0, 0.0)), Vec3::UP, rot(Vec3::new(0.0, 0.0, 1.0))], skin_of(it.block), light);
         }
     }
 }
@@ -111,11 +106,9 @@ impl Entities {
 /// The blocks that are falling, whole.
 pub fn falling_quads(world: &World, out: &mut Vec<FreeQuad>) {
     for f in world.falling() {
-        let t = |s| Textures::index(f.block, s) as u16;
-        let side = t(Slot::Side);
         let centre = Vec3::new(f.x as f32 + 0.5, f.y + 0.5, f.z as f32 + 0.5);
         let axes = [Vec3::new(1.0, 0.0, 0.0), Vec3::UP, Vec3::new(0.0, 0.0, 1.0)];
-        push_box(out, centre, [0.499; 3], axes, [side, side, side, side, t(Slot::Top), t(Slot::Bottom)], light_at(world, centre));
+        push_box(out, centre, [0.499; 3], axes, skin_of(f.block), light_at(world, centre));
     }
 }
 
@@ -127,10 +120,17 @@ pub fn light_at(world: &World, p: Vec3) -> f32 {
     if covered { 70.0 } else { 255.0 }
 }
 
+/// The textures of a block on the faces of a box, as `push_box` takes them.
+fn skin_of(b: Block) -> [u16; 6] {
+    let t = |s| Textures::index(b, s) as u16;
+    let side = t(Slot::Side);
+    [side, side, side, side, t(Slot::Top), t(Slot::Bottom)]
+}
+
 /// Pushes an oriented box: `centre`, half extents along its own axes,
 /// `axes` = (right, up, forward) with right x up = forward, and one texture
 /// per face in the order +right, -right, +forward, -forward, +up, -up.
-pub fn push_box(out: &mut Vec<FreeQuad>, centre: Vec3, half: [f32; 3], axes: [Vec3; 3], tex: [u16; 6], light: f32) {
+fn push_box(out: &mut Vec<FreeQuad>, centre: Vec3, half: [f32; 3], axes: [Vec3; 3], tex: [u16; 6], light: f32) {
     // (normal, tangent, bitangent) in box space, tangent x bitangent = normal.
     const FACES: [([f32; 3], [f32; 3], [f32; 3], u16); 6] = [
         ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], 210),
@@ -159,31 +159,52 @@ pub fn push_box(out: &mut Vec<FreeQuad>, centre: Vec3, half: [f32; 3], axes: [Ve
     }
 }
 
+/// Places boxes in a creature's (or player's) own axes: x to its right, y up, z forward.
+pub struct Body<'a> {
+    pub out: &'a mut Vec<FreeQuad>,
+    pub feet: Vec3,
+    pub yaw: f32,
+    pub light: f32,
+}
+
+impl Body<'_> {
+    /// A box tilted by `pitch` (forward end up) and `roll` (right side up)
+    /// around its centre; `face`, if any, replaces the front texture.
+    pub fn part(&mut self, at: [f32; 3], half: [f32; 3], [pitch, roll]: [f32; 2], skin: Block, face: Option<Block>) {
+        let fwd = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
+        let centre = self.feet + right * at[0] + Vec3::UP * at[1] + fwd * at[2];
+        let (s, c) = pitch.sin_cos();
+        let (u, f) = (Vec3::UP * c - fwd * s, fwd * c + Vec3::UP * s);
+        let (s, c) = roll.sin_cos();
+        let (r, u) = (right * c + u * s, u * c - right * s);
+        let mut skin = skin_of(skin);
+        if let Some(b) = face {
+            skin[2] = Textures::index(b, Slot::Side) as u16;
+        }
+        push_box(self.out, centre, half, [r, u, f], skin, self.light);
+    }
+
+    /// A limb hanging from `pivot`, swung forward by `angle`.
+    pub fn leg(&mut self, pivot: [f32; 3], half: [f32; 3], angle: f32, skin: Block) {
+        let (s, c) = angle.sin_cos();
+        let at = [pivot[0], pivot[1] - half[1] * c, pivot[2] + half[1] * s];
+        self.part(at, half, [angle, 0.0], skin, None);
+    }
+}
+
 /// A player avatar (head, body, arms, legs) standing at `feet`, facing
 /// `yaw`. `walk` is the walking phase (radians) and `swing` 0..1 how much
 /// the limbs move.
 pub fn push_avatar(out: &mut Vec<FreeQuad>, feet: Vec3, yaw: f32, walk: f32, swing: f32, light: f32) {
     use kbx_voxel::block::{FACE, PANTS, SHIRT, SKIN};
-    let t = |b, s| Textures::index(b, s) as u16;
-    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
-    let up = Vec3::UP;
-    let at = |x: f32, y: f32| feet + right * x + up * y;
-    let box_tex = |b| [t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Side), t(b, Slot::Top), t(b, Slot::Bottom)];
-
-    // A limb hanging from `pivot`, rotated by `angle` around the right axis.
-    let mut limb = |pivot: Vec3, half: [f32; 3], angle: f32, b| {
-        let (s, c) = angle.sin_cos();
-        let (u2, f2) = (up * c + fwd * s, fwd * c - up * s);
-        push_box(out, pivot - u2 * half[1], half, [right, u2, f2], box_tex(b), light);
-    };
+    let mut b = Body { out, feet, yaw, light };
     let a = walk.sin() * 0.7 * swing;
-    limb(at(-0.125, 0.75), [0.125, 0.375, 0.125], a, PANTS);
-    limb(at(0.125, 0.75), [0.125, 0.375, 0.125], -a, PANTS);
-    limb(at(-0.375, 1.5), [0.125, 0.375, 0.125], -a, SHIRT);
-    limb(at(0.375, 1.5), [0.125, 0.375, 0.125], a, SHIRT);
-    push_box(out, at(0.0, 1.125), [0.25, 0.375, 0.125], [right, up, fwd], box_tex(SHIRT), light);
-    let mut head = box_tex(SKIN);
-    head[2] = t(FACE, Slot::Side); // the face looks forward
-    push_box(out, at(0.0, 1.75), [0.25, 0.25, 0.25], [right, up, fwd], head, light);
+    let limb = [0.125, 0.375, 0.125];
+    for (x, k) in [(-1.0, 1.0), (1.0, -1.0)] {
+        b.leg([x * 0.125, 0.75, 0.0], limb, -a * k, PANTS);
+        b.leg([x * 0.375, 1.5, 0.0], limb, a * k, SHIRT);
+    }
+    b.part([0.0, 1.125, 0.0], [0.25, 0.375, 0.125], [0.0, 0.0], SHIRT, None);
+    b.part([0.0, 1.75, 0.0], [0.25, 0.25, 0.25], [0.0, 0.0], SKIN, Some(FACE)); // looks forward
 }

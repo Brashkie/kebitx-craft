@@ -9,3 +9,6 @@ build = "build.rs"
 
 # Zig, C and assembly parts of Kebitx, built with the Zig toolchain.
 [dependencies]
+
+[dev-dependencies]
+kbx_math = { path = "../kbx_math" }

@@ -77,48 +77,204 @@ pub mod lod {
     }
 }
 
-/// Voxel light propagation over a 48 x 128 x 48 region (C).
+/// Light of a region of 3 x 3 columns (Fortran `fortran/flood.F90`, between
+/// two steps in C, `c/bits.c`; round 23).
 pub mod light {
     pub const RW: usize = 48;
     pub const H: usize = 128;
     pub const RVOL: usize = RW * RW * H;
+    const LAYER: usize = RW * RW;
 
-    unsafe extern "C" {
-        fn kbx_light_c(
-            blocks: *const u8,
-            sky: *mut u8,
-            blk: *mut u8,
-            queue: *mut u32,
-            inq: *mut u8,
-            opacity: *const u8,
-            emission: *const u8,
-        );
+    // Planes: a word per row of cells along x, with a margin of one row.
+    const STRIDE: usize = RW + 2;
+    const PLANE: usize = STRIDE * (H + 2);
+
+    macro_rules! both {
+        ($($f:ident $g:ident ($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
+            unsafe extern "C" { $(fn $f($($a: $t),*) $(-> $r)?; fn $g($($a: $t),*) $(-> $r)?;)* }
+        };
+    }
+    both! {
+        kbx_bits_rows_avx2 kbx_bits_rows_sse41 (blocks: *const u8, layers: i32, sets: *const u8, out: *mut u64) -> i32;
+        kbx_bits_bytes_avx2 kbx_bits_bytes_sse41 (planes: *const u64, layers: i32, out: *mut u8);
+        kbx_flood_avx2 kbx_flood_sse41 (absorbs: *const u64, top: i32, sun: i32, lamps: *const u32, n: i32, level: *mut u64, work: *mut u64);
     }
 
-    /// Computes sky and block light. `queue` and `inq` are scratch space.
-    pub fn compute(
-        blocks: &[u8],
-        sky: &mut [u8],
-        blk: &mut [u8],
-        queue: &mut [u32],
-        inq: &mut [u8],
-        opacity: &[u8; 256],
-        emission: &[u8; 256],
-    ) {
-        for len in [blocks.len(), sky.len(), blk.len(), queue.len(), inq.len()] {
-            assert_eq!(len, RVOL);
+    /// Kinds of blocks light gets into, and how much of it they absorb.
+    pub const AIR: usize = 0;
+    pub const LEAVES: usize = 1;
+    pub const WATER: usize = 2;
+    pub const CLEAR: usize = 3;
+    pub const ABSORBS: [u8; 4] = [0, 1, 2, 0];
+    /// All the others.
+    pub const OPAQUE: usize = 4;
+
+    /// The blocks, as the kernels look them up: the sets that absorb 0 (air
+    /// and clear), 1 and 2, the clear ones, and those that shine.
+    pub struct Blocks {
+        sets: [[[u8; 32]; 2]; 5],
+        emission: [u8; 256],
+    }
+
+    impl Blocks {
+        pub const fn new(kind: &[usize; 256], emission: &[u8; 256]) -> Blocks {
+            let mut sets = [[[0u8; 32]; 2]; 5];
+            let mut b = 0;
+            while b < 256 {
+                let member = [kind[b] == AIR || kind[b] == CLEAR, kind[b] == LEAVES, kind[b] == WATER, kind[b] == CLEAR, emission[b] > 0];
+                let mut s = 0;
+                while s < 5 {
+                    if member[s] {
+                        sets[s][b >> 7][b & 15] |= 1 << (b >> 4 & 7);
+                        sets[s][b >> 7][(b & 15) + 16] |= 1 << (b >> 4 & 7);
+                    }
+                    s += 1;
+                }
+                b += 1;
+            }
+            Blocks { sets, emission: *emission }
         }
-        // SAFETY: every buffer holds RVOL elements; tables hold 256.
+    }
+
+    /// Scratch memory of `compute`, to be kept.
+    pub struct Scratch {
+        /// Planes: the first four of `Blocks::sets`, for the first `layers`
+        /// layers. Over them there is only air.
+        open: Box<[u64]>,
+        layers: usize,
+        level: Box<[u64]>,
+        work: Box<[u64]>,
+        lamps: Vec<u32>,
+    }
+
+    impl Default for Scratch {
+        fn default() -> Scratch {
+            let planes = |n| vec![0; n * PLANE].into_boxed_slice();
+            Scratch { open: planes(4), layers: 0, level: planes(4), work: planes(7), lamps: Vec::new() }
+        }
+    }
+
+    impl Scratch {
+        /// After `compute`: the cells of row (y, z) that are of each kind (by
+        /// `AIR`, `LEAVES`...), x = 0 in the lowest bit.
+        #[inline]
+        pub fn row(&self, y: i32, z: usize) -> [u64; 4] {
+            if y < 0 {
+                return [0; 4];
+            }
+            if y as usize >= self.layers {
+                return [(1 << RW) - 1, 0, 0, 0];
+            }
+            let i = (y as usize + 1) * STRIDE + z + 1;
+            let [air, leaves, water, clear]: [u64; 4] = std::array::from_fn(|k| self.open[k * PLANE + i]);
+            [air & !clear, leaves, water, clear]
+        }
+    }
+
+    /// Sky and lamp light (0..=15) of every cell; x fastest, then z, then y.
+    pub fn compute(blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
+        compute_with(std::arch::is_x86_feature_detected!("avx2"), blocks, sky, blk, of, s);
+    }
+
+    fn compute_with(avx2: bool, blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
+        assert!(blocks.len() == RVOL && sky.len() == RVOL && blk.len() == RVOL);
+        assert!(avx2 || std::arch::is_x86_feature_detected!("sse4.1"), "Kebitx needs a CPU with SSE4.1");
+        // One layer of sky over the highest block: all is lit from there on.
+        let layers = blocks.chunks_exact(LAYER).rposition(|l| l.iter().fold(0, |a, b| a | b) != 0).map_or(0, |y| y + 1);
+        let sunny = (layers + 1).min(H);
+        s.layers = sunny;
+        // SAFETY: `open`, `level` and `work` have the planes the kernels
+        // use, `layers` is at most `H`, and the CPU has the instructions.
         unsafe {
-            kbx_light_c(
-                blocks.as_ptr(),
-                sky.as_mut_ptr(),
-                blk.as_mut_ptr(),
-                queue.as_mut_ptr(),
-                inq.as_mut_ptr(),
-                opacity.as_ptr(),
-                emission.as_ptr(),
-            )
+            let rows = if avx2 { kbx_bits_rows_avx2 } else { kbx_bits_rows_sse41 };
+            let shines = rows(blocks.as_ptr(), sunny as i32, of.sets.as_ptr().cast(), s.open.as_mut_ptr()) != 0;
+            let light = |layers: usize, sun: bool, s: &mut Scratch, out: &mut [u8]| {
+                let flood = if avx2 { kbx_flood_avx2 } else { kbx_flood_sse41 };
+                let bytes = if avx2 { kbx_bits_bytes_avx2 } else { kbx_bits_bytes_sse41 };
+                let n = if sun { 0 } else { s.lamps.len() };
+                flood(s.open.as_ptr(), layers as i32 - 1, sun as i32, s.lamps.as_ptr(), n as i32, s.level.as_mut_ptr(), s.work.as_mut_ptr());
+                bytes(s.level.as_ptr(), layers as i32, out.as_mut_ptr());
+                out[layers * LAYER..].fill(if sun { 15 } else { 0 });
+            };
+            light(sunny, true, s, sky);
+            if !shines {
+                return blk.fill(0);
+            }
+            // Lamps are few. Their light climbs up to 14 cells, through air.
+            s.lamps.clear();
+            let found = blocks[..layers * LAYER].iter().enumerate().filter(|(_, b)| of.emission[**b as usize] > 0);
+            s.lamps.extend(found.map(|(i, &b)| i as u32 | (of.emission[b as usize] as u32) << 24));
+            let high = (layers + 14).min(H);
+            for y in sunny..high {
+                for (k, plane) in s.open.chunks_exact_mut(PLANE).enumerate() {
+                    plane[(y + 1) * STRIDE + 1..][..RW].fill(if k == 0 { (1 << RW) - 1 } else { 0 });
+                }
+            }
+            light(high, false, s, blk);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The definition, with a queue: light spreads from cell to cell.
+        fn spread(blocks: &[u8], opacity: &[u8; 256], light: &mut [u8], mut queue: Vec<usize>) {
+            while let Some(i) = queue.pop() {
+                let (x, z, y) = (i % RW, i / RW % RW, i / LAYER);
+                let next = [(x > 0, i.wrapping_sub(1)), (x + 1 < RW, i + 1), (z > 0, i.wrapping_sub(RW)), (z + 1 < RW, i + RW), (y > 0, i.wrapping_sub(LAYER)), (y + 1 < H, i + LAYER)];
+                for (_, n) in next.into_iter().filter(|n| n.0) {
+                    let l = (light[i]).saturating_sub(1 + opacity[blocks[n] as usize]);
+                    if l > light[n] {
+                        light[n] = l;
+                        queue.push(n);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn light_is_that_of_a_flood() {
+            // Blocks: of every kind, and two lamps.
+            let (mut kind, mut emission) = ([OPAQUE; 256], [0u8; 256]);
+            for (b, k) in [(0, AIR), (200, CLEAR), (7, LEAVES), (16, WATER), (130, WATER)] {
+                kind[b] = k;
+            }
+            (emission[14], emission[255]) = (15, 6);
+            let of = Blocks::new(&kind, &emission);
+            let opacity: [u8; 256] = kind.map(|k| ABSORBS.get(k).copied().unwrap_or(15));
+            let ids = [0u8, 0, 0, 0, 200, 7, 16, 130, 1, 99, 14, 255];
+            let mut r = kbx_math::Rng::new(1);
+            let mut rnd = |n: usize| r.below(n as u32) as usize;
+            let (mut sky, mut blk, mut s) = (vec![7u8; RVOL], vec![7u8; RVOL], Scratch::default());
+            for case in 0..10 {
+                // Empty, full to the top, and in between; with more or fewer walls.
+                let height = [0, 128, 127, 50, 1, 120, 64, 30, 128, 90][case];
+                let kinds = if case % 3 == 0 { 10 } else { 12 };
+                let blocks: Vec<u8> = (0..RVOL)
+                    .map(|i| if i / LAYER >= height { 0 } else if rnd(100) < 30 + case * 5 { ids[8 + rnd(2)] } else if rnd(40) == 0 { ids[rnd(kinds)] } else { ids[rnd(8)] })
+                    .collect();
+                let (mut want_sky, mut want_blk) = (vec![0u8; RVOL], vec![0u8; RVOL]);
+                for c in 0..LAYER {
+                    let mut l = 15u8;
+                    for y in (0..H).rev() {
+                        l = l.saturating_sub(opacity[blocks[y * LAYER + c] as usize]);
+                        want_sky[y * LAYER + c] = l;
+                    }
+                }
+                let all: Vec<usize> = (0..RVOL).collect();
+                spread(&blocks, &opacity, &mut want_sky, all.clone());
+                (0..RVOL).for_each(|i| want_blk[i] = emission[blocks[i] as usize]);
+                spread(&blocks, &opacity, &mut want_blk, all);
+                for avx2 in [false, true] {
+                    if avx2 && !std::arch::is_x86_feature_detected!("avx2") {
+                        continue;
+                    }
+                    compute_with(avx2, &blocks, &mut sky, &mut blk, &of, &mut s);
+                    let wrong = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(x, y)| x != y);
+                    assert_eq!((wrong(&sky, &want_sky), wrong(&blk, &want_blk)), (None, None), "case {case}, AVX2 {avx2}");
+                }
+            }
         }
     }
 }
@@ -583,13 +739,8 @@ pub mod walk {
 
         #[test]
         fn assembly_walk_matches_scalar() {
-            let mut r = 0x1234_5678_9ABC_DEF1u64;
-            let mut rand = move || {
-                r ^= r << 13;
-                r ^= r >> 7;
-                r ^= r << 17;
-                r >> 8
-            };
+            let mut r = kbx_math::Rng::new(0x9ABC_DEF1);
+            let mut rand = move || (r.next() as u64) << 32 | r.next() as u64;
             let mut reached = 0;
             for side in [3usize, 4, 19, 67] {
                 for k in 0..30 {
@@ -639,6 +790,8 @@ pub mod vivid {
         /// Corner of its cube of cells, and where its light arrives there
         /// (see `lightvol`), or null: everywhere.
         pub corner: [f32; 3],
+        /// Columns of the image it may reach.
+        pub x: [f32; 2],
         pub cells: *const u16,
     }
 
@@ -1039,8 +1192,8 @@ pub mod fall {
         #[test]
         fn drops_fall_in_front_of_what_is_far_and_not_under_roofs() {
             let (w, h) = (320usize, 200usize);
-            let mut r = 7u32;
-            let seed: Vec<f32> = (0..3 * 2048).map(|_| { r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (r >> 8) as f32 / 16_777_216.0 }).collect();
+            let mut r = kbx_math::Rng::new(7);
+            let seed: Vec<f32> = (0..3 * 2048).map(|_| r.unit()).collect();
             let q = Fall {
                 r: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0], f: [0.0, 0.0, 1.0], fpx: 160.0, cx: 160.0, cy: 100.0,
                 shift: [0.1, 0.2, 0.3], size: [30.0, 20.0, 30.0], step: [0.05, -0.8, 0.0], sway: 0.0, phase: 0.0, width: 0.02,
@@ -1090,6 +1243,66 @@ pub mod confine {
         match unsafe { kbx_confine() } {
             0 => Ok(()),
             e => Err(e),
+        }
+    }
+}
+
+/// Which faces of a section are joined by open space (Zig, round 24).
+pub mod pockets {
+    unsafe extern "C" {
+        fn kbx_zig_pockets(open: *const [u16; 256]) -> u64;
+    }
+
+    /// `open`: the cells light gets into, rows along x, z fastest, then y.
+    /// Bit `a * 6 + b` of the answer: a pocket touches faces `a` and `b`.
+    pub fn joined(open: &[u16; 256]) -> u64 {
+        // SAFETY: the kernel reads exactly that array.
+        unsafe { kbx_zig_pockets(open) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Cell by cell.
+        fn by_hand(open: &[u16; 256]) -> u64 {
+            let is_open = |x: usize, y: usize, z: usize| open[y * 16 + z] >> x & 1 != 0;
+            let (mut seen, mut out) = (vec![false; 4096], 0);
+            for start in 0..4096 {
+                let mut stack = vec![[start % 16, start / 256, start / 16 % 16]];
+                let mut faces = 0u64;
+                while let Some([x, y, z]) = stack.pop() {
+                    if !is_open(x, y, z) || std::mem::replace(&mut seen[(y * 16 + z) * 16 + x], true) {
+                        continue;
+                    }
+                    for (axis, v) in [x, y, z].into_iter().enumerate() {
+                        for (side, edge, step) in [(0, 15, 1), (1, 0, usize::MAX)] {
+                            if v == edge {
+                                faces |= 1 << (axis * 2 + side);
+                            } else {
+                                let mut n = [x, y, z];
+                                n[axis] = v.wrapping_add(step);
+                                stack.push(n);
+                            }
+                        }
+                    }
+                }
+                (0..6).filter(|f| faces >> f & 1 != 0).for_each(|f| out |= faces << (f * 6));
+            }
+            out
+        }
+
+        #[test]
+        fn pockets_join_the_faces_they_touch() {
+            let mut r = kbx_math::Rng::new(9);
+            let mut seen = std::collections::HashSet::new();
+            for case in 0..300u32 {
+                let open: [u16; 256] = std::array::from_fn(|_| {
+                    (0..16).fold(0, |row, x| row | ((r.below(100) < case % 60 + 5) as u16) << x)
+                });
+                let want = by_hand(&open);
+                assert_eq!(super::joined(&open), want, "case {case}");
+                seen.insert(want);
+            }
+            assert!(seen.len() > 20 && super::joined(&[0; 256]) == 0 && super::joined(&[!0; 256]) == (1 << 36) - 1);
         }
     }
 }

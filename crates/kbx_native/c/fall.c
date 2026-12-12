@@ -48,7 +48,8 @@ static inline __attribute__((always_inline)) void fall(const Fall *q, uint32_t *
         F8 vr = x * S(q->r[0]) + y * S(q->r[1]) + z * S(q->r[2]), vu = x * S(q->u[0]) + y * S(q->u[1]) + z * S(q->u[2]);
         F8 ax = S(q->cx) + vr * S(q->fpx) * iz, ay = S(q->cy) - vu * S(q->fpx) * iz;
         F8 bx = S(q->cx) + (vr + S(dr)) * S(q->fpx) * iz2, by = S(q->cy) - (vu + S(du)) * S(q->fpx) * iz2;
-        ok &= (ay < S(fh)) & (by < S(fh)) & ((ay >= S(0.0f)) | (by >= S(0.0f))) & (ax > S(-64.0f)) & (ax < S(lim));
+        /* Both ends in the image or one above it, and some of it in our rows. */
+        ok &= (ay < S(fh)) & (by < S(fh)) & ((ay < S((float)q->y1)) | (by < S((float)q->y1))) & ((ay >= S((float)q->y0)) | (by >= S((float)q->y0))) & (ax > S(-64.0f)) & (ax < S(lim));
         F8 wd = S(wide0) * iz;
         F8 al = S(q->alpha) * __builtin_elementwise_min(wd, S(1.0f)) * (S(1.0f) - vz / S(far));
         ok &= al >= S(1.0f);

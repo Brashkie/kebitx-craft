@@ -17,10 +17,10 @@
 ![Zig](https://img.shields.io/badge/Zig-0.14-F7A41D?style=for-the-badge&logo=zig&logoColor=white)
 ![C](https://img.shields.io/badge/C-C11-00599C?style=for-the-badge&logo=c&logoColor=white)
 ![ASM](https://img.shields.io/badge/ASM-x86--64-6E4C13?style=for-the-badge&logo=assemblyscript&logoColor=white)
-![Fortran](https://img.shields.io/badge/Fortran-compite-734F96?style=for-the-badge&logo=fortran&logoColor=white)
+![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.11.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.12.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -251,7 +251,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Ruido 2D (terreno y biomas) | ⚡ **Zig** | ×3,48 sobre Rust; defendido frente a C y Fortran en la ronda 16 |
 | Cuevas (ruido 3D) | ⚡ **Zig** | ×1,85 sobre Rust |
 | Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
-| Propagación de luz | 🔧 **C** | ×1,36 sobre Rust, y luego ×2,1 más optimizando el propio C |
+| **Propagación de luz** | 🟪 **Fortran** | **×20** sobre la versión anterior en C gracias a una fórmula nueva; con ella, Zig y C a un 1%, ASM a un 5%, Rust ×1,6 (ronda 23) |
+| Huecos de cada sección | ⚡ **Zig** | ×6 sobre la versión anterior en Rust; con la fórmula nueva, Fortran a un 20%, Rust a un 25% (ronda 24) |
 | Iluminación por píxel (Vivid) | 🔧 **C** AVX2 | ×1,4 sobre Zig, ×2,8 sobre Rust en las releases |
 | Mapa de sombras (Vivid) | 🦀 **Rust** AVX2 | C un 6–7% por detrás, Zig un 37–55% |
 | Agua translúcida | 🦀 **Rust** AVX2 | C un 10–30% por detrás, Zig un 60–120% |
@@ -282,7 +283,7 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 flowchart LR
     subgraph Streaming["🧵 Hilos de streaming (asíncronos)"]
         direction TB
-        GEN["Generación<br/>⚡ Zig: ruido 2D + cuevas"] --> LIGHT["Luz 3×3 columnas<br/>🔧 C: BFS"]
+        GEN["Generación<br/>⚡ Zig: ruido 2D + cuevas"] --> LIGHT["Luz 3×3 columnas<br/>🟪 Fortran: un bit por nivel"]
         LIGHT --> LOD["Reducción a LOD<br/>⚡ Zig"]
         LIGHT --> MESH["Binary greedy meshing + AO<br/>🦀 Rust"]
         LOD --> MESH
@@ -305,7 +306,7 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación, modo Vivid, lluvia, permisos en Linux) y **ASM** (visibilidad, CRC-32, luz de las lámparas, píxeles de pantalla), todos compilados con el toolchain de Zig |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice, huecos de las secciones), **Fortran** (propagación de la luz), **C** (geometría, luz, gradación, modo Vivid, lluvia, permisos en Linux) y **ASM** (visibilidad, CRC-32, luz de las lámparas, píxeles de pantalla), compilados con el toolchain de Zig y gfortran |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas, criaturas y clima |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm`, protocolo PulseAudio propio y ALSA por el kernel |
@@ -326,6 +327,7 @@ flowchart LR
 
 **Luz**
 - Cielo y bloques, niveles 0–15.
+- En vez de propagar celda a celda, se calcula nivel a nivel con **un bit por celda**: 48 celdas en cada operación, sin colas.
 - Como la luz llega como mucho a 15 bloques, se calcula **exacta** sobre una región de 3×3 columnas al mallar, sin estado global.
 
 **Mallado**
@@ -399,6 +401,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.9 | = 1.8 | = 1.8 | Bloques y add-ons en YAML/TOML, también en el servidor; rondas 16 y 17 (Fortran) |
 | 1.10 | = 1.9 | +1,7% | Criaturas desde un add-on; rondas 18 y 19 (nubes en C) |
 | 1.11 | = 1.10 | = 1.10 (mar con Vivid: **+10%**) | Clima, mods aislados, Vivid completo; rondas 20 a 22 (ASM, C y ASM) |
+| 1.12 | +2% | +2% (noche con luces en Vivid: **+8%**) | Cargar el mundo **×2,4**; rondas 23 (Fortran) y 24 (Zig) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -417,6 +420,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 **Requisitos (Windows o Linux x86-64)**
 - [Rust](https://rustup.rs) estable ≥ 1.85.
 - [Zig 0.14](https://ziglang.org/download/) en el `PATH`. Compila las partes en Zig y en C; no hace falta Visual C++ ni MinGW para eso.
+- `gfortran` 9 o posterior, para la parte en Fortran. En Linux es el paquete `gfortran`; en Windows viene con [MSYS2](https://www.msys2.org): `pacman -S mingw-w64-ucrt-x86_64-gcc-fortran`. Se busca en el `PATH` y en las carpetas habituales, o donde diga `KBX_GFORTRAN`. Para jugar no hace falta: las [releases](https://github.com/Brashkie/kebitx-craft/releases/latest) ya vienen compiladas.
 
 ```sh
 cargo run --release                       # juega (el mundo se guarda en saves/world)
@@ -424,7 +428,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 88 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 91 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -502,6 +506,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.9**: Add-ons en YAML y TOML con bloques nuevos; mods y add-ons en el servidor dedicado; Fortran entra en la competición
 - [x] **1.10**: Criaturas desde un add-on; rondas 18 y 19 con ASM y Fortran
 - [x] **1.11**: Clima; mods aislados en su proceso; sombras de criaturas, luces que respetan paredes y reflejos de todo el mundo; ALSA y X11 completo en Linux; rondas 20 a 22
+- [x] **1.12**: Fortran entra en el motor (luz ×20); cargar el mundo ×2,4 más rápido; luces de Vivid más baratas; rondas 23 y 24; limpieza
 
 ---
 

@@ -154,6 +154,11 @@ impl Rng {
         (self.next() >> 8) as f32 / (1u32 << 24) as f32
     }
 
+    /// Uniform in [-1, 1).
+    pub fn signed(&mut self) -> f32 {
+        self.unit() * 2.0 - 1.0
+    }
+
     /// Uniform in 0..n (0 if n is 0).
     pub fn below(&mut self, n: u32) -> u32 {
         ((self.next() as u64 * n as u64) >> 32) as u32

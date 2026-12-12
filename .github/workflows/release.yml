@@ -31,6 +31,15 @@ jobs:
           Expand-Archive zig.zip -DestinationPath $env:RUNNER_TEMP
           "$env:RUNNER_TEMP\$name" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
+      - name: Fortran compiler (gfortran)
+        shell: pwsh
+        run: |
+          # It comes with the image's MinGW; if one day it does not, get it.
+          if (-not ((Test-Path C:/mingw64/bin/gfortran.exe) -or (Get-Command gfortran -ErrorAction SilentlyContinue))) { choco install mingw -y --no-progress }
+          $f = if (Test-Path C:/mingw64/bin/gfortran.exe) { "C:/mingw64/bin/gfortran.exe" } else { (Get-Command gfortran).Source }
+          & $f --version
+          "KBX_GFORTRAN=$f" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: Install Rust (stable)
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
@@ -85,6 +94,9 @@ jobs:
           echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz" | sha256sum -c -
           tar -xJf zig.tar.xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Fortran compiler (gfortran)
+        run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y --no-install-recommends gfortran); gfortran --version
 
       - name: Install Rust (stable)
         run: rustup toolchain install stable --profile minimal && rustup default stable

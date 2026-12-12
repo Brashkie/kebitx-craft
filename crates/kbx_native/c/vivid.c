@@ -16,6 +16,7 @@ typedef struct { F8 x, y, z; } V3;
 typedef struct {
     float pos[3], radius, col[3];
     float corner[3];       /* of its 32^3 cells, relative to the camera */
+    float x0, x1;          /* pixels it may reach */
     const uint16_t *cells; /* how much light arrives | open cell << 8; or null */
 } Light;
 typedef struct {
@@ -111,6 +112,22 @@ static inline V3 sky_color(const Vivid *c, F8 dy, F8 vl) {
                 mix(S(c->horizon[2]), S(c->zenith[2]), t) + S(c->glow[2]) * g};
 }
 
+/* Where 8 pixels look (depth 1): that of their row, and then each. */
+static inline V3 row_ray(const Vivid *c, uint32_t y) {
+    const F8 a = S((c->cy - (float)y - 0.5f) / c->fpx);
+    return (V3){S(c->f[0]) + S(c->u[0]) * a, S(c->f[1]) + S(c->u[1]) * a, S(c->f[2]) + S(c->u[2]) * a};
+}
+static inline V3 pixel_ray(const Vivid *c, V3 row, uint32_t x) {
+    const F8 a = (S((float)x) + LANES + S(0.5f - c->cx)) / S(c->fpx);
+    return (V3){row.x + S(c->r[0]) * a, row.y + S(c->r[1]) * a, row.z + S(c->r[2]) * a};
+}
+
+/* How much haze there is before depth z. */
+static inline F8 haze_at(const Vivid *c, F8 z) {
+    const F8 f = sat((z - S(c->fog_start)) * S(c->fog_scale));
+    return f * f * (S(3.0f) - S(2.0f) * f);
+}
+
 /* Sunlight that arrives at texel (u, v), height h: 3x3 taps, weighted so
  * that the edge moves smoothly. 1 outside the map. */
 static inline F8 shadow(const Vivid *c, F8 u, F8 v, F8 h, I8 *inside) {
@@ -134,45 +151,54 @@ static inline F8 shadow(const Vivid *c, F8 u, F8 v, F8 h, I8 *inside) {
 
 /* How much of a light arrives at points (relative to the camera): between
  * the 8 cells around each, without those that are solid. So walls neither
- * darken what is in front of them nor let light through. */
-static inline F8 arrives(const Light *q, V3 p) {
+ * darken what is in front of them nor let light through. `face`: 0 to 5 if
+ * all are in front of faces of blocks that look that way: those points are
+ * at the middle of their cells along one axis, and half the cells are enough. */
+static inline F8 arrives(const Light *q, V3 p, int face) {
     const F8 hi = S(30.99f), zero = S(0.0f), half = S(0.5f);
     F8 x = vmin(vmax(p.x - S(q->corner[0]) - half, zero), hi), y = vmin(vmax(p.y - S(q->corner[1]) - half, zero), hi), z = vmin(vmax(p.z - S(q->corner[2]) - half, zero), hi);
-    I8 ix = toi(x), iy = toi(y), iz = toi(z);
-    F8 tx = x - tof(ix), ty = y - tof(iy), tz = z - tof(iz);
-    const I8 at = (iy * 32 + iz) * 32 + ix;
-    const F8 wy[2] = {S(1.0f) - ty, ty}, wz[2] = {S(1.0f) - tz, tz};
-    F8 light = zero, open = zero;
+    const int flat_y = face == 2 || face == 3, flat_z = face == 4 || face == 5;
+    if (flat_y) y = vfloor(y + half);
+    if (flat_z) z = vfloor(z + half);
+    const I8 ix = toi(x), iy = toi(y), iz = toi(z), at = (iy * 32 + iz) * 32 + ix;
     /* Near the camera 8 pixels are between the same cells. */
     const int one = any(at == SI(at[0])) == 255;
+    I8 v[4], differ = SI(0);
     for (int k = 0; k < 4; k++) {
-        /* Two cells along x in one load. */
+        if ((flat_y && (k & 1)) || (flat_z && (k & 2))) continue;
+        /* Two cells along x in one load: light | open << 8, twice. */
         const int next = (k & 1) * 1024 + (k >> 1) * 32;
-        I8 v;
         if (one) {
             int32_t pair;
             __builtin_memcpy(&pair, q->cells + at[0] + next, 4);
-            v = SI(pair);
+            v[k] = SI(pair);
         } else {
-            v = (I8)_mm256_i32gather_epi32((const int *)q->cells, (__m256i)(at + next), 2);
+            v[k] = (I8)_mm256_i32gather_epi32((const int *)q->cells, (__m256i)(at + next), 2);
         }
+        differ |= (v[k] ^ v[k] >> 8) & SI(0xFF00FF);
+    }
+    /* All of it in every open cell, as almost everywhere: no need to blend. */
+    if (_mm256_testz_si256((__m256i)differ, (__m256i)differ)) return S(1.0f);
+    const F8 tx = x - tof(ix), ty = y - tof(iy), tz = z - tof(iz);
+    const F8 wy[2] = {S(1.0f) - ty, ty}, wz[2] = {S(1.0f) - tz, tz};
+    F8 light = zero, open = zero;
+    for (int k = 0; k < 4; k++) {
+        if ((flat_y && (k & 1)) || (flat_z && (k & 2))) continue;
         F8 w = wy[k & 1] * wz[k >> 1], w0 = w * (S(1.0f) - tx), w1 = w * tx;
-        light += tof(v & SI(255)) * w0 + tof((v >> 16) & SI(255)) * w1;
-        open += tof((v >> 8) & SI(255)) * w0 + tof((v >> 24) & SI(255)) * w1;
+        light += tof(v[k] & SI(255)) * w0 + tof((v[k] >> 16) & SI(255)) * w1;
+        open += tof((v[k] >> 8) & SI(255)) * w0 + tof((v[k] >> 24) & SI(255)) * w1;
     }
     return light / vmax(open, S(1.0f));
 }
 
 void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const float *depth, uint32_t y, float *bloom, uint8_t *solids) {
     const uint32_t w = c->width;
-    const F8 ay = S((c->cy - (float)y - 0.5f) / c->fpx);
-    const V3 base = {S(c->f[0]) + S(c->u[0]) * ay, S(c->f[1]) + S(c->u[1]) * ay, S(c->f[2]) + S(c->u[2]) * ay};
+    const V3 base = row_ray(c, y);
     for (uint32_t x = 0; x < w; x += 8) {
         /* The buffers are padded to whole groups of 8. */
         I8 col = (I8)_mm256_loadu_si256((const __m256i *)(color + x));
         F8 iw = (F8)_mm256_loadu_ps(depth + x);
-        F8 ax = (S((float)x) + LANES + S(0.5f - c->cx)) / S(c->fpx);
-        V3 d = {base.x + S(c->r[0]) * ax, base.y + S(c->r[1]) * ax, base.z + S(c->r[2]) * ax};
+        V3 d = pixel_ray(c, base, x);
         F8 inv = S(1.0f) / vsqrt(d.x * d.x + d.y * d.y + d.z * d.z);
         F8 vl = dot3(d, c->sun_dir) * inv;
         V3 sky = sky_color(c, d.y * inv, vl);
@@ -206,6 +232,7 @@ void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const f
             l.z = S(c->sun[2]) * sun + mix(S(c->ground[2]), S(c->sky[2]), up) * amb + S(c->lamp[2]) * lamp;
             for (uint32_t k = 0; k < c->lights_n; k++) {
                 const Light *q = &c->lights[k];
+                if ((float)x > q->x1 || (float)(x + 8) < q->x0) continue;
                 V3 t = {S(q->pos[0]) - p.x, S(q->pos[1]) - p.y, S(q->pos[2]) - p.z};
                 F8 d2 = t.x * t.x + t.y * t.y + t.z * t.z;
                 I8 near = solid & (d2 < S(q->radius * q->radius));
@@ -217,7 +244,7 @@ void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const f
                 if (q->cells) {
                     /* The air in front of the surface. */
                     const F8 h = S(0.5f);
-                    seen *= arrives(q, (V3){p.x + by_tag(c->normals, t3, same) * h, p.y + by_tag(c->normals + 1, t3, same) * h, p.z + by_tag(c->normals + 2, t3, same) * h});
+                    seen *= arrives(q, (V3){p.x + by_tag(c->normals, t3, same) * h, p.y + by_tag(c->normals + 1, t3, same) * h, p.z + by_tag(c->normals + 2, t3, same) * h}, same ? tag[0] : -1);
                 }
                 F8 a = (F8)((I8)seen & near);
                 l.x += S(q->col[0]) * a;
@@ -226,8 +253,7 @@ void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const f
             }
             V3 lit = {channel(col, 16) * (l.x + emit), channel(col, 8) * (l.y + emit), channel(col, 0) * (l.z + emit)};
             /* Haze: the colour of the sky at the horizon, with the sun's glow. */
-            F8 fog = sat((z - S(c->fog_start)) * S(c->fog_scale));
-            fog = fog * fog * (S(3.0f) - S(2.0f) * fog);
+            const F8 fog = haze_at(c, z);
             V3 haze = sky_color(c, S(0.0f), vl);
             lit.x = mix(lit.x, haze.x, fog);
             lit.y = mix(lit.y, haze.y, fog);
@@ -268,8 +294,7 @@ int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth,
                          const float *all_depth, const float *all_water, uint32_t stride, uint32_t y, float *bloom) {
     int32_t surface = 0;
     const uint32_t w = c->width;
-    const F8 ay = S((c->cy - (float)y - 0.5f) / c->fpx);
-    const V3 base = {S(c->f[0]) + S(c->u[0]) * ay, S(c->f[1]) + S(c->u[1]) * ay, S(c->f[2]) + S(c->u[2]) * ay};
+    const V3 base = row_ray(c, y);
     for (uint32_t x = 0; x < w; x += 8) {
         F8 wiw = (F8)_mm256_loadu_ps(water + x);
         I8 wet = wiw > S(0.0f);
@@ -280,8 +305,7 @@ int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth,
         F8 s = tof(m & SI(255)) * S(1.0f / 255.0f);
         I8 top = ((m >> 24) & SI(255)) == 2;
         surface += any(wet & top) != 0;
-        F8 ax = (S((float)x) + LANES + S(0.5f - c->cx)) / S(c->fpx);
-        V3 d = {base.x + S(c->r[0]) * ax, base.y + S(c->r[1]) * ax, base.z + S(c->r[2]) * ax};
+        V3 d = pixel_ray(c, base, x);
         F8 len = vsqrt(d.x * d.x + d.y * d.y + d.z * d.z), inv = S(1.0f) / len;
         F8 z = S(1.0f) / sel(wet, wiw, S(1.0f));
         V3 p = {d.x * z, d.y * z, d.z * z};
@@ -402,8 +426,7 @@ int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth,
         bloom[x / 8 * 3 + 2] += sum(glint) * c->sun[2] * 0.5f;
 
         /* Haze, as on land. */
-        F8 fog = sat((z - S(c->fog_start)) * S(c->fog_scale));
-        fog = fog * fog * (S(3.0f) - S(2.0f) * fog);
+        const F8 fog = haze_at(c, z);
         V3 haze = sky_color(c, S(0.0f), v.x * S(c->sun_dir[0]) + v.y * S(c->sun_dir[1]) + v.z * S(c->sun_dir[2]));
         r = mix(sat(r), tone(haze.x * S(c->exposure)), fog);
         g = mix(sat(g), tone(haze.y * S(c->exposure)), fog);

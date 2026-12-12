@@ -1,4 +1,4 @@
-//! Voxel lighting: sky light and block light (0..=15), flood-filled with BFS.
+//! Voxel lighting: sky light and block light (0..=15).
 //!
 //! Light travels at most 15 blocks, so the light of a column depends only on
 //! the 3x3 columns around it (any source two columns away is >= 17 blocks
@@ -6,7 +6,7 @@
 //! region into a reusable per-thread scratch buffer and computes exact light
 //! there: no global light state, no cross-chunk update queues.
 
-use crate::block::{AIR, BEDROCK, Block, emission, opacity};
+use crate::block::{AIR, BEDROCK, Block, emission, is_clear, is_water, opacity};
 use crate::chunk::{CHUNK_H, CHUNK_W, Column};
 
 /// Width of the region in blocks (3 columns).
@@ -19,9 +19,7 @@ pub struct Region {
     pub blocks: Box<[Block]>,
     sky: Vec<u8>,
     blk: Vec<u8>,
-    /// Scratch for the C flood fill: ring queue and "in queue" flags.
-    ring: Vec<u32>,
-    inq: Vec<u8>,
+    scratch: kbx_native::light::Scratch,
 }
 
 impl Default for Region {
@@ -36,8 +34,7 @@ impl Region {
             blocks: new_block_buffer(),
             sky: vec![0; RVOL],
             blk: vec![0; RVOL],
-            ring: vec![0; RVOL],
-            inq: vec![0; RVOL],
+            scratch: Default::default(),
         }
     }
 
@@ -93,6 +90,13 @@ impl Region {
         }
     }
 
+    /// The cells of row (y, z) that are air, leaves, water and clear (bit x),
+    /// after `compute_light`.
+    #[inline]
+    pub fn kinds(&self, y: i32, z: usize) -> [u64; 4] {
+        self.scratch.row(y, z)
+    }
+
     /// The whole sky and block light arrays (for verification).
     pub fn light_arrays(&self) -> (&[u8], &[u8]) {
         (&self.sky, &self.blk)
@@ -111,10 +115,9 @@ impl Region {
         }
     }
 
-    /// Computes sky and block light for the whole region (C implementation:
-    /// it beat Rust x1.36 in the benchmark with identical output).
+    /// Computes sky and block light for the whole region.
     pub fn compute_light(&mut self) {
-        kbx_native::light::compute(&self.blocks, &mut self.sky, &mut self.blk, &mut self.ring, &mut self.inq, &OPACITY, &EMISSION);
+        kbx_native::light::compute(&self.blocks, &mut self.sky, &mut self.blk, &LIGHT, &mut self.scratch);
     }
 }
 
@@ -138,17 +141,32 @@ pub fn copy_columns(dst: &mut [Block], cols: [&Column; 9]) {
     }
 }
 
-/// Light tables indexed by block id, for the native code.
-pub const OPACITY: [u8; 256] = {
-    let mut t = [15u8; 256];
+/// What every block does to light, for the native code.
+static LIGHT: kbx_native::light::Blocks = kbx_native::light::Blocks::new(&KIND, &EMISSION);
+
+/// What each block is to light and sight. The build stops if that and its
+/// `opacity` do not agree.
+pub const KIND: [usize; 256] = {
+    use kbx_native::light::{ABSORBS, CLEAR, LEAVES, OPAQUE, WATER};
+    let mut t = [OPAQUE; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = opacity(i as u8);
+        let b = i as u8;
+        if b == AIR {
+            t[i] = kbx_native::light::AIR;
+        } else if b == crate::block::LEAVES {
+            t[i] = LEAVES;
+        } else if is_water(b) {
+            t[i] = WATER;
+        } else if is_clear(b) {
+            t[i] = CLEAR;
+        }
+        assert!(opacity(b) == if t[i] == OPAQUE { 15 } else { ABSORBS[t[i]] }, "opacity changed: update KIND");
         i += 1;
     }
     t
 };
-pub const EMISSION: [u8; 256] = {
+const EMISSION: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {

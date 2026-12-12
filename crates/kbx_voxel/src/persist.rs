@@ -216,13 +216,11 @@ mod tests {
             out
         };
         let mut inputs: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1; 7], vec![1; 8], vec![1; 9], vec![2; 40_000]];
-        let mut x = 12345u32;
+        let mut rng = kbx_math::Rng::new(12345);
         for _ in 0..300 {
             let mut v = Vec::new();
             while v.len() < 500 {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
+                let x = rng.next();
                 v.extend(std::iter::repeat_n((x % 3) as u8, 1 + (x >> 8) as usize % 20));
             }
             inputs.push(v);

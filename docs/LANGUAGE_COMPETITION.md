@@ -384,6 +384,42 @@ En Linux, una pantalla puede guardar el color en 8, 16, 24 o 32 bits y en cualqu
 - ✅ **Gana ASM.** Con `native`, C le empata en 16 bits y queda a un 3% en 10 bits, pero pierde por un 30% o más en los otros dos.
 - El tramado sale casi gratis: un patrón fijo de 4×4 se suma a 32 canales de una vez con una instrucción (`vpaddusb`) antes de recortar.
 
+### Ronda 23: la propagación de la luz (v1.12)
+
+La luz del cielo y de las lámparas en una región de 48×128×48 celdas, cada vez que se malla una columna. Era el **82%** del coste de mallar.
+
+**Primero, la fórmula.** La versión en C que ganó la ronda 1 propagaba la luz celda a celda con una cola. La nueva se apoya en que solo hay 16 niveles: en vez de un número, cada celda guarda un bit que dice "llega al nivel L". Una celda llega a L si el sol le baja con L, si es una lámpara de L o más, o si una vecina llega a L + 1 + lo que absorbe la celda (0, 1 o 2). Así, cada nivel sale de los tres anteriores con operaciones lógicas sobre filas de 48 celdas: **un pase por nivel y ninguna cola**. Al final, sumar los bits con XOR da el número en binario.
+
+| Por región | `native` | `x86-64-v2` |
+|---|---:|---:|
+| **Fortran** | **72–77 µs** | **72,9 µs** |
+| Zig | 74,5 µs | 73,4 µs |
+| C | 74,7 µs | 73,5 µs |
+| ASM AVX2 | 77,9 µs | 77,3 µs |
+| Rust | 85,7 µs | 117 µs |
+| *La cola en C que había, entera* | *1.605 µs* | *2.180 µs* |
+
+- 🟪 **Gana Fortran, por muy poco:** Zig y C están dentro del 1%, es decir, un empate técnico. No había titular (la fórmula es nueva), así que se queda el más rápido.
+- Es el tipo de cálculo para el que se hizo Fortran: expresiones sobre arreglos completos, sin punteros que puedan solaparse.
+- Las dos etapas que la rodean (bloques a bits y bits a bytes) están en C, en un archivo que se compila con y sin AVX2. Rust empató en la primera. ASM ganó la segunda por 1 µs de 115, pero habría obligado a mantener otra implementación para los procesadores sin AVX2.
+- **De paso:** el binario portable partía en dos cada lectura AVX2 en C y Zig (una opción pensada para procesadores de 2011). Sin eso, los dos recuperaron un 25%. La comparación de arriba ya es con la opción corregida.
+
+### Ronda 24: los huecos de cada sección (v1.12)
+
+Qué caras de una sección de 16³ están unidas por espacio abierto; de ahí sale qué cuevas se pueden ver.
+
+La versión en Rust recorría las 4.096 celdas una a una. La nueva trabaja con filas de 16 bits: el acarreo de una suma llena de golpe el resto de un tramo abierto, y solo se parte de celdas que tocan una cara, porque un hueco interior no une nada.
+
+| Por columna, `x86-64-v2` | |
+|---|---:|
+| **Zig** | **8,7 µs** |
+| Fortran | 10,5 µs |
+| Rust | 10,9 µs |
+| C | 11,9 µs |
+| *La versión en Rust que había* | *54 µs* |
+
+- ✅ **Gana Zig**, un 20% por delante de Fortran.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -404,18 +440,15 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), mezclador de audio | `crates/*` |
-| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 a 22; en la 20 quedó segundo | — |
-| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, lluvia y nieve, filtro de permisos de los mods en Linux, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c`, `c/vivid.c`, `c/fall.c`, `c/confine.c` |
+| 🟪 **Fortran** | Propagación de la luz (cielo y lámparas) | `crates/kbx_native/fortran/flood.F90` |
+| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO, huecos de las secciones | `crates/kbx_native/zig/` |
+| 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, lluvia y nieve, filtro de permisos de los mods en Linux; filas de bits para la luz, gradación de color | `crates/kbx_native/c/geom.c`, `c/bits.c`, `c/post.c`, `c/vivid.c`, `c/fall.c`, `c/confine.c` |
 | ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), luz de las lámparas que se mueven, escalador y formatos de píxel (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S`, `asm/lightvol.S`, `asm/pack.S` |
 
 ## Próxima ronda
 
-- **Lado a lado con las paredes:** muestrear la luz de cada lámpara por píxel es ahora lo más caro de una noche con varias.
-- **Mallado:** el greedy meshing en Rust es lo más caro de cargar terreno nuevo.
-
-Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:
-- **Nubes:** procesar los píxeles en bloques, saltando de golpe los que no son cielo.
+- **Generar terreno:** ahora que mallar cuesta 466 µs, generar una columna (634 µs, Zig) es lo más caro de cargar un mundo.
+- **Rasterizado:** tres cuartas partes de un frame en modo clásico.
 
 ## Reproducir
 

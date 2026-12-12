@@ -170,6 +170,28 @@ impl View {
             | (((z < NEAR) as u32) << 4)
     }
 
+    /// Where on the screen a ball may be seen: first and last column and
+    /// row. `None` if nowhere.
+    pub fn ball(&self, centre: Vec3, radius: f32) -> Option<[f32; 4]> {
+        let (x, y, z) = self.to_view(centre);
+        if z < -radius {
+            return None;
+        }
+        // Seen from the eye its edges are the two tangents, in each plane.
+        let span = |a: f32| {
+            let (d, n) = (a * a + z * z - radius * radius, z * z - radius * radius);
+            if z <= radius + NEAR || d <= 0.0 {
+                return [f32::MIN, f32::MAX]; // around the eye, or next to it
+            }
+            let r = radius * d.sqrt();
+            [(a * z - r) / n, (a * z + r) / n]
+        };
+        let ([x0, x1], [y0, y1]) = (span(x), span(y));
+        // (Rows go down.)
+        let b = [self.cx + x0 * self.fpx, self.cx + x1 * self.fpx, self.cy - y1 * self.fpx, self.cy - y0 * self.fpx];
+        (b[0] < self.w && b[1] > 0.0 && b[2] < self.h && b[3] > 0.0).then_some(b)
+    }
+
     /// Whether any of the box is on the inner side of every plane: for each
     /// plane, only the corner that is farthest along it matters.
     fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {
@@ -429,12 +451,23 @@ impl Renderer {
         }
     }
 
+    /// Whether a light may light anything in the image, or in the one that
+    /// water mirrors.
+    pub fn light_matters(&self, cam: &Camera, l: &crate::vivid::PointLight) -> bool {
+        self.wet || View::new(cam, self.width, self.height).ball(l.pos, l.radius).is_some()
+    }
+
+    /// Whether `render_mirror` would draw anything: there is water in sight.
+    pub fn wants_mirror(&self) -> bool {
+        self.vivid_on() && self.wet
+    }
+
     /// Vivid mode, before `render`: draws what the water of the view will
     /// mirror, whether it is on the screen or not. `near`: every item around
     /// the camera, seen or not, the nearest first.
     pub fn render_mirror(&mut self, cam: &Camera, near: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
         self.mirrored = false;
-        if !self.vivid_on() || !self.wet {
+        if !self.wants_mirror() {
             return;
         }
         let view = View::new(cam, self.width, self.height);
@@ -1318,6 +1351,35 @@ mod tests {
             }
         }
         assert!(hidden > 100 && late > 10 && wet > 5_000, "not exercised: {hidden} hidden, {late} late, {wet} water");
+    }
+
+    /// Every point of a ball that is on the screen is inside what `ball`
+    /// says, and that is not much more than needed.
+    #[test]
+    fn balls_are_seen_where_they_say() {
+        let mut r = kbx_math::Rng::new(3);
+        let (mut seen, mut close, mut none) = (0, 0, 0);
+        for k in 0..3000 {
+            let cam = Camera { pos: Vec3::new(1.0, 2.0, 3.0), yaw: k as f32, pitch: r.signed() * 1.5, fov_y: 1.2 };
+            let v = View::new(&cam, 320, 200);
+            let mut at = |m: f32| Vec3::new(r.signed(), r.signed(), r.signed()) * m;
+            let (centre, radius) = (cam.pos + at(20.0), 0.5 + (k % 13) as f32);
+            let b = v.ball(centre, radius);
+            let mut edge = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+            for _ in 0..200 {
+                let (x, y, z) = v.to_view(centre + at(1.0).normalize() * radius);
+                let (sx, sy) = (v.cx + x * v.fpx / z, v.cy - y * v.fpx / z);
+                if z > NEAR && (0.0..320.0).contains(&sx) && (0.0..200.0).contains(&sy) {
+                    let b = b.expect("on the screen");
+                    assert!(b[0] <= sx + 0.1 && sx <= b[1] + 0.1 && b[2] <= sy + 0.1 && sy <= b[3] + 0.1, "{b:?} {sx} {sy}");
+                    edge = [edge[0].min(sx), edge[1].max(sx), edge[2].min(sy), edge[3].max(sy)];
+                    seen += 1;
+                }
+            }
+            none += b.is_none() as u32;
+            close += b.is_some_and(|b| edge[0] - b[0] < 15.0 && b[1] - edge[1] < 15.0) as u32;
+        }
+        assert!(seen > 10_000 && none > 500 && close > 100, "{seen} {none} {close}");
     }
 
     /// The C kernel gives exactly the triangles of the scalar path, in

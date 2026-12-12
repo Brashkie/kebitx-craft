@@ -934,18 +934,20 @@ fn main() {
         }
         if renderer.vivid_on() {
             let held = inv.held() == Some(block::LAMP);
-            let v = renderer.vivid.as_mut().unwrap();
-            v.ambience = daycycle::ambience_at(time_of_day, weather.rain);
-            v.time += dt;
-            v.lights.clear();
+            let mut lights = Vec::new();
             if held {
                 let (f, u) = (cam.forward(), Vec3::UP);
-                v.lights.push(PointLight { pos: cam.pos + f * 0.5 - u * 0.3, radius: 13.0, color: [1.5, 0.8, 0.33] });
+                lights.push(PointLight { pos: cam.pos + f * 0.5 - u * 0.3, radius: 13.0, color: [1.5, 0.8, 0.33] });
             }
             for g in creature::lights(&herd, online.as_ref()) {
-                v.lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
+                lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
             }
-            entities.lights(&mut v.lights);
+            entities.lights(&mut lights);
+            lights.retain(|l| renderer.light_matters(&cam, l));
+            let v = renderer.vivid.as_mut().unwrap();
+            v.lights = lights;
+            v.ambience = daycycle::ambience_at(time_of_day, weather.rain);
+            v.time += dt;
             v.block_lights(cam.pos, &world, &pool);
             // The player's own body: nobody sees it, but the sun does.
             v.unseen.clear();
@@ -956,7 +958,7 @@ fn main() {
                 v.draw_shadows(cam.pos, world.mesh_version(), &items, &pool);
             }
         }
-        if renderer.vivid_on() {
+        if renderer.wants_mirror() {
             // What water mirrors may be anywhere around, seen or not.
             let mut near = world.sections_around(cam.pos, renderer.fog_end.min(112.0));
             let d2 = |&(cx, cz, ..): &(i32, i32, usize, &kbx_voxel::Column)| {

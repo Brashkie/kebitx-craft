@@ -87,7 +87,12 @@ impl JobPool {
             s.count = count;
             s.pending = count;
         }
-        self.shared.work.notify_all();
+        // No more threads than there is work for: waking one is not free.
+        if count <= self.workers.len() {
+            (1..count).for_each(|_| self.shared.work.notify_one());
+        } else {
+            self.shared.work.notify_all();
+        }
 
         // The caller helps until the queue is drained.
         loop {

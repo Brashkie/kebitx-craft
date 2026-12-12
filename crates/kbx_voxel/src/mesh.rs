@@ -15,8 +15,9 @@ use std::cell::RefCell;
 
 use crate::block::{AIR, Block, emission, face_visible, occludes, water_height};
 use crate::chunk::{ALL_CONNECTED, CHUNK_W, Column, SECTIONS};
-use crate::light::Region;
+use crate::light::{KIND, Region};
 use crate::lod::LodGrid;
+use kbx_native::light;
 
 /// Face directions: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
 pub const FACE_NORMALS: [[f32; 3]; 6] = [
@@ -196,89 +197,13 @@ pub fn mesh_region(region: &mut Region, grid: &mut LodGrid, _cx: i32, _cz: i32, 
     ColumnMesh { sections, connectivity, lod }
 }
 
-/// Flood-fills the open (non-occluding) cells of a 16^3 section and records,
-/// for every connected pocket, which of the 6 section faces it touches.
-/// Two faces are "connected" if some pocket touches both.
-pub fn section_connectivity(region: &Region, sy: usize) -> u64 {
-    const S: usize = 16;
-    // Local copy of the section (x fastest, then z, then y).
-    let mut cells = [AIR; S * S * S];
-    for y in 0..S {
-        for z in 0..S {
-            let src = Region::idx(CHUNK_W, sy * S + y, CHUNK_W + z);
-            cells[(y * S + z) * S..][..S].copy_from_slice(&region.blocks[src..src + S]);
-        }
-    }
-    let mut visited = [false; S * S * S];
-    let mut stack: Vec<u16> = Vec::new();
-    let mut result = 0u64;
-    for start in 0..S * S * S {
-        if visited[start] || occludes(cells[start]) {
-            continue;
-        }
-        visited[start] = true;
-        stack.push(start as u16);
-        let mut faces = 0u8;
-        while let Some(i) = stack.pop() {
-            let i = i as usize;
-            let (x, z, y) = (i % S, (i / S) % S, i / (S * S));
-            if x == S - 1 {
-                faces |= 1 << 0
-            }
-            if x == 0 {
-                faces |= 1 << 1
-            }
-            if y == S - 1 {
-                faces |= 1 << 2
-            }
-            if y == 0 {
-                faces |= 1 << 3
-            }
-            if z == S - 1 {
-                faces |= 1 << 4
-            }
-            if z == 0 {
-                faces |= 1 << 5
-            }
-            let mut push = |n: usize| {
-                if !visited[n] && !occludes(cells[n]) {
-                    visited[n] = true;
-                    stack.push(n as u16);
-                }
-            };
-            if x + 1 < S {
-                push(i + 1)
-            }
-            if x > 0 {
-                push(i - 1)
-            }
-            if z + 1 < S {
-                push(i + S)
-            }
-            if z > 0 {
-                push(i - S)
-            }
-            if y + 1 < S {
-                push(i + S * S)
-            }
-            if y > 0 {
-                push(i - S * S)
-            }
-        }
-        for a in 0..6 {
-            if faces & (1 << a) != 0 {
-                for b in 0..6 {
-                    if faces & (1 << b) != 0 {
-                        result |= 1 << (a * 6 + b);
-                    }
-                }
-            }
-        }
-        if result == ALL_CONNECTED {
-            break;
-        }
-    }
-    result
+/// Which of the 6 faces of a 16^3 section are joined by open (non-occluding)
+/// space: two are if some pocket touches both. After `compute_light`.
+fn section_connectivity(region: &Region, sy: usize) -> u64 {
+    kbx_native::pockets::joined(&std::array::from_fn(|i| {
+        let [air, leaves, water, clear] = region.kinds((sy * 16 + i / 16) as i32, CHUNK_W + i % 16);
+        ((air | leaves | water | clear) >> CHUNK_W) as u16
+    }))
 }
 
 /// A block grid the mesher can read: full-resolution `Region` or `LodGrid`.
@@ -289,6 +214,21 @@ pub trait Grid {
     /// face is hidden. LOD cells only hide faces when they are fully solid.
     fn cover(&self, x: i32, y: i32, z: i32) -> Block {
         self.block(x, y, z)
+    }
+    /// The cells x = `size` - 1 ..= 2 * `size` of row (y, z) that are of each
+    /// kind (see `light::Scratch::row`), the first in the lowest bit. Across
+    /// the border of the column a cell is seen through `cover`.
+    fn kinds(&self, size: usize, y: i32, z: i32) -> [u32; 4] {
+        let (lo, hi) = (size as i32, 2 * size as i32);
+        let mut rows = [0; 4];
+        for x in lo - 1..=hi {
+            let border = x < lo || x >= hi || z < lo || z >= hi;
+            let k = KIND[if border { self.cover(x, y, z) } else { self.block(x, y, z) } as usize];
+            if k != light::OPAQUE {
+                rows[k] |= 1 << (x - lo + 1);
+            }
+        }
+        rows
     }
     /// (sky light, block light), 0..=15.
     fn light_pair(&self, x: i32, y: i32, z: i32) -> (u8, u8);
@@ -301,6 +241,11 @@ impl Grid for Region {
     #[inline]
     fn block(&self, x: i32, y: i32, z: i32) -> Block {
         Region::block(self, x, y, z)
+    }
+    #[inline]
+    fn kinds(&self, size: usize, y: i32, z: i32) -> [u32; 4] {
+        // Already in bits, from the light.
+        Region::kinds(self, y, z as usize).map(|r| (r >> (size - 1)) as u32 & ((4 << size) - 1))
     }
     #[inline]
     fn light_pair(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
@@ -358,27 +303,17 @@ pub fn native_ctx(r: &Region) -> kbx_native::vlight::VlCtx {
 
 /// Greedy-meshes one section of the centre column. `s` = section size in
 /// cells (16 full, 8 LOD); `oy` = first cell row of the section.
-/// Visibility classes for binary meshing (bit per class).
-const CL_AIR: u8 = 1;
-const CL_WATER: u8 = 2;
-const CL_GLASS: u8 = 4;
-const CL_LEAVES: u8 = 8;
+/// Classes of cells for binary meshing: a bit for each kind of block that
+/// something can be seen through.
+const CL_AIR: u8 = 1 << light::AIR;
+const CL_WATER: u8 = 1 << light::WATER;
+const CL_GLASS: u8 = 1 << light::CLEAR;
+const CL_LEAVES: u8 = 1 << light::LEAVES;
 const CLASS: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {
-        let b = i as u8;
-        t[i] = if b == AIR {
-            CL_AIR
-        } else if crate::block::is_water(b) {
-            CL_WATER
-        } else if crate::block::is_clear(b) {
-            CL_GLASS
-        } else if b == crate::block::LEAVES {
-            CL_LEAVES
-        } else {
-            0
-        };
+        t[i] = if KIND[i] == light::OPAQUE { 0 } else { 1 << KIND[i] };
         i += 1;
     }
     t
@@ -418,25 +353,14 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
     let mut mask = [0u128; 16 * 16];
 
     // Binary meshing. Class bit rows over the section plus a 1-cell border:
-    // row (y, z) for y, z in -1..=s, bit x+1 for x in -1..=s. Across a column
-    // border a neighbour is seen through `cover` (LOD rule); a cell of this
-    // column always as itself.
+    // row (y, z) for y, z in -1..=s, bit x+1 for x in -1..=s.
     const N: usize = 18;
     let n = s + 2;
     let (mut air, mut water, mut glass, mut leaves) = ([0u32; N * N], [0u32; N * N], [0u32; N * N], [0u32; N * N]);
     for y in -1..=s as i32 {
         for z in -1..=s as i32 {
             let r = (y + 1) as usize * n + (z + 1) as usize;
-            for x in -1..=s as i32 {
-                let (rx, ry, rz) = (x + off, y + oy, z + off);
-                let border = rx < off || rx >= 2 * off || rz < off || rz >= 2 * off;
-                let c = CLASS[if border { g.cover(rx, ry, rz) } else { g.block(rx, ry, rz) } as usize];
-                let bit = 1u32 << (x + 1);
-                air[r] |= if c & CL_AIR != 0 { bit } else { 0 };
-                water[r] |= if c & CL_WATER != 0 { bit } else { 0 };
-                glass[r] |= if c & CL_GLASS != 0 { bit } else { 0 };
-                leaves[r] |= if c & CL_LEAVES != 0 { bit } else { 0 };
-            }
+            [air[r], leaves[r], water[r], glass[r]] = g.kinds(s, y + oy, z + off);
         }
     }
     // Water whose surface is as high as its cell: more water, or something

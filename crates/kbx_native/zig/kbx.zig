@@ -4,4 +4,5 @@ comptime {
     _ = @import("noise.zig");
     _ = @import("lod.zig");
     _ = @import("vlight.zig");
+    _ = @import("pockets.zig");
 }

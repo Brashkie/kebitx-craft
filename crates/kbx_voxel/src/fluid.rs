@@ -118,10 +118,6 @@ impl World {
         }
         changed
     }
-
-    pub fn fluid_backlog(&self) -> usize {
-        self.fluid.len()
-    }
 }
 
 #[cfg(test)]

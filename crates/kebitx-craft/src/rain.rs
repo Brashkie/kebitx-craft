@@ -45,8 +45,16 @@ pub struct Rain {
 impl Rain {
     pub fn new() -> Rain {
         let mut rng = Rng::new(0xD209);
+        let mut drops: Vec<[f32; 3]> = (0..DROPS).map(|_| [rng.unit(), rng.unit(), rng.unit()]).collect();
+        // Neighbours together: the kernel takes 8 at a time, and skips those
+        // of a place that is behind the camera.
+        let cell = |d: &[f32; 3]| d.map(|v| (v * 8.0) as u32);
+        drops.sort_by_key(|d| {
+            let [x, y, z] = cell(d);
+            (x, if x % 2 == 0 { z } else { 7 - z }, y)
+        });
         Rain {
-            seed: (0..3 * DROPS).map(|_| rng.unit()).collect(),
+            seed: (0..3).flat_map(|a| drops.iter().map(move |d| d[a])).collect(),
             key: None,
             tops: [vec![0.0; GRID * GRID], vec![0.0; GRID * GRID]],
             biomes: HashMap::new(),

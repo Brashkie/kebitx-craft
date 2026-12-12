@@ -4,11 +4,14 @@ version = 4
 
 [[package]]
 name = "kbx_audio"
-version = "1.11.0"
+version = "1.12.0"
+dependencies = [
+ "kbx_math",
+]
 
 [[package]]
 name = "kbx_bench"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_audio",
  "kbx_jobs",
@@ -20,11 +23,11 @@ dependencies = [
 
 [[package]]
 name = "kbx_jobs"
-version = "1.11.0"
+version = "1.12.0"
 
 [[package]]
 name = "kbx_life"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_math",
  "kbx_voxel",
@@ -32,15 +35,18 @@ dependencies = [
 
 [[package]]
 name = "kbx_math"
-version = "1.11.0"
+version = "1.12.0"
 
 [[package]]
 name = "kbx_native"
-version = "1.11.0"
+version = "1.12.0"
+dependencies = [
+ "kbx_math",
+]
 
 [[package]]
 name = "kbx_net"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_life",
  "kbx_math",
@@ -49,14 +55,14 @@ dependencies = [
 
 [[package]]
 name = "kbx_platform"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_native",
 ]
 
 [[package]]
 name = "kbx_render"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_jobs",
  "kbx_math",
@@ -66,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "kbx_voxel"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_math",
  "kbx_native",
@@ -74,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "kebitx-craft"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "kbx_audio",
  "kbx_jobs",

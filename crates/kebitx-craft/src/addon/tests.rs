@@ -217,14 +217,11 @@ impl Interpreter<'_> {
 
 // ---- random programs ---------------------------------------------------------------
 
-struct Rng(u64);
+struct Rng(kbx_math::Rng);
 
 impl Rng {
     fn n(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 20) % n
+        self.0.below(n as u32) as u64
     }
 }
 
@@ -296,7 +293,7 @@ fn body(r: &mut Rng, depth: u64, locals: usize, most: &mut usize) -> Vec<Stmt> {
 
 #[test]
 fn compiled_code_matches_the_interpreter() {
-    let mut r = Rng(0x2026_1211_D00D_F00D);
+    let mut r = Rng(kbx_math::Rng::new(0xD00D_F00D));
     let (mut calls, mut cut) = (0, 0);
     for k in 0..4000 {
         let mut most = MAX_ARGS;
@@ -492,7 +489,7 @@ fn json_yaml_and_toml_say_the_same() {
 #[test]
 fn broken_files_are_refused_never_crash() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding/addons");
-    let mut r = Rng(0xFEED_5EED_1234_5678);
+    let mut r = Rng(kbx_math::Rng::new(0xFEED_5EED));
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let Some(language) = Language::of(&entry.path()) else { continue };
         let text = std::fs::read_to_string(entry.path()).unwrap();

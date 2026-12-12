@@ -6,12 +6,11 @@ use kbx_audio::Sound;
 use kbx_life::fauna::{Herd, Kind};
 use kbx_life::species::{Motion, Part};
 use kbx_math::Vec3;
-use kbx_render::texture::Slot;
-use kbx_render::{FreeQuad, Textures};
+use kbx_render::FreeQuad;
 use kbx_voxel::World;
-use kbx_voxel::block::{self, Block, GLIMMER, GLIMMER_WING, HOPPER_FACE, HOPPER_FUR, HORN, HORN_FACE, HORN_WOOL, MOSS_FACE, MOSS_FUR};
+use kbx_voxel::block::{GLIMMER, GLIMMER_WING, HOPPER_FACE, HOPPER_FUR, HORN, HORN_FACE, HORN_WOOL, LEAVES, MOSS_FACE, MOSS_FUR};
 
-use crate::entity::{light_at, push_box};
+use crate::entity::{Body, light_at};
 
 /// The calls of the game's four, which every kind borrows one of.
 const VOICES: [Sound; 4] = [Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime];
@@ -43,7 +42,7 @@ pub fn push_creature(out: &mut Vec<FreeQuad>, kind: Kind, world: &World, feet: V
     let first = out.len();
     let mut body = Body { out, feet, yaw, light };
     match kind {
-        Kind::MOSSLING => push_mossling(body.out, feet, yaw, walk, swing, light),
+        Kind::MOSSLING => mossling(&mut body, walk, swing),
         Kind::DUNEHOPPER => dunehopper(&mut body, walk, swing),
         Kind::FROSTHORN => frosthorn(&mut body, walk, swing),
         Kind::GLIMMER => glimmer(&mut body, walk),
@@ -73,39 +72,6 @@ fn described(b: &mut Body, parts: &[Part], walk: f32, swing: f32) {
             Motion::Tail => b.part(p.at, half, [0.3, (walk * 1.7).sin() * 0.35], p.texture, p.face),
             Motion::Still => b.part(p.at, half, [0.0, 0.0], p.texture, p.face),
         }
-    }
-}
-
-/// Places boxes in a creature's own axes: x to its right, y up, z forward.
-struct Body<'a> {
-    out: &'a mut Vec<FreeQuad>,
-    feet: Vec3,
-    yaw: f32,
-    light: f32,
-}
-
-impl Body<'_> {
-    /// A box tilted by `pitch` (forward end up) and `roll` (right side up)
-    /// around its centre; `face`, if any, replaces the front texture.
-    fn part(&mut self, at: [f32; 3], half: [f32; 3], [pitch, roll]: [f32; 2], skin: Block, face: Option<Block>) {
-        let fwd = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
-        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
-        let centre = self.feet + right * at[0] + Vec3::UP * at[1] + fwd * at[2];
-        let (s, c) = pitch.sin_cos();
-        let (u, f) = (Vec3::UP * c - fwd * s, fwd * c + Vec3::UP * s);
-        let (s, c) = roll.sin_cos();
-        let (r, u) = (right * c + u * s, u * c - right * s);
-        let t = |b, s| Textures::index(b, s) as u16;
-        let side = t(skin, Slot::Side);
-        let front = face.map_or(side, |b| t(b, Slot::Side));
-        push_box(self.out, centre, half, [r, u, f], [side, side, front, side, t(skin, Slot::Top), t(skin, Slot::Bottom)], self.light);
-    }
-
-    /// A limb hanging from `pivot`, swung forward by `angle`.
-    fn leg(&mut self, pivot: [f32; 3], half: [f32; 3], angle: f32, skin: Block) {
-        let (s, c) = angle.sin_cos();
-        let at = [pivot[0], pivot[1] - half[1] * c, pivot[2] + half[1] * s];
-        self.part(at, half, [angle, 0.0], skin, None);
     }
 }
 
@@ -159,32 +125,15 @@ fn glimmer(b: &mut Body, walk: f32) {
 }
 
 /// A round mossy body, a big-eyed head with a leaf sprout, four stubby legs.
-fn push_mossling(out: &mut Vec<FreeQuad>, feet: Vec3, yaw: f32, walk: f32, swing: f32, light: f32) {
-    let t = |b, s| Textures::index(b, s) as u16;
-    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
-    let up = Vec3::UP;
-    let at = |x: f32, y: f32, z: f32| feet + right * x + up * y + fwd * z;
-    let fur = [t(MOSS_FUR, Slot::Side), t(MOSS_FUR, Slot::Side), t(MOSS_FUR, Slot::Side), t(MOSS_FUR, Slot::Side), t(MOSS_FUR, Slot::Top), t(MOSS_FUR, Slot::Bottom)];
+fn mossling(b: &mut Body, walk: f32, swing: f32) {
     // A little bob while walking.
     let bob = (walk * 2.0).sin().abs() * 0.04 * swing;
     let a = walk.sin() * 0.6 * swing;
-    let mut leg = |x: f32, z: f32, angle: f32| {
-        let (s, c) = angle.sin_cos();
-        let (u2, f2) = (up * c + fwd * s, fwd * c - up * s);
-        let half = [0.09, 0.12, 0.09];
-        push_box(out, at(x, 0.24, z) - u2 * half[1], half, [right, u2, f2], fur, light);
-    };
-    leg(-0.2, 0.22, a);
-    leg(0.2, 0.22, -a);
-    leg(-0.2, -0.24, -a);
-    leg(0.2, -0.24, a);
-    push_box(out, at(0.0, 0.5 + bob, -0.02), [0.34, 0.27, 0.4], [right, up, fwd], fur, light);
-    let mut head = fur;
-    head[2] = t(MOSS_FACE, Slot::Side);
-    push_box(out, at(0.0, 0.66 + bob, 0.44), [0.27, 0.24, 0.22], [right, up, fwd], head, light);
-    // Leaf sprout on the head.
-    let leaf = t(block::LEAVES, Slot::Side);
-    push_box(out, at(0.0, 0.98 + bob, 0.42), [0.03, 0.08, 0.03], [right, up, fwd], [leaf; 6], light);
-    push_box(out, at(0.08, 1.06 + bob, 0.42), [0.08, 0.025, 0.06], [right, up, fwd], [leaf; 6], light);
+    for (x, z, k) in [(-0.2, 0.22, 1.0), (0.2, 0.22, -1.0), (-0.2, -0.24, -1.0), (0.2, -0.24, 1.0)] {
+        b.leg([x, 0.24, z], [0.09, 0.12, 0.09], a * k, MOSS_FUR);
+    }
+    b.part([0.0, 0.5 + bob, -0.02], [0.34, 0.27, 0.4], [0.0, 0.0], MOSS_FUR, None);
+    b.part([0.0, 0.66 + bob, 0.44], [0.27, 0.24, 0.22], [0.0, 0.0], MOSS_FUR, Some(MOSS_FACE));
+    b.part([0.0, 0.98 + bob, 0.42], [0.03, 0.08, 0.03], [0.0, 0.0], LEAVES, None); // sprout
+    b.part([0.08, 1.06 + bob, 0.42], [0.08, 0.025, 0.06], [0.0, 0.0], LEAVES, None);
 }

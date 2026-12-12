@@ -8,34 +8,13 @@
 
 use crate::block::{AIR, BEDROCK, Block, WATER, is_water};
 use crate::chunk::CHUNK_H;
-use crate::light::{OPACITY, RW, Region};
+use crate::light::{KIND, RW, Region};
 use crate::mesh::Grid;
 
 /// Grid width in cells (3 columns x 8 cells).
 pub const LW: usize = RW / 2;
 /// Grid height in cells.
 pub const LH: usize = CHUNK_H / 2;
-
-const CLASS_WATER: u8 = 1;
-const CLASS_AIR: u8 = 2;
-/// Light can be inside (opacity < 15).
-const CLASS_OPEN: u8 = 4;
-/// Per block id: water / air / open bits, derived from the block rules.
-/// Only used to check, at compile time, that the Zig kernel's assumptions
-/// still hold.
-const CLASS: [u8; 256] = {
-    let mut t = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        let b = i as u8;
-        t[i] = (if is_water(b) { CLASS_WATER } else { 0 })
-            | (if b == AIR { CLASS_AIR } else { 0 })
-            | (if OPACITY[i] < 15 { CLASS_OPEN } else { 0 });
-        i += 1;
-    }
-    t
-};
-
 
 /// Ids the Zig kernel needs, taken from the block registry.
 const ZIG_IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
@@ -57,8 +36,8 @@ const _: () = {
         let b = i as u8;
         let water = b == WATER || (b >= ZIG_IDS.flow_lo && b <= ZIG_IDS.flow_hi);
         let open = b == AIR || water || b == ZIG_IDS.glass || (b >= ZIG_IDS.clear_lo && b <= ZIG_IDS.clear_hi) || b == ZIG_IDS.leaves;
-        assert!(water == ((CLASS[i] & CLASS_WATER) != 0), "water rule changed: update zig/lod.zig");
-        assert!(open == ((CLASS[i] & CLASS_OPEN) != 0), "opacity rule changed: update zig/lod.zig");
+        assert!(water == is_water(b), "water rule changed: update zig/lod.zig");
+        assert!(open == (KIND[i] != kbx_native::light::OPAQUE), "opacity rule changed: update zig/lod.zig");
         i += 1;
     }
 };

@@ -3,6 +3,8 @@
 
 use std::f32::consts::TAU;
 
+use kbx_math::Rng;
+
 pub const RATE: u32 = 44_100;
 pub const RAIN_SECONDS: f32 = 1.6;
 
@@ -54,18 +56,6 @@ impl Sound {
     }
 }
 
-struct Rng(u32);
-
-impl Rng {
-    /// Uniform in [-1, 1).
-    fn next(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        (self.0 >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-    }
-}
-
 /// One-pole low-pass coefficient for a cutoff in Hz.
 fn lp_k(hz: f32) -> f32 {
     1.0 - (-TAU * hz / RATE as f32).exp()
@@ -86,9 +76,9 @@ fn noise_burst(out: &mut [f32], rng: &mut Rng, lo: f32, hi: f32, tau: f32, grain
     let mut on = 1.0;
     for (i, s) in out.iter_mut().enumerate() {
         if grain < 1.0 && i % grain_len == 0 {
-            on = if (rng.next() * 0.5 + 0.5) < grain { 1.0 } else { 0.15 };
+            on = if (rng.signed() * 0.5 + 0.5) < grain { 1.0 } else { 0.15 };
         }
-        let x = rng.next();
+        let x = rng.signed();
         low += kl * (x - low);
         band += kh * ((x - low) - band);
         let t = i as f32 / RATE as f32;
@@ -110,7 +100,7 @@ fn tone(out: &mut [f32], f0: f32, f1: f32, tau: f32, gain: f32) {
 
 /// Renders one variant of a sound (variants differ in noise and pitch).
 pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
-    let mut rng = Rng(0x9E37_79B9 ^ variant.wrapping_mul(0x85EB_CA6B) ^ (sound_id(sound) << 8) | 1);
+    let mut rng = Rng::new(0x9E37_79B9 ^ variant.wrapping_mul(0x85EB_CA6B) ^ (sound_id(sound) << 8));
     let pitch = 1.0 + (variant % 3) as f32 * 0.06 - 0.06;
     let secs = |s: f32| (s * RATE as f32) as usize;
     let (len, volume) = match sound {
@@ -157,7 +147,7 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
                 Material::Glass => {
                     noise_burst(b, &mut rng, 2500.0, 9000.0, 0.02 * t, 0.7, 0.5);
                     for (k, f) in [1700.0, 2650.0, 3900.0, 5200.0].iter().enumerate() {
-                        let detune = 1.0 + rng.next() * 0.03;
+                        let detune = 1.0 + rng.signed() * 0.03;
                         tone(b, f * pitch * detune, f * pitch * detune, (0.12 - 0.02 * k as f32) * t, 0.3 * dark);
                     }
                 }
@@ -170,14 +160,14 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             for (i, s) in b.iter_mut().enumerate() {
                 let k = i as f32 / n;
                 let (kl, kh) = (lp_k(150.0), lp_k(3200.0 - 2600.0 * k));
-                let x = rng.next();
+                let x = rng.signed();
                 low += kl * (x - low);
                 band += kh * ((x - low) - band);
                 *s += band * env(i as f32 / RATE as f32, 0.14) * 1.4;
             }
             for _ in 0..4 {
-                let start = ((rng.next() * 0.5 + 0.5) * 0.25 * RATE as f32) as usize;
-                let f = 450.0 + (rng.next() * 0.5 + 0.5) * 500.0;
+                let start = ((rng.signed() * 0.5 + 0.5) * 0.25 * RATE as f32) as usize;
+                let f = 450.0 + (rng.signed() * 0.5 + 0.5) * 500.0;
                 let end = (start + secs(0.05)).min(b.len());
                 tone(&mut b[start..end], f, f * 1.6, 0.015, 0.25);
             }
@@ -188,13 +178,13 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             let (mut low, mut hiss, mut near, mut patter) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let n = b.len() as f32;
             for (i, s) in b.iter_mut().enumerate() {
-                let x = rng.next();
+                let x = rng.signed();
                 low += lp_k(900.0) * (x - low);
                 hiss += lp_k(6500.0) * ((x - low) - hiss);
-                if i % 37 == 0 && rng.next() > 0.82 {
+                if i % 37 == 0 && rng.signed() > 0.82 {
                     patter = 1.0; // a drop close by
                 }
-                near += lp_k(2600.0) * (rng.next() * patter - near);
+                near += lp_k(2600.0) * (rng.signed() * patter - near);
                 patter *= 0.994;
                 let w = (std::f32::consts::PI * (i as f32 + 0.5) / n).sin();
                 *s = (hiss * 0.8 + near * 1.1) * w * w;
@@ -236,7 +226,7 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             for (i, s) in b.iter_mut().enumerate() {
                 let k = i as f32 / n;
                 phase += TAU * (92.0 + 34.0 * (k * std::f32::consts::PI).sin()) * pitch / RATE as f32;
-                breath += lp_k(500.0) * (rng.next() - breath);
+                breath += lp_k(500.0) * (rng.signed() - breath);
                 let e = (k / 0.18).min(1.0) * (1.0 - k).powf(1.4);
                 *s += (phase.sin() + 0.5 * (2.0 * phase).sin() + 0.22 * (3.0 * phase).sin() + breath * 0.8) * e;
             }
@@ -245,7 +235,7 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             // Three glassy notes overlapping.
             for (k, f) in [1568.0, 2093.0, 2637.0].iter().enumerate() {
                 let start = secs(0.09) * k;
-                let f = f * pitch * (1.0 + rng.next() * 0.01);
+                let f = f * pitch * (1.0 + rng.signed() * 0.01);
                 tone(&mut b[start..], f, f, 0.11, 0.5);
                 tone(&mut b[start..], f * 2.76, f * 2.76, 0.05, 0.12);
             }

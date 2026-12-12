@@ -54,7 +54,7 @@ fn main() {
             black_box(region.light_arrays());
         }
     }) / hoods.len() as f64;
-    println!("light 3x3 region (C)                 {light_us:>9.1} us");
+    println!("light 3x3 region (Fortran + C)       {light_us:>9.1} us");
     let mut grid = kbx_voxel::lod::LodGrid::new();
     for h in &hoods {
         region.load(std::array::from_fn(|i| &h[i]));
@@ -66,7 +66,8 @@ fn main() {
             black_box(&grid);
         }
     }) / hoods.len() as f64;
-    println!("LOD downsample 3x3 region (Zig)      {lod_us:>9.1} us");    for lod in [0u8, 1] {
+    println!("LOD downsample 3x3 region (Zig)      {lod_us:>9.1} us");
+    for lod in [0u8, 1] {
         let t = time_us(9, || {
             for h in &hoods {
                 black_box(mesh_column(std::array::from_fn(|i| &h[i]), lod));
@@ -98,7 +99,7 @@ fn main() {
     };
     let scalar = run(&mut |c, d| span_scalar(c, d, start, step, &s));
     println!("span shader scalar (Rust)            {scalar:>9.2} ns/px");
-    round5();
+    kernels();
     let src = vec![7u32; 960];
     let mut dst = vec![0u32; 1280];
     let us = time_us(301, || {
@@ -110,22 +111,10 @@ fn main() {
     raster_profile();
 }
 
-/// xorshift32
-struct Rng(u32);
-impl Rng {
-    fn next(&mut self) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0
-    }
-}
-
-/// Round 5 paths (winners only; the challengers that lost were deleted):
-/// colour grading (C), clouds (Rust), audio mixing (Rust), CRC-32 (ASM).
-fn round5() {
+/// Small kernels: colour grading, clouds, audio mixing, CRC-32, compression.
+fn kernels() {
     println!();
-    let mut rng = Rng(0x1234_5678);
+    let mut rng = kbx_math::Rng::new(0x1234_5678);
     let (w, h) = (960usize, 540usize);
     let lut: [[u32; 256]; 3] = std::array::from_fn(|k| std::array::from_fn(|_| (rng.next() & 255) << (16 - 8 * k)));
     let vig_x: Vec<u16> = (0..w).map(|_| (rng.next() % 257) as u16).collect();

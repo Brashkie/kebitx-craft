@@ -6,6 +6,52 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.12.0] - 2026-12-12
+
+**Fortran entra en el motor**, el mundo carga más del doble de rápido y las luces de Vivid cuestan menos.
+
+### Rendimiento
+Binarios portables de la 1.11 y la 1.12 alternados, 1280×720 y 16 chunks, mediana de 5 ejecuciones (FPS medio):
+
+| | 1.11 | 1.12 | |
+|---|---:|---:|---:|
+| **Cargar el mundo a 24 chunks** | 1.510 ms | **633 ms** | **×2,4** |
+| Iluminar y mallar una columna | 2.851 µs | **466 µs** | **×6** |
+| Lo mismo, lejana (media resolución) | 2.773 µs | **352 µs** | **×7,9** |
+| **Vivid, de noche entre lucernas** | 179 | **193** | **+8%** |
+| Vivid, volando | 145 | 149 | +3% |
+| Vivid, criaturas de día | 199 | 204 | +2% |
+| Volando | 221 | 225 | +2% |
+| A ras de suelo, mar, y mar con Vivid | 238 / 353 / 130 | 238 / 353 / 131 | = |
+
+- **La luz se calcula de otra forma.** Antes se propagaba celda a celda con una cola. Ahora cada nivel es un bit por celda, y 48 celdas se resuelven en una sola operación: un pase por nivel, sin cola, con el mismo resultado bit a bit.
+- **Luces de Vivid:**
+  - La esfera de cada luz se proyecta a un rectángulo exacto de la pantalla. Fuera de él ni se calcula ni se prueba en cada píxel; antes costaban igual las que tenías a la espalda.
+  - Donde nada tapa la luz, que es casi siempre, no se interpola. En las caras planas se lee la mitad de celdas.
+- **Lluvia:** ahora cuesta un 1%.
+- La imagen espejo del agua ya no se prepara si no hay agua a la vista.
+- Las partes en C y Zig de las versiones publicadas leían la memoria AVX2 en dos mitades, por una precaución para procesadores de 2011. Ya no: hasta un 25% más rápidas en esas rutas.
+- Los trabajos pequeños no despiertan a todos los hilos.
+
+### Competición de lenguajes
+- **Ronda 23, propagación de la luz → Fortran gana su primera ruta:** ×20 sobre la versión en C que había. Con la fórmula nueva para todos, Zig y C quedan a un 1%, ASM a un 5% y Rust tarda ×1,6.
+- **Ronda 24, huecos de las secciones → Zig gana:** ×6 sobre la versión en Rust que había. Con la fórmula nueva, Fortran queda a un 20%, Rust a un 25% y C a un 36%.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Limpieza
+- El mallador y el cálculo de huecos **reutilizan** las filas de bits de la luz en lugar de volver a clasificar cada bloque.
+- El musguito y los jugadores se arman con el mismo código que las demás criaturas.
+- Un solo generador de números aleatorios en lugar de seis copias.
+- Los rayos y la bruma del shader de Vivid se calculan en un solo sitio.
+- Fuera el código que nadie llamaba, la cola de luz en C y la búsqueda de huecos en Rust.
+- **Tests (91 en total):** la luz frente a su definición celda a celda, con y sin AVX2; los huecos frente a una búsqueda a mano; la proyección de las esferas de luz.
+
+### Cambiado
+- **Para compilar** hace falta también `gfortran` 9 o posterior. Las releases ya vienen compiladas.
+- El multijugador es compatible con la 1.11.
+
+---
+
 ## [1.11.0] - 2026-12-11
 
 Clima, mods aislados, y adiós a casi toda la lista de limitaciones conocidas.
