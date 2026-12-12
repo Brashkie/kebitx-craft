@@ -236,7 +236,9 @@ pub fn parse_setup(b: &[u8]) -> Result<Setup, String> {
             (false, m)
         }
         _ => {
-            return Err("the X11 screen has neither RGB pixels nor a palette of 256 colours".into());
+            return Err(
+                "the X11 screen has neither RGB pixels nor a palette of 256 colours".into(),
+            );
         }
     };
     Ok(Setup {

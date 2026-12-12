@@ -40,9 +40,16 @@ pub struct Custom {
 /// are handed out as `&'static str`.
 static REGISTRY: RwLock<[Option<&'static Custom>; 256]> = RwLock::new([None; 256]);
 
+/// A name is one block: registering it elsewhere forgets where it was (the
+/// palette of a world never repeats a name; a process that opens several
+/// sets of add-ons, as the tests do, would otherwise keep the old ones).
 pub fn register(id: Block, c: Custom) {
     if behaviour_range(id) {
-        REGISTRY.write().unwrap()[id as usize] = Some(Box::leak(Box::new(c)));
+        let mut all = REGISTRY.write().unwrap();
+        all.iter_mut()
+            .filter(|e| e.is_some_and(|e| e.name == c.name))
+            .for_each(|e| *e = None);
+        all[id as usize] = Some(Box::leak(Box::new(c)));
     }
 }
 
@@ -230,6 +237,24 @@ mod tests {
         );
         assert!(ids(Behaviour::Clear).all(|b| opacity(b) == 0 && is_clear(b)));
         assert!(ids(Behaviour::Loose).all(|b| falls(b) && opacity(b) == 15));
+    }
+
+    #[test]
+    fn a_name_is_one_block() {
+        let make = |name: &str| Custom {
+            name: name.into(),
+            sounds_like: crate::block::STONE,
+            drops: None,
+            faces: Box::new([[0; 256]; 3]),
+        };
+        let (a, b) = (
+            ids(Behaviour::Glowing(3)).end - 1,
+            ids(Behaviour::Glowing(11)).end - 1,
+        );
+        register(a, make("twice_named_test_block"));
+        register(b, make("twice_named_test_block"));
+        assert_eq!((find("twice_named_test_block"), get(a)), (Some(b), None));
+        assert_eq!(emission(b), 11);
     }
 
     #[test]

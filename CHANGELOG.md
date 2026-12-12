@@ -42,7 +42,7 @@ Los FPS no cambian.
 - Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
 
 ### Corregido
-- Una prueba de los add-ons fallaba de vez en cuando: otras pruebas, en paralelo, registraban bloques con los mismos números. Ahora se esperan entre ellas. En el juego no pasaba, porque solo se abre un mundo a la vez.
+- **Un nombre de bloque es un solo bloque.** Si un mismo proceso registraba dos veces un bloque de add-on con el mismo nombre en números distintos, el viejo seguía ahí y la búsqueda por nombre podía devolverlo. En el juego no pasaba (la paleta de cada mundo no repite nombres), pero sí en las pruebas: una prueba de los add-ons fallaba en el CI. Además, las pruebas que registran bloques ya no corren a la vez.
 
 ### Cambiado
 - El terreno y las mallas son idénticos a los de la 1.13, comprobado bit a bit. La 1.14 se conecta con servidores de la 1.13 y al revés.
