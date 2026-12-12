@@ -35,23 +35,42 @@ pub struct BoxRect {
 /// The CPU must support AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-pub unsafe fn box_rects(v: &View, boxes: impl Iterator<Item = (Vec3, Vec3)>, out: &mut Vec<BoxRect>) {
+pub unsafe fn box_rects(
+    v: &View,
+    boxes: impl Iterator<Item = (Vec3, Vec3)>,
+    out: &mut Vec<BoxRect>,
+) {
     let all = |v: f32| _mm256_set1_ps(v);
     let [r, u, f] = [v.r, v.u, v.f].map(|a| [all(a.x), all(a.y), all(a.z)]);
-    let (pos, fpx, cx, cy) = ([all(v.pos.x), all(v.pos.y), all(v.pos.z)], all(v.fpx), all(v.cx), all(v.cy));
+    let (pos, fpx, cx, cy) = (
+        [all(v.pos.x), all(v.pos.y), all(v.pos.z)],
+        all(v.fpx),
+        all(v.cx),
+        all(v.cy),
+    );
     let last = _mm_setr_ps(v.w - 1.0, v.w - 1.0, v.h - 1.0, v.h - 1.0);
     // Screen coordinates to tiles, clamped to the screen.
     let tiles = |t: __m128| -> [u16; 4] {
         let t = _mm_min_ps(_mm_max_ps(t, _mm_setzero_ps()), last);
         let t = _mm_srli_epi32::<{ TILE.ilog2() as i32 }>(_mm_cvttps_epi32(t));
         let t = _mm_cvtsi128_si64(_mm_packus_epi32(t, t)) as u64;
-        [t as u16, (t >> 16) as u16, (t >> 32) as u16, (t >> 48) as u16]
+        [
+            t as u16,
+            (t >> 16) as u16,
+            (t >> 32) as u16,
+            (t >> 48) as u16,
+        ]
     };
     for (lo, hi) in boxes {
         let dx = _mm256_sub_ps(_mm256_blend_ps::<0xAA>(all(lo.x), all(hi.x)), pos[0]);
         let dy = _mm256_sub_ps(_mm256_blend_ps::<0xCC>(all(lo.y), all(hi.y)), pos[1]);
         let dz = _mm256_sub_ps(_mm256_blend_ps::<0xF0>(all(lo.z), all(hi.z)), pos[2]);
-        let dot = |a: &[__m256; 3]| _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(dx, a[0]), _mm256_mul_ps(dy, a[1])), _mm256_mul_ps(dz, a[2]));
+        let dot = |a: &[__m256; 3]| {
+            _mm256_add_ps(
+                _mm256_add_ps(_mm256_mul_ps(dx, a[0]), _mm256_mul_ps(dy, a[1])),
+                _mm256_mul_ps(dz, a[2]),
+            )
+        };
         let z = dot(&f);
         let q = _mm_min_ps(_mm256_castps256_ps128(z), _mm256_extractf128_ps::<1>(z));
         let q = _mm_min_ps(q, _mm_movehl_ps(q, q));
@@ -59,7 +78,13 @@ pub unsafe fn box_rects(v: &View, boxes: impl Iterator<Item = (Vec3, Vec3)>, out
         if nearest < NEAR {
             // Around the camera: everywhere, and in front of everything.
             let [_, tx1, _, ty1] = tiles(last);
-            out.push(BoxRect { nearest: f32::INFINITY, tx0: 0, tx1, ty0: 0, ty1 });
+            out.push(BoxRect {
+                nearest: f32::INFINITY,
+                tx0: 0,
+                tx1,
+                ty0: 0,
+                ty1,
+            });
             continue;
         }
         let k = _mm256_div_ps(fpx, z);
@@ -68,12 +93,30 @@ pub unsafe fn box_rects(v: &View, boxes: impl Iterator<Item = (Vec3, Vec3)>, out
         // Least and greatest of x and y, both at once.
         let (a, b) = (_mm256_unpacklo_ps(sx, sy), _mm256_unpackhi_ps(sx, sy));
         let (least, most) = (_mm256_min_ps(a, b), _mm256_max_ps(a, b));
-        let least = _mm_min_ps(_mm256_castps256_ps128(least), _mm256_extractf128_ps::<1>(least));
-        let most = _mm_max_ps(_mm256_castps256_ps128(most), _mm256_extractf128_ps::<1>(most));
-        let (least, most) = (_mm_min_ps(least, _mm_movehl_ps(least, least)), _mm_max_ps(most, _mm_movehl_ps(most, most)));
+        let least = _mm_min_ps(
+            _mm256_castps256_ps128(least),
+            _mm256_extractf128_ps::<1>(least),
+        );
+        let most = _mm_max_ps(
+            _mm256_castps256_ps128(most),
+            _mm256_extractf128_ps::<1>(most),
+        );
+        let (least, most) = (
+            _mm_min_ps(least, _mm_movehl_ps(least, least)),
+            _mm_max_ps(most, _mm_movehl_ps(most, most)),
+        );
         // A pixel and 0.1% of margin for rounding.
-        let [tx0, tx1, ty0, ty1] = tiles(_mm_add_ps(_mm_unpacklo_ps(least, most), _mm_setr_ps(-1.0, 1.0, -1.0, 1.0)));
-        out.push(BoxRect { nearest: 1.001 / nearest, tx0, tx1, ty0, ty1 });
+        let [tx0, tx1, ty0, ty1] = tiles(_mm_add_ps(
+            _mm_unpacklo_ps(least, most),
+            _mm_setr_ps(-1.0, 1.0, -1.0, 1.0),
+        ));
+        out.push(BoxRect {
+            nearest: 1.001 / nearest,
+            tx0,
+            tx1,
+            ty0,
+            ty1,
+        });
     }
 }
 
@@ -126,10 +169,21 @@ mod tests {
         }
         let mut near = 0;
         for k in 0..60 {
-            let cam = Camera { pos: Vec3::new(3.0, 60.0 + k as f32, 5.0), yaw: k as f32 * 0.5, pitch: (k % 7) as f32 * 0.3 - 0.9, fov_y: 1.2 };
+            let cam = Camera {
+                pos: Vec3::new(3.0, 60.0 + k as f32, 5.0),
+                yaw: k as f32 * 0.5,
+                pitch: (k % 7) as f32 * 0.3 - 0.9,
+                fov_y: 1.2,
+            };
             let v = View::new(&cam, 333, 187);
             let boxes: Vec<(Vec3, Vec3)> = (0..216)
-                .map(|i| Vec3::new((i % 6 - 3) as f32, (i / 6 % 6 + 1) as f32, (i / 36 - 3) as f32) * 16.0)
+                .map(|i| {
+                    Vec3::new(
+                        (i % 6 - 3) as f32,
+                        (i / 6 % 6 + 1) as f32,
+                        (i / 36 - 3) as f32,
+                    ) * 16.0
+                })
                 .map(|min| (min, min + Vec3::new(16.0, 16.0, 16.0)))
                 .collect();
             let mut rects = Vec::new();
@@ -140,14 +194,23 @@ mod tests {
                 near += (r.nearest == f32::INFINITY) as usize;
                 for i in 0..125 {
                     let t = Vec3::new((i % 5) as f32, (i / 5 % 5) as f32, (i / 25) as f32) * 0.25;
-                    let d = Vec3::new(lo.x + (hi.x - lo.x) * t.x, lo.y + (hi.y - lo.y) * t.y, lo.z + (hi.z - lo.z) * t.z) - v.pos;
+                    let d = Vec3::new(
+                        lo.x + (hi.x - lo.x) * t.x,
+                        lo.y + (hi.y - lo.y) * t.y,
+                        lo.z + (hi.z - lo.z) * t.z,
+                    ) - v.pos;
                     let z = d.dot(v.f);
                     let (x, y) = (v.cx + d.dot(v.r) * v.fpx / z, v.cy - d.dot(v.u) * v.fpx / z);
                     if z < NEAR || x < 0.0 || y < 0.0 || x >= v.w || y >= v.h {
                         continue;
                     }
                     let (tx, ty) = (x as u16 / 8, y as u16 / 8);
-                    assert!(1.0 / z <= r.nearest && (r.tx0..=r.tx1).contains(&tx) && (r.ty0..=r.ty1).contains(&ty), "{lo:?} {r:?}");
+                    assert!(
+                        1.0 / z <= r.nearest
+                            && (r.tx0..=r.tx1).contains(&tx)
+                            && (r.ty0..=r.ty1).contains(&ty),
+                        "{lo:?} {r:?}"
+                    );
                 }
             }
         }

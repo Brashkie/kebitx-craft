@@ -56,7 +56,10 @@ pub fn parse_display(s: &str) -> Option<(&str, u32)> {
     let (host, rest) = s.rsplit_once(':')?;
     let num: u32 = rest.split('.').next()?.parse().ok()?;
     let host = host.strip_prefix("tcp/").unwrap_or(host);
-    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     // Remote display N listens on TCP port 6000 + N.
     (num <= 59_535).then_some((if host == "unix" { "" } else { host }, num))
 }
@@ -95,7 +98,11 @@ pub fn find_cookie(file: &[u8], display: u32, at: (u16, &[u8])) -> Option<Vec<u8
 
 /// First message to the server: byte order, protocol 11.0, authorisation.
 pub fn connect_request(cookie: Option<&[u8]>) -> Vec<u8> {
-    let name: &[u8] = if cookie.is_some() { b"MIT-MAGIC-COOKIE-1" } else { b"" };
+    let name: &[u8] = if cookie.is_some() {
+        b"MIT-MAGIC-COOKIE-1"
+    } else {
+        b""
+    };
     let data = cookie.unwrap_or(b"");
     let mut r = vec![b'l', 0];
     for v in [11u16, 0, name.len() as u16, data.len() as u16, 0] {
@@ -151,7 +158,13 @@ impl Pixels {
     /// for the colours in between, and skies show no bands.
     pub fn pack(&self, y: usize, row: &[u32], out: &mut Vec<u8>) {
         const BAYER: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-        let mut p = Pack { right: [0; 3], left: [0; 3], mask: self.masks, dither: [0; 8], bytes: self.bytes as u32 };
+        let mut p = Pack {
+            right: [0; 3],
+            left: [0; 3],
+            mask: self.masks,
+            dither: [0; 8],
+            bytes: self.bytes as u32,
+        };
         for (c, &m) in self.masks.iter().enumerate() {
             // The top bit of the channel: from `from` to `to`.
             let (n, from, to) = (m.count_ones(), 24 - 8 * c as u32, 32 - m.leading_zeros());
@@ -190,7 +203,10 @@ pub fn parse_setup(b: &[u8]) -> Result<Setup, String> {
     let root = u32_at(screen, 0).ok_or_else(short)?;
     let visual = u32_at(screen, 32).ok_or_else(short)?;
     let (depth, ndepths) = (screen[38], screen[39]);
-    let format = b[fmt..scr].chunks_exact(8).find(|f| f[0] == depth).ok_or("the X11 screen has no pixel format")?;
+    let format = b[fmt..scr]
+        .chunks_exact(8)
+        .find(|f| f[0] == depth)
+        .ok_or("the X11 screen has no pixel format")?;
     let (bpp, pad) = (format[1], format[2] as usize / 8);
     if !matches!(bpp, 8 | 16 | 24 | 32) || !matches!(pad, 1 | 2 | 4) {
         return Err(format!("X11 screen with {bpp} bits per pixel"));
@@ -212,8 +228,16 @@ pub fn parse_setup(b: &[u8]) -> Result<Setup, String> {
     // can be written; 4 true colour and 5 direct colour have channels.
     let (indexed, masks) = match found {
         Some((2 | 3, _)) if bpp == 8 && depth == 8 => (true, RGB332),
-        Some((4 | 5, m)) if m.iter().all(|&m| m != 0 && (m >> m.trailing_zeros()).wrapping_add(1).is_power_of_two()) => (false, m),
-        _ => return Err("the X11 screen has neither RGB pixels nor a palette of 256 colours".into()),
+        Some((4 | 5, m))
+            if m.iter().all(|&m| {
+                m != 0 && (m >> m.trailing_zeros()).wrapping_add(1).is_power_of_two()
+            }) =>
+        {
+            (false, m)
+        }
+        _ => {
+            return Err("the X11 screen has neither RGB pixels nor a palette of 256 colours".into());
+        }
     };
     Ok(Setup {
         id_base: u32_at(b, 4).ok_or_else(short)?,
@@ -224,7 +248,12 @@ pub fn parse_setup(b: &[u8]) -> Result<Setup, String> {
         depth,
         visual,
         indexed,
-        pixels: Pixels { bytes: bpp as usize / 8, pad, big_endian: b[22] != 0, masks },
+        pixels: Pixels {
+            bytes: bpp as usize / 8,
+            pad,
+            big_endian: b[22] != 0,
+            masks,
+        },
     })
 }
 
@@ -256,15 +285,30 @@ pub struct Mods {
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    Key { code: u8, down: bool, mods: Mods },
-    Button { button: u8, down: bool, x: i32, y: i32 },
-    Motion { x: i32, y: i32 },
+    Key {
+        code: u8,
+        down: bool,
+        mods: Mods,
+    },
+    Button {
+        button: u8,
+        down: bool,
+        x: i32,
+        y: i32,
+    },
+    Motion {
+        x: i32,
+        y: i32,
+    },
     Focus(bool),
     Resize(i32, i32),
     /// ClientMessage: the window manager asks to close (atom to compare).
     Message(u32),
     Destroyed,
-    Error { code: u8, opcode: u8 },
+    Error {
+        code: u8,
+        opcode: u8,
+    },
     Other,
 }
 
@@ -274,7 +318,11 @@ pub fn packet_len(b: &[u8]) -> Option<usize> {
     if b.len() < 32 {
         return None;
     }
-    let extra = if matches!(b[0] & 0x7F, 1 | 35) { u32_at(b, 4)? as usize * 4 } else { 0 };
+    let extra = if matches!(b[0] & 0x7F, 1 | 35) {
+        u32_at(b, 4)? as usize * 4
+    } else {
+        0
+    };
     Some(32 + extra)
 }
 
@@ -284,13 +332,33 @@ pub fn parse_event(b: &[u8; 32]) -> Event {
     let state = u16::from_le_bytes([b[28], b[29]]);
     let code = b[0] & 0x7F; // the top bit marks events sent by other clients
     match code {
-        0 => Event::Error { code: b[1], opcode: b[10] },
+        0 => Event::Error {
+            code: b[1],
+            opcode: b[10],
+        },
         2 | 3 => {
-            let mods = Mods { shift: state & 1 != 0, caps: state & 2 != 0, altgr: state & 0x80 != 0, second: state & 0x2000 != 0 };
-            Event::Key { code: b[1], down: code == 2, mods }
+            let mods = Mods {
+                shift: state & 1 != 0,
+                caps: state & 2 != 0,
+                altgr: state & 0x80 != 0,
+                second: state & 0x2000 != 0,
+            };
+            Event::Key {
+                code: b[1],
+                down: code == 2,
+                mods,
+            }
         }
-        4 | 5 => Event::Button { button: b[1], down: code == 4, x: i16_at(24), y: i16_at(26) },
-        6 => Event::Motion { x: i16_at(24), y: i16_at(26) },
+        4 | 5 => Event::Button {
+            button: b[1],
+            down: code == 4,
+            x: i16_at(24),
+            y: i16_at(26),
+        },
+        6 => Event::Motion {
+            x: i16_at(24),
+            y: i16_at(26),
+        },
         // Focus changes caused by grabs (modes 1 and 2) are temporary, and
         // detail 5 only says the pointer is over the window.
         9 | 10 if !matches!(b[8], 1 | 2) && b[1] != 5 => Event::Focus(code == 9),
@@ -358,13 +426,21 @@ pub struct Composer(Option<usize>);
 impl Composer {
     /// The characters a key press adds to the text.
     pub fn press(&mut self, sym: u32) -> Vec<char> {
-        if let Some(d) = sym.checked_sub(0xFE50).map(|d| d as usize).filter(|&d| d < DEAD.len()) {
+        if let Some(d) = sym
+            .checked_sub(0xFE50)
+            .map(|d| d as usize)
+            .filter(|&d| d < DEAD.len())
+        {
             // Two accents in a row: the first one stays as it is.
             return self.0.replace(d).map(|d| DEAD[d].0).into_iter().collect();
         }
         // Keys that type nothing (Shift...) leave the accent waiting.
-        let Some(c) = keysym_to_char(sym) else { return Vec::new() };
-        let Some((accent, pairs)) = self.0.take().map(|d| DEAD[d]) else { return vec![c] };
+        let Some(c) = keysym_to_char(sym) else {
+            return Vec::new();
+        };
+        let Some((accent, pairs)) = self.0.take().map(|d| DEAD[d]) else {
+            return vec![c];
+        };
         let mut it = pairs.chars();
         while let (Some(letter), Some(composed)) = (it.next(), it.next()) {
             if letter == c {
@@ -382,7 +458,12 @@ impl Composer {
 /// Keysym of a key press. The server lists for every key: layout 1 (plain,
 /// shifted), layout 2 (the same), and what AltGr gives in layouts 1 and 2.
 pub fn pick_keysym(syms: &[u32], m: Mods) -> u32 {
-    let pair = |i: usize| (syms.get(i).copied().unwrap_or(0), syms.get(i + 1).copied().unwrap_or(0));
+    let pair = |i: usize| {
+        (
+            syms.get(i).copied().unwrap_or(0),
+            syms.get(i + 1).copied().unwrap_or(0),
+        )
+    };
     let base = if m.second && pair(2) != (0, 0) { 2 } else { 0 };
     let (plain, shifted) = match pair(base + 4) {
         alt if m.altgr && alt.0 != 0 => alt,
@@ -409,11 +490,22 @@ mod tests {
     #[test]
     fn requests_are_padded_and_measured() {
         // MapWindow: opcode 8, length 2, window.
-        assert_eq!(Req::new(8, 0).u32(0x0102_0304).done(), [8, 0, 2, 0, 4, 3, 2, 1]);
+        assert_eq!(
+            Req::new(8, 0).u32(0x0102_0304).done(),
+            [8, 0, 2, 0, 4, 3, 2, 1]
+        );
         // InternAtom "abcde": name padded to 8 bytes.
         let r = Req::new(16, 0).u16(5).u16(0).bytes(b"abcde").done();
-        assert_eq!(r, [16, 0, 4, 0, 5, 0, 0, 0, b'a', b'b', b'c', b'd', b'e', 0, 0, 0]);
-        assert_eq!(Req::new(101, 0).u8(8).u8(248).u16(0).done(), [101, 0, 2, 0, 8, 248, 0, 0]);
+        assert_eq!(
+            r,
+            [
+                16, 0, 4, 0, 5, 0, 0, 0, b'a', b'b', b'c', b'd', b'e', 0, 0, 0
+            ]
+        );
+        assert_eq!(
+            Req::new(101, 0).u8(8).u8(248).u16(0).done(),
+            [101, 0, 2, 0, 8, 248, 0, 0]
+        );
     }
 
     #[test]
@@ -433,12 +525,22 @@ mod tests {
                 f.extend_from_slice(x);
             }
         }
-        assert_eq!(find_cookie(&f, 0, (LOCAL, b"pc")).as_deref(), Some(&b"right"[..]));
+        assert_eq!(
+            find_cookie(&f, 0, (LOCAL, b"pc")).as_deref(),
+            Some(&b"right"[..])
+        );
         assert_eq!(find_cookie(&f, 1, (LOCAL, b"pc")), None);
         assert_eq!(find_cookie(&f, 0, (INET, b"pc")), None);
         assert_eq!(find_cookie(&f, 0, (INET6, b"pc")), None);
-        assert_eq!(find_cookie(&f[..f.len() - 2], 0, (LOCAL, b"pc")), None, "truncated");
-        assert_eq!(connect_request(None), [b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            find_cookie(&f[..f.len() - 2], 0, (LOCAL, b"pc")),
+            None,
+            "truncated"
+        );
+        assert_eq!(
+            connect_request(None),
+            [b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         assert_eq!(connect_request(Some(&[7; 16])).len(), 12 + 20 + 16);
     }
 
@@ -467,7 +569,12 @@ mod tests {
     fn setup_reply() {
         const RGB: [u32; 3] = [0xFF_0000, 0xFF00, 0xFF];
         let full = setup_bytes(24, 32, 4, RGB);
-        let pixels = Pixels { bytes: 4, pad: 4, big_endian: false, masks: RGB };
+        let pixels = Pixels {
+            bytes: 4,
+            pad: 4,
+            big_endian: false,
+            masks: RGB,
+        };
         let want = Setup {
             id_base: 0x20_0000,
             max_request: 262_140,
@@ -489,26 +596,59 @@ mod tests {
             (s.indexed, out)
         };
         // 16 bits: RRRRRGGGGGGBBBBB, rows padded to 4 bytes.
-        let p565 = packed(16, 16, 4, [0xF800, 0x7E0, 0x1F], &[0xFF_0000, 0x00_FF00, 0x80_80FF]).1;
+        let p565 = packed(
+            16,
+            16,
+            4,
+            [0xF800, 0x7E0, 0x1F],
+            &[0xFF_0000, 0x00_FF00, 0x80_80FF],
+        )
+        .1;
         assert_eq!(p565, [0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x84, 0, 0]);
         // Dithering: a grey between two levels becomes a mix of both.
-        let p565 = Pixels { bytes: 2, masks: [0xF800, 0x7E0, 0x1F], ..pixels };
+        let p565 = Pixels {
+            bytes: 2,
+            masks: [0xF800, 0x7E0, 0x1F],
+            ..pixels
+        };
         let mut out = Vec::new();
         (0..4).for_each(|y| p565.pack(y, &[0x0000_0004; 4], &mut out));
-        assert_eq!(out.iter().map(|&b| b as u32).sum::<u32>(), 8, "half of 16 pixels");
+        assert_eq!(
+            out.iter().map(|&b| b as u32).sum::<u32>(),
+            8,
+            "half of 16 pixels"
+        );
         // 10 bits per channel, blue first.
         let deep = packed(30, 32, 4, [0x3FF, 0xF_FC00, 0x3FF0_0000], &[0xFF_0080]).1;
         assert_eq!(deep, (0x3FCu32 | 0x200 << 20).to_le_bytes());
-        assert_eq!(packed(24, 24, 4, RGB, &[0x11_2233]).1, [0x33, 0x22, 0x11, 0]);
-        assert_eq!(packed(8, 8, 3, [0; 3], &[0xFF_FFFF, 0xFF, 0]), (true, vec![255, 3, 0, 0]));
-        let swapped = Pixels { big_endian: true, ..pixels };
+        assert_eq!(
+            packed(24, 24, 4, RGB, &[0x11_2233]).1,
+            [0x33, 0x22, 0x11, 0]
+        );
+        assert_eq!(
+            packed(8, 8, 3, [0; 3], &[0xFF_FFFF, 0xFF, 0]),
+            (true, vec![255, 3, 0, 0])
+        );
+        let swapped = Pixels {
+            big_endian: true,
+            ..pixels
+        };
         let mut out = Vec::new();
         swapped.pack(0, &[0x11_2233], &mut out);
         assert_eq!(out, [0, 0x11, 0x22, 0x33]);
         assert_eq!(palette().len(), 256 * 12);
-        assert_eq!(palette()[255 * 12..], [255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 7, 0]);
-        assert!(parse_setup(&setup_bytes(4, 4, 3, [0; 3])).is_err(), "16 colours");
-        assert!(parse_setup(&setup_bytes(24, 32, 4, [0; 3])).is_err(), "no channels");
+        assert_eq!(
+            palette()[255 * 12..],
+            [255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 7, 0]
+        );
+        assert!(
+            parse_setup(&setup_bytes(4, 4, 3, [0; 3])).is_err(),
+            "16 colours"
+        );
+        assert!(
+            parse_setup(&setup_bytes(24, 32, 4, [0; 3])).is_err(),
+            "no channels"
+        );
         for n in 0..full.len() {
             assert!(parse_setup(&full[..n]).is_err(), "truncated at {n}");
         }
@@ -518,7 +658,17 @@ mod tests {
     fn events() {
         let mut b = [0u8; 32];
         (b[0], b[1], b[28]) = (2, 25, 1);
-        assert_eq!(parse_event(&b), Event::Key { code: 25, down: true, mods: Mods { shift: true, ..Mods::default() } });
+        assert_eq!(
+            parse_event(&b),
+            Event::Key {
+                code: 25,
+                down: true,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                }
+            }
+        );
         b[0] = 6;
         b[24..28].copy_from_slice(&[0x2C, 1, 0xFF, 0xFF]);
         assert_eq!(parse_event(&b), Event::Motion { x: 300, y: -1 });
@@ -540,18 +690,55 @@ mod tests {
     fn keyboard() {
         assert_eq!(keysym_to_vk(0x77), Some(keys::key(b'W')));
         assert_eq!(keysym_to_vk(0xFF53), Some(keys::RIGHT));
-        let typed = |p, s, shift, caps| keysym_to_char(pick_keysym(&[p, s], Mods { shift, caps, ..Mods::default() }));
+        let typed = |p, s, shift, caps| {
+            keysym_to_char(pick_keysym(
+                &[p, s],
+                Mods {
+                    shift,
+                    caps,
+                    ..Mods::default()
+                },
+            ))
+        };
         assert_eq!(typed(0x61, 0x41, true, false), Some('A'));
         assert_eq!(typed(0x61, 0x41, true, true), Some('a'));
         assert_eq!(typed(0xF1, 0, true, false), Some('Ñ'));
-        assert_eq!(typed(0x31, 0x21, false, true), Some('1'), "caps lock leaves digits alone");
+        assert_eq!(
+            typed(0x31, 0x21, false, true),
+            Some('1'),
+            "caps lock leaves digits alone"
+        );
         assert_eq!(typed(0xFF0D, 0, false, false), Some('\r'));
         // The 2 of a Spanish keyboard, with a Russian second layout.
         let two = [0x32, 0x22, 0x0100_0432, 0x0100_0412, 0x40, 0xB2];
         let m = Mods::default();
-        assert_eq!(pick_keysym(&two, Mods { altgr: true, ..m }), 0x40, "AltGr+2 = @");
-        assert_eq!(pick_keysym(&two, Mods { second: true, shift: true, ..m }), 0x0100_0412);
-        assert_eq!(pick_keysym(&two[..2], Mods { altgr: true, second: true, ..m }), 0x32);
+        assert_eq!(
+            pick_keysym(&two, Mods { altgr: true, ..m }),
+            0x40,
+            "AltGr+2 = @"
+        );
+        assert_eq!(
+            pick_keysym(
+                &two,
+                Mods {
+                    second: true,
+                    shift: true,
+                    ..m
+                }
+            ),
+            0x0100_0412
+        );
+        assert_eq!(
+            pick_keysym(
+                &two[..2],
+                Mods {
+                    altgr: true,
+                    second: true,
+                    ..m
+                }
+            ),
+            0x32
+        );
     }
 
     #[test]
@@ -561,10 +748,20 @@ mod tests {
             let mut c = Composer::default();
             syms.iter().flat_map(|&s| c.press(s)).collect::<String>()
         };
-        assert_eq!(typed(&[acute, 0x61, diaeresis, 0x75, acute, 0xFFE1, 0x45]), "áüÉ");
+        assert_eq!(
+            typed(&[acute, 0x61, diaeresis, 0x75, acute, 0xFFE1, 0x45]),
+            "áüÉ"
+        );
         assert_eq!(typed(&[tilde, 0x6E, 0x6E, grave, 0x6F]), "ñnò");
-        assert_eq!(typed(&[acute, 0x20, acute, acute, 0x69, acute, 0x78]), "´´í´x");
-        assert_eq!(typed(&[acute, 0xFF08, 0x61]), "\u{8}a", "Backspace drops the accent");
+        assert_eq!(
+            typed(&[acute, 0x20, acute, acute, 0x69, acute, 0x78]),
+            "´´í´x"
+        );
+        assert_eq!(
+            typed(&[acute, 0xFF08, 0x61]),
+            "\u{8}a",
+            "Backspace drops the accent"
+        );
         assert!(DEAD.iter().all(|(_, pairs)| pairs.chars().count() % 2 == 0));
     }
 }

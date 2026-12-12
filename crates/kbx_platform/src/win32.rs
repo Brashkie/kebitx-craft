@@ -115,11 +115,18 @@ struct PROCESS_MEMORY_COUNTERS {
 unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     fn GetCurrentProcess() -> HANDLE;
-    fn K32GetProcessMemoryInfo(process: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS, cb: u32) -> i32;
+    fn K32GetProcessMemoryInfo(
+        process: HANDLE,
+        counters: *mut PROCESS_MEMORY_COUNTERS,
+        cb: u32,
+    ) -> i32;
 }
 
 pub fn process_memory() -> Option<MemoryInfo> {
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
     (ok != 0).then_some(MemoryInfo {
         working_set: c.WorkingSetSize,
@@ -234,7 +241,12 @@ impl Window {
             }
 
             let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-            let mut r = RECT { left: 0, top: 0, right: width, bottom: height };
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
             AdjustWindowRect(&mut r, style, 0);
 
             let title_w = wide(title);
@@ -258,7 +270,12 @@ impl Window {
             // CS_OWNDC: the DC stays valid for the lifetime of the window.
             let hdc = GetDC(hwnd);
             SetStretchBltMode(hdc, COLORONCOLOR);
-            Ok(Window { hwnd, hdc, mouse_captured: false, chars: Vec::new() })
+            Ok(Window {
+                hwnd,
+                hdc,
+                mouse_captured: false,
+                chars: Vec::new(),
+            })
         }
     }
 
@@ -333,7 +350,12 @@ impl Window {
             ClientToScreen(self.hwnd, &mut tl);
             ClientToScreen(self.hwnd, &mut br);
         }
-        RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
+        RECT {
+            left: tl.x,
+            top: tl.y,
+            right: br.x,
+            bottom: br.y,
+        }
     }
 
     pub fn mouse_captured(&self) -> bool {

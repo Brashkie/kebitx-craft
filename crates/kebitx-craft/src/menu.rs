@@ -21,7 +21,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { distance: 8, clouds: true, grading: true, vivid: false, volume: 8, sensitivity: 5 }
+        Settings {
+            distance: 8,
+            clouds: true,
+            grading: true,
+            vivid: false,
+            volume: 8,
+            sensitivity: 5,
+        }
     }
 }
 
@@ -31,7 +38,9 @@ impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
         for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let (k, v) = (k.trim(), v.trim());
             let flag = |v: &str| matches!(v, "true" | "on" | "1");
             match k {
@@ -40,7 +49,9 @@ impl Settings {
                 "grading" => s.grading = flag(v),
                 "vivid" => s.vivid = flag(v),
                 "volume" => s.volume = v.parse().map_or(s.volume, |x: u8| x.min(10)),
-                "sensitivity" => s.sensitivity = v.parse().map_or(s.sensitivity, |x: u8| x.clamp(1, 10)),
+                "sensitivity" => {
+                    s.sensitivity = v.parse().map_or(s.sensitivity, |x: u8| x.clamp(1, 10))
+                }
                 _ => {}
             }
         }
@@ -55,7 +66,9 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        std::fs::read_to_string(SETTINGS_FILE).map(|t| Settings::parse(&t)).unwrap_or_default()
+        std::fs::read_to_string(SETTINGS_FILE)
+            .map(|t| Settings::parse(&t))
+            .unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -82,7 +95,16 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 8] = [Item::Resume, Item::Distance, Item::Vivid, Item::Clouds, Item::Grading, Item::Volume, Item::Sensitivity, Item::Quit];
+const ITEMS: [Item; 8] = [
+    Item::Resume,
+    Item::Distance,
+    Item::Vivid,
+    Item::Clouds,
+    Item::Grading,
+    Item::Volume,
+    Item::Sensitivity,
+    Item::Quit,
+];
 
 /// One frame of menu input.
 #[derive(Default)]
@@ -125,7 +147,13 @@ fn layout(w: i32, h: i32) -> Layout {
     let row = 14 * s;
     let bw = (w * 5 / 8).min(w - 16);
     let total = row * ITEMS.len() as i32;
-    Layout { x: (w - bw) / 2, y0: (h - total) / 2 + 10 * s, w: bw, row, s }
+    Layout {
+        x: (w - bw) / 2,
+        y0: (h - total) / 2 + 10 * s,
+        w: bw,
+        row,
+        s,
+    }
 }
 
 impl Menu {
@@ -163,14 +191,19 @@ impl Menu {
             Item::Resume | Item::Quit => return MenuAction::None,
             _ if step == 0 => return MenuAction::None,
             Item::Distance => {
-                let i = DISTANCES.iter().position(|&d| d >= st.distance).unwrap_or(DISTANCES.len() - 1) as i32;
+                let i = DISTANCES
+                    .iter()
+                    .position(|&d| d >= st.distance)
+                    .unwrap_or(DISTANCES.len() - 1) as i32;
                 st.distance = DISTANCES[(i + step).rem_euclid(DISTANCES.len() as i32) as usize];
             }
             Item::Vivid => st.vivid = !st.vivid,
             Item::Clouds => st.clouds = !st.clouds,
             Item::Grading => st.grading = !st.grading,
             Item::Volume => st.volume = (st.volume as i32 + step).rem_euclid(11) as u8,
-            Item::Sensitivity => st.sensitivity = ((st.sensitivity as i32 - 1 + step).rem_euclid(10) + 1) as u8,
+            Item::Sensitivity => {
+                st.sensitivity = ((st.sensitivity as i32 - 1 + step).rem_euclid(10) + 1) as u8
+            }
         }
         MenuAction::Changed
     }
@@ -179,8 +212,18 @@ impl Menu {
         let (w, h) = (c.w as i32, c.h as i32);
         let l = layout(w, h);
         c.shade(0, 0, w, h, 150);
-        let title = if online { "MENU  (ONLINE: THE GAME KEEPS RUNNING)" } else { "PAUSED" };
-        c.text((w - text_width(title, l.s)) / 2, l.y0 - 22 * l.s, l.s, 0xF0D060, title);
+        let title = if online {
+            "MENU  (ONLINE: THE GAME KEEPS RUNNING)"
+        } else {
+            "PAUSED"
+        };
+        c.text(
+            (w - text_width(title, l.s)) / 2,
+            l.y0 - 22 * l.s,
+            l.s,
+            0xF0D060,
+            title,
+        );
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
         for (i, item) in ITEMS.iter().enumerate() {
             let y = l.y0 + i as i32 * l.row;
@@ -191,25 +234,49 @@ impl Menu {
             }
             let (label, value) = match item {
                 Item::Resume => ("RESUME".to_string(), String::new()),
-                Item::Distance => ("VIEW DISTANCE".into(), format!("< {} CHUNKS >", st.distance)),
+                Item::Distance => (
+                    "VIEW DISTANCE".into(),
+                    format!("< {} CHUNKS >", st.distance),
+                ),
                 Item::Vivid => ("VIVID VISUALS".into(), format!("< {} >", onoff(st.vivid))),
                 Item::Clouds => ("CLOUDS".into(), format!("< {} >", onoff(st.clouds))),
                 Item::Grading => ("COLOR GRADING".into(), format!("< {} >", onoff(st.grading))),
                 Item::Volume => ("VOLUME".into(), format!("< {}% >", st.volume as u32 * 10)),
-                Item::Sensitivity => ("MOUSE SENSITIVITY".into(), format!("< {} >", st.sensitivity)),
+                Item::Sensitivity => (
+                    "MOUSE SENSITIVITY".into(),
+                    format!("< {} >", st.sensitivity),
+                ),
                 Item::Quit => ("SAVE AND QUIT".to_string(), String::new()),
             };
             let color = if sel { 0xFFFFFF } else { 0xC8C8C8 };
             let ty = y + (l.row - 2 * l.s - 7 * l.s) / 2;
             if value.is_empty() {
-                c.text(l.x + (l.w - text_width(&label, l.s)) / 2, ty, l.s, color, &label);
+                c.text(
+                    l.x + (l.w - text_width(&label, l.s)) / 2,
+                    ty,
+                    l.s,
+                    color,
+                    &label,
+                );
             } else {
                 c.text(l.x + 6 * l.s, ty, l.s, color, &label);
-                c.text(l.x + l.w - 6 * l.s - text_width(&value, l.s), ty, l.s, color, &value);
+                c.text(
+                    l.x + l.w - 6 * l.s - text_width(&value, l.s),
+                    ty,
+                    l.s,
+                    color,
+                    &value,
+                );
             }
         }
         let help = "ARROWS / MOUSE  -  ENTER OR CLICK  -  ESC RESUMES";
-        c.text((w - text_width(help, 1)) / 2, l.y0 + ITEMS.len() as i32 * l.row + 8 * l.s, 1, 0xA0A0A0, help);
+        c.text(
+            (w - text_width(help, 1)) / 2,
+            l.y0 + ITEMS.len() as i32 * l.row + 8 * l.s,
+            1,
+            0xA0A0A0,
+            help,
+        );
     }
 }
 
@@ -219,10 +286,27 @@ mod tests {
 
     #[test]
     fn settings_roundtrip_and_tolerate_garbage() {
-        let s = Settings { distance: 16, clouds: false, grading: true, vivid: true, volume: 3, sensitivity: 9 };
+        let s = Settings {
+            distance: 16,
+            clouds: false,
+            grading: true,
+            vivid: true,
+            volume: 3,
+            sensitivity: 9,
+        };
         assert_eq!(Settings::parse(&s.to_text()), s);
-        let odd = Settings::parse("distance = 999\nvolume=abc\nnonsense\n=\nclouds = off\nsensitivity = 0");
-        assert_eq!(odd, Settings { distance: 32, clouds: false, sensitivity: 1, ..Settings::default() });
+        let odd = Settings::parse(
+            "distance = 999\nvolume=abc\nnonsense\n=\nclouds = off\nsensitivity = 0",
+        );
+        assert_eq!(
+            odd,
+            Settings {
+                distance: 32,
+                clouds: false,
+                sensitivity: 1,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
@@ -235,9 +319,15 @@ mod tests {
             f(&mut i);
             i
         };
-        assert_eq!(m.handle(&press(|i| i.enter = true), &mut st, fb), MenuAction::Resume);
+        assert_eq!(
+            m.handle(&press(|i| i.enter = true), &mut st, fb),
+            MenuAction::Resume
+        );
         m.handle(&press(|i| i.down = true), &mut st, fb); // view distance
-        assert_eq!(m.handle(&press(|i| i.right = true), &mut st, fb), MenuAction::Changed);
+        assert_eq!(
+            m.handle(&press(|i| i.right = true), &mut st, fb),
+            MenuAction::Changed
+        );
         assert_eq!(st.distance, 10);
         m.handle(&press(|i| i.left = true), &mut st, fb);
         m.handle(&press(|i| i.left = true), &mut st, fb);
@@ -260,7 +350,10 @@ mod tests {
         m.handle(&press(|i| i.up = true), &mut st, fb);
         m.handle(&press(|i| i.up = true), &mut st, fb);
         m.handle(&press(|i| i.up = true), &mut st, fb); // wraps to quit
-        assert_eq!(m.handle(&press(|i| i.enter = true), &mut st, fb), MenuAction::Quit);
+        assert_eq!(
+            m.handle(&press(|i| i.enter = true), &mut st, fb),
+            MenuAction::Quit
+        );
     }
 
     #[test]
@@ -269,11 +362,21 @@ mod tests {
         let mut st = Settings::default();
         let l = layout(960, 540);
         let at = |i: i32| Some((l.x + 10, l.y0 + i * l.row + 3));
-        let click = |i: i32| MenuInput { cursor: at(i), click: true, ..MenuInput::default() };
-        assert_eq!(m.handle(&click(4), &mut st, (960, 540)), MenuAction::Changed);
+        let click = |i: i32| MenuInput {
+            cursor: at(i),
+            click: true,
+            ..MenuInput::default()
+        };
+        assert_eq!(
+            m.handle(&click(4), &mut st, (960, 540)),
+            MenuAction::Changed
+        );
         assert!(!st.grading);
         assert_eq!(m.handle(&click(7), &mut st, (960, 540)), MenuAction::Quit);
-        let hover = MenuInput { cursor: at(4), ..MenuInput::default() };
+        let hover = MenuInput {
+            cursor: at(4),
+            ..MenuInput::default()
+        };
         m.handle(&hover, &mut st, (960, 540));
         assert_eq!(m.sel, 4);
     }

@@ -48,7 +48,11 @@ fn downsample(src: &[u32], size: usize, dst: &mut [u32]) {
                     n += 1;
                 }
             }
-            dst[y * half + x] = if n >= 2 { ((r / n) << 16) | ((g / n) << 8) | (b / n) } else { TRANSPARENT };
+            dst[y * half + x] = if n >= 2 {
+                ((r / n) << 16) | ((g / n) << 8) | (b / n)
+            } else {
+                TRANSPARENT
+            };
         }
     }
 }
@@ -82,7 +86,9 @@ impl Textures {
                         t[y * TEX_SIZE + x] = match added {
                             _ if (block as usize) < BLOCK_COUNT => texel(block, slot, x, y),
                             Some(c) => c.faces[slot as usize][y * TEX_SIZE + x],
-                            None if custom::texture(block).is_some() => custom::texture(block).unwrap()[slot as usize][y * TEX_SIZE + x],
+                            None if custom::texture(block).is_some() => {
+                                custom::texture(block).unwrap()[slot as usize][y * TEX_SIZE + x]
+                            }
                             None => missing[y * TEX_SIZE + x],
                         };
                     }
@@ -112,8 +118,17 @@ impl Textures {
 
 /// The patterns an add-on may ask for by name, and how many colours each
 /// takes.
-pub const PATTERNS: [(&str, usize); 9] =
-    [("plain", 1), ("stone", 1), ("bricks", 2), ("tiles", 2), ("planks", 1), ("stripes", 2), ("checker", 2), ("ore", 2), ("crystal", 2)];
+pub const PATTERNS: [(&str, usize); 9] = [
+    ("plain", 1),
+    ("stone", 1),
+    ("bricks", 2),
+    ("tiles", 2),
+    ("planks", 1),
+    ("stripes", 2),
+    ("checker", 2),
+    ("ore", 2),
+    ("crystal", 2),
+];
 
 /// A texture from a pattern and its colours (0xRRGGBB).
 pub fn pattern(name: &str, colors: &[u32], seed: i32) -> Option<[u32; TEX_TEXELS]> {
@@ -121,7 +136,13 @@ pub fn pattern(name: &str, colors: &[u32], seed: i32) -> Option<[u32; TEX_TEXELS
     if colors.len() != count {
         return None;
     }
-    let rgb3 = |c: u32| ((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32);
+    let rgb3 = |c: u32| {
+        (
+            (c >> 16 & 255) as i32,
+            (c >> 8 & 255) as i32,
+            (c & 255) as i32,
+        )
+    };
     let (a, b) = (rgb3(colors[0]), rgb3(*colors.last()?));
     Some(std::array::from_fn(|i| {
         let (x, y) = (i % TEX_SIZE, i / TEX_SIZE);
@@ -131,24 +152,70 @@ pub fn pattern(name: &str, colors: &[u32], seed: i32) -> Option<[u32; TEX_TEXELS
             "plain" => add(a, g / 2),
             "stone" => {
                 let (d1, d2, id) = cells(x, y, 7, seed);
-                add(a, if d2 - d1 < 0.9 { -26 } else { (id as i32 % 3 - 1) * 9 } + g)
+                add(
+                    a,
+                    if d2 - d1 < 0.9 {
+                        -26
+                    } else {
+                        (id as i32 % 3 - 1) * 9
+                    } + g,
+                )
             }
             "bricks" => {
                 let shift = if y / 4 % 2 == 0 { 0 } else { 4 };
-                if y % 4 == 3 || (x + shift) % 8 == 7 { add(b, g) } else { add(a, g + ((x + shift) / 8 + y / 4 * 3) as i32 % 3 * 6) }
+                if y % 4 == 3 || (x + shift) % 8 == 7 {
+                    add(b, g)
+                } else {
+                    add(a, g + ((x + shift) / 8 + y / 4 * 3) as i32 % 3 * 6)
+                }
             }
-            "tiles" => if x % 8 == 7 || y % 8 == 7 { add(b, g) } else if x % 8 == 0 || y % 8 == 0 { add(a, 18 + g) } else { add(a, g) },
-            "planks" => add(a, if y % 4 == 3 { -34 } else { g + ((x as f32 * 0.7 + (y / 4) as f32 * 5.0).sin() * 9.0) as i32 }),
-            "stripes" => if x / 4 % 2 == 0 { add(a, g) } else { add(b, g) },
-            "checker" => if (x / 4 + y / 4) % 2 == 0 { add(a, g) } else { add(b, g) },
+            "tiles" => {
+                if x % 8 == 7 || y % 8 == 7 {
+                    add(b, g)
+                } else if x % 8 == 0 || y % 8 == 0 {
+                    add(a, 18 + g)
+                } else {
+                    add(a, g)
+                }
+            }
+            "planks" => add(
+                a,
+                if y % 4 == 3 {
+                    -34
+                } else {
+                    g + ((x as f32 * 0.7 + (y / 4) as f32 * 5.0).sin() * 9.0) as i32
+                },
+            ),
+            "stripes" => {
+                if x / 4 % 2 == 0 {
+                    add(a, g)
+                } else {
+                    add(b, g)
+                }
+            }
+            "checker" => {
+                if (x / 4 + y / 4) % 2 == 0 {
+                    add(a, g)
+                } else {
+                    add(b, g)
+                }
+            }
             "ore" => {
                 let (d1, _, id) = cells(x, y, 9, seed + 5);
-                if id % 2 == 0 && d1 < 2.1 { add(b, if d1 < 1.0 { 40 } else { g }) } else { add(a, soft + g) }
+                if id % 2 == 0 && d1 < 2.1 {
+                    add(b, if d1 < 1.0 { 40 } else { g })
+                } else {
+                    add(a, soft + g)
+                }
             }
             _ => {
                 // Facets: each a little lighter or darker, with bright edges.
                 let (d1, d2, id) = cells(x, y, 8, seed + 9);
-                if d2 - d1 < 0.8 { add(b, 30) } else { mix(a, b, (id % 4) as f32 * 0.22 + (1.0 - d1 / 8.0) * 0.2) }
+                if d2 - d1 < 0.8 {
+                    add(b, 30)
+                } else {
+                    mix(a, b, (id % 4) as f32 * 0.22 + (1.0 - d1 / 8.0) * 0.2)
+                }
             }
         })
     }))
@@ -182,7 +249,10 @@ fn vnoise(x: usize, y: usize, cells: usize, salt: i32) -> f32 {
     let (tx, ty) = (fx - x0, fy - y0);
     let (tx, ty) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
     let h = |i: f32, j: f32| {
-        let (i, j) = ((i as i32).rem_euclid(cells as i32), (j as i32).rem_euclid(cells as i32));
+        let (i, j) = (
+            (i as i32).rem_euclid(cells as i32),
+            (j as i32).rem_euclid(cells as i32),
+        );
         (hash3(i, j, salt, 0x7E11) & 0xFFFF) as f32 / 65535.0
     };
     let a = h(x0, y0) + (h(x0 + 1.0, y0) - h(x0, y0)) * tx;
@@ -202,8 +272,21 @@ fn cells(x: usize, y: usize, n: usize, salt: i32) -> (f32, f32, usize) {
     let (mut d1, mut d2, mut id) = (f32::MAX, f32::MAX, 0);
     for k in 0..n {
         let h = hash3(k as i32, 0, salt, 0xCE11);
-        let (fx, fy) = ((h & 0xFF) as f32 / 255.0 * 16.0, ((h >> 8) & 0xFF) as f32 / 255.0 * 16.0);
-        for (ox, oy) in [(-16.0, -16.0), (0.0, -16.0), (16.0, -16.0), (-16.0, 0.0), (0.0, 0.0), (16.0, 0.0), (-16.0, 16.0), (0.0, 16.0), (16.0, 16.0)] {
+        let (fx, fy) = (
+            (h & 0xFF) as f32 / 255.0 * 16.0,
+            ((h >> 8) & 0xFF) as f32 / 255.0 * 16.0,
+        );
+        for (ox, oy) in [
+            (-16.0, -16.0),
+            (0.0, -16.0),
+            (16.0, -16.0),
+            (-16.0, 0.0),
+            (0.0, 0.0),
+            (16.0, 0.0),
+            (-16.0, 16.0),
+            (0.0, 16.0),
+            (16.0, 16.0),
+        ] {
             let d = ((px - fx - ox).powi(2) + (py - fy - oy).powi(2)).sqrt();
             if d < d1 {
                 d2 = d1;
@@ -221,10 +304,17 @@ const SOIL: C = (128, 84, 58);
 const MOSS: C = (86, 146, 66);
 
 fn soil(x: usize, y: usize, s: i32) -> C {
-    let base = add(SOIL, ((vnoise(x, y, 4, s) - 0.5) * 22.0) as i32 + (grain(x, y, s) * 5.0) as i32);
+    let base = add(
+        SOIL,
+        ((vnoise(x, y, 4, s) - 0.5) * 22.0) as i32 + (grain(x, y, s) * 5.0) as i32,
+    );
     // Small round pebbles.
     let (d1, _, id) = cells(x, y, 6, s + 3);
-    if d1 < 1.1 && id % 2 == 0 { add(base, 22) } else { base }
+    if d1 < 1.1 && id % 2 == 0 {
+        add(base, 22)
+    } else {
+        base
+    }
 }
 
 fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
@@ -236,7 +326,10 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             let wave = (vnoise(x, 0, 2, s) * 3.0) as usize;
             let layer = ((y + wave) / 4) % 3;
             let base = [(116, 114, 128), (128, 126, 140), (108, 106, 120)][layer];
-            let mut c = add(base, ((vnoise(x, y, 4, s + 1) - 0.5) * 18.0) as i32 + (grain(x, y, s) * 4.0) as i32);
+            let mut c = add(
+                base,
+                ((vnoise(x, y, 4, s + 1) - 0.5) * 18.0) as i32 + (grain(x, y, s) * 4.0) as i32,
+            );
             if ((y + wave) % 4) == 0 {
                 c = add(c, -14); // strata seam
             }
@@ -249,47 +342,71 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 let c = mix((84, 148, 70), (124, 172, 72), vnoise(x, y, 4, s));
                 let c = add(c, (grain(x, y, s) * 6.0) as i32);
                 let f = hash3(x as i32, y as i32, s, 0xF10) % 100;
-                if f < 1 {
-                    rgb(196, 202, 108)
-                } else {
-                    col(c)
-                }
+                if f < 1 { rgb(196, 202, 108) } else { col(c) }
             }
             Slot::Bottom => col(soil(x, y, s)),
             Slot::Side => {
                 // Moss fading into soil in a soft, irregular gradient.
                 let edge = 4.0 + vnoise(x, 0, 4, s) * 4.0;
                 let m = ((edge - fy) / 3.5 + grain(x, y, s) * 0.15).clamp(0.0, 1.0);
-                col(mix(soil(x, y, s + 1), add(MOSS, (grain(x, y, s + 2) * 5.0) as i32), m))
+                col(mix(
+                    soil(x, y, s + 1),
+                    add(MOSS, (grain(x, y, s + 2) * 5.0) as i32),
+                    m,
+                ))
             }
         },
         SAND => {
             let ripple = ((fx + fy * 2.0) / 4.5 + vnoise(x, y, 2, s) * 3.0).sin();
-            col(add((226, 206, 164), (ripple * 7.0) as i32 + (grain(x, y, s) * 4.0) as i32))
+            col(add(
+                (226, 206, 164),
+                (ripple * 7.0) as i32 + (grain(x, y, s) * 4.0) as i32,
+            ))
         }
         _ if is_water(block) => {
-            let c = (fx * 0.8 + vnoise(x, y, 2, s) * 5.0).sin() + (fy * 0.7 + vnoise(x, y, 4, s + 1) * 4.0).sin();
+            let c = (fx * 0.8 + vnoise(x, y, 2, s) * 5.0).sin()
+                + (fy * 0.7 + vnoise(x, y, 4, s + 1) * 4.0).sin();
             let caustic = if c > 1.45 { 46 } else { 0 };
-            col(add((38, 118, 168), caustic + (vnoise(x, y, 4, s + 2) * 14.0) as i32))
+            col(add(
+                (38, 118, 168),
+                caustic + (vnoise(x, y, 4, s + 2) * 14.0) as i32,
+            ))
         }
         BIRCH_LOG | PINE_LOG if slot == Slot::Side => {
             let g = (grain(x, y, s) * 5.0) as i32;
             if block == BIRCH_LOG {
                 // White bark that peels in short dark dashes.
-                let dash = hash3((x / 5) as i32, y as i32, s, 0xB1C) % 7 == 0 && (x + y * 3) % 5 < 3;
+                let dash =
+                    hash3((x / 5) as i32, y as i32, s, 0xB1C) % 7 == 0 && (x + y * 3) % 5 < 3;
                 let curl = hash3((x / 4) as i32, (y / 2) as i32, s, 0xB1D) % 13 == 0;
-                col(if dash { add((62, 56, 52), g) } else if curl { add((186, 176, 160), g) } else { add(mix((226, 222, 212), (206, 198, 184), vnoise(x, y, 4, s)), g) })
+                col(if dash {
+                    add((62, 56, 52), g)
+                } else if curl {
+                    add((186, 176, 160), g)
+                } else {
+                    add(mix((226, 222, 212), (206, 198, 184), vnoise(x, y, 4, s)), g)
+                })
             } else {
                 // Reddish plates between dark cracks.
                 let (d1, d2, id) = cells(x, y, 9, s);
-                col(if d2 - d1 < 0.9 { add((52, 34, 26), g) } else { add((112 + (id % 3) as i32 * 8, 72 + (id % 3) as i32 * 4, 50), g * 2) })
+                col(if d2 - d1 < 0.9 {
+                    add((52, 34, 26), g)
+                } else {
+                    add(
+                        (112 + (id % 3) as i32 * 8, 72 + (id % 3) as i32 * 4, 50),
+                        g * 2,
+                    )
+                })
             }
         }
         LOG | BIRCH_LOG | PINE_LOG => match slot {
             Slot::Side => {
                 let wob = (vnoise(0, y, 4, s) * 3.0) as usize;
                 let groove = (x + wob) % 4 == 0;
-                let c = add((104, 72, 46), (grain(x, y, s) * 6.0) as i32 + ((vnoise(x, y, 2, s + 1) - 0.5) * 12.0) as i32);
+                let c = add(
+                    (104, 72, 46),
+                    (grain(x, y, s) * 6.0) as i32 + ((vnoise(x, y, 2, s + 1) - 0.5) * 12.0) as i32,
+                );
                 col(if groove { add(c, -30) } else { c })
             }
             _ => {
@@ -311,8 +428,15 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             if v < 0.30 {
                 return TRANSPARENT;
             }
-            let stroke = if (x + y * 2) % 5 == 0 || (x * 2 + 16 - y) % 7 == 0 { 16 } else { -6 };
-            let c = add(mix((24, 70, 52), (52, 108, 70), (v - 0.3) / 0.5), stroke + (grain(x, y, s) * 6.0) as i32);
+            let stroke = if (x + y * 2) % 5 == 0 || (x * 2 + 16 - y) % 7 == 0 {
+                16
+            } else {
+                -6
+            };
+            let c = add(
+                mix((24, 70, 52), (52, 108, 70), (v - 0.3) / 0.5),
+                stroke + (grain(x, y, s) * 6.0) as i32,
+            );
             // Snow lies on top and hangs a little over the sides.
             let snow = match slot {
                 Slot::Top => 0.78,
@@ -320,7 +444,11 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 Slot::Bottom => 0.0,
             };
             let lies = block == FROST_NEEDLES && vnoise(x, y, 8, s + 4) < snow;
-            col(if lies { add((228, 236, 246), (grain(x, y, s) * 6.0) as i32) } else { c })
+            col(if lies {
+                add((228, 236, 246), (grain(x, y, s) * 6.0) as i32)
+            } else {
+                c
+            })
         }
         BIRCH_LEAVES | AUTUMN_LEAVES => {
             let v = vnoise(x, y, 4, s) * 0.55 + vnoise(x, y, 8, s + 1) * 0.45;
@@ -333,17 +461,37 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             } else {
                 // Each little cluster has turned a different colour.
                 let (_, _, id) = cells(x, y, 8, s + 2);
-                mix([(156, 58, 32), (196, 92, 34), (206, 138, 44), (150, 72, 38)][id % 4], [(206, 92, 44), (226, 140, 52), (232, 182, 74), (190, 112, 52)][id % 4], t)
+                mix(
+                    [(156, 58, 32), (196, 92, 34), (206, 138, 44), (150, 72, 38)][id % 4],
+                    [
+                        (206, 92, 44),
+                        (226, 140, 52),
+                        (232, 182, 74),
+                        (190, 112, 52),
+                    ][id % 4],
+                    t,
+                )
             };
             col(add(c, (grain(x, y, s) * 8.0) as i32))
         }
         MOSSY => {
             // Rock, with moss where it is damp.
             let (d1, d2, id) = cells(x, y, 5, s);
-            let rock = if d2 - d1 < 0.9 { (82, 82, 88) } else { add((124, 124, 130), (id as i32 % 3 - 1) * 8) };
+            let rock = if d2 - d1 < 0.9 {
+                (82, 82, 88)
+            } else {
+                add((124, 124, 130), (id as i32 % 3 - 1) * 8)
+            };
             let damp = vnoise(x, y, 4, s + 3) + if slot == Slot::Top { 0.22 } else { -fy * 0.012 };
             let g = (grain(x, y, s) * 6.0) as i32;
-            col(if damp > 0.52 { add(mix((70, 112, 52), (104, 146, 66), vnoise(x, y, 8, s + 4)), g) } else { add(rock, g) })
+            col(if damp > 0.52 {
+                add(
+                    mix((70, 112, 52), (104, 146, 66), vnoise(x, y, 8, s + 4)),
+                    g,
+                )
+            } else {
+                add(rock, g)
+            })
         }
         LEAVES => {
             // Rounded leaf clusters with gaps.
@@ -358,7 +506,8 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
         PLANKS => {
             let board = y / 4;
             let tone = (hash3(board as i32, 0, s, 0xB0A) % 25) as i32 - 12;
-            let gr = ((fx * 0.9 + board as f32 * 3.0 + vnoise(x, y, 2, s) * 3.0).sin() * 7.0) as i32;
+            let gr =
+                ((fx * 0.9 + board as f32 * 3.0 + vnoise(x, y, 2, s) * 3.0).sin() * 7.0) as i32;
             let joint = (x + board * 5 + 3) % 16 == 0;
             let c = add((182, 136, 84), tone + gr);
             col(if y % 4 == 3 || joint { add(c, -36) } else { c })
@@ -376,12 +525,22 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 col((74, 72, 84))
             } else {
                 let tone = (hash3(id as i32, 1, s, 0xC0B) % 21) as i32 - 10;
-                col(add((136, 134, 146), tone - (d1 * 5.0) as i32 + (grain(x, y, s) * 4.0) as i32))
+                col(add(
+                    (136, 134, 146),
+                    tone - (d1 * 5.0) as i32 + (grain(x, y, s) * 4.0) as i32,
+                ))
             }
         }
         SNOW => {
             let sparkle = hash3(x as i32, y as i32, s, 3) % 41 == 0;
-            if sparkle { rgb(255, 255, 255) } else { col(add((234, 240, 250), ((vnoise(x, y, 4, s) - 0.5) * 12.0) as i32)) }
+            if sparkle {
+                rgb(255, 255, 255)
+            } else {
+                col(add(
+                    (234, 240, 250),
+                    ((vnoise(x, y, 4, s) - 0.5) * 12.0) as i32,
+                ))
+            }
         }
         GLASS => {
             let frame = x == 0 || y == 0 || x == 15 || y == 15;
@@ -407,7 +566,10 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             } else {
                 let tone = (hash3(tile as i32, row as i32, s, 0x7E7) % 25) as i32 - 12;
                 let lift = if y % 4 == 0 { 10 } else { 0 };
-                col(add((178, 94, 64), tone + lift + (grain(x, y, s) * 5.0) as i32))
+                col(add(
+                    (178, 94, 64),
+                    tone + lift + (grain(x, y, s) * 5.0) as i32,
+                ))
             }
         }
         LAMP => {
@@ -440,7 +602,11 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             }
             _ => {
                 let r = ((fx - 7.5).powi(2) + (fy - 7.5).powi(2)).sqrt();
-                col(if r > 6.5 { (50, 112, 60) } else { add((126, 176, 96), (grain(x, y, s) * 6.0) as i32) })
+                col(if r > 6.5 {
+                    (50, 112, 60)
+                } else {
+                    add((126, 176, 96), (grain(x, y, s) * 6.0) as i32)
+                })
             }
         },
         // Player avatar textures (texture-only ids).
@@ -467,14 +633,24 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
         }
         SHIRT => {
             let collar = slot == Slot::Side && y < 2;
-            col(add(if collar { (36, 80, 150) } else { (52, 112, 200) }, (grain(x, y, s) * 8.0) as i32))
+            col(add(
+                if collar {
+                    (36, 80, 150)
+                } else {
+                    (52, 112, 200)
+                },
+                (grain(x, y, s) * 8.0) as i32,
+            ))
         }
         PANTS => col(add((40, 48, 86), (grain(x, y, s) * 8.0) as i32)),
         // Mossling: mossy back with darker tufts, cream belly.
         MOSS_FUR => {
             let moss = |x: usize, y: usize| {
                 let tuft = cells(x, y, 5, s ^ 0x77).0 < 1.6;
-                add(if tuft { (62, 112, 52) } else { (96, 150, 70) }, (grain(x, y, s) * 14.0) as i32)
+                add(
+                    if tuft { (62, 112, 52) } else { (96, 150, 70) },
+                    (grain(x, y, s) * 14.0) as i32,
+                )
             };
             match slot {
                 Slot::Top => col(moss(x, y)),
@@ -482,13 +658,19 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
                 // Sides: moss above a soft wavy line, cream belly below.
                 Slot::Side => {
                     let edge = 9.0 + ((x as f32) * 0.9).sin() * 1.2;
-                    if (y as f32) < edge { col(moss(x, y)) } else { col(add((222, 206, 162), (grain(x, y, s) * 6.0) as i32)) }
+                    if (y as f32) < edge {
+                        col(moss(x, y))
+                    } else {
+                        col(add((222, 206, 162), (grain(x, y, s) * 6.0) as i32))
+                    }
                 }
             }
         }
         MOSS_FACE => {
             // Big round eyes with a highlight, rosy cheeks, tiny mouth.
-            let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let d = |cx: f32, cy: f32| {
+                ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt()
+            };
             let (l, r) = (d(4.5, 7.0), d(11.5, 7.0));
             if y < 3 {
                 col(add((96, 150, 70), (grain(x, y, s) * 14.0) as i32))
@@ -508,17 +690,29 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
         HOPPER_FUR => {
             let g = (grain(x, y, s) * 9.0) as i32;
             match slot {
-                Slot::Top => col(add(mix((176, 118, 66), (214, 164, 104), vnoise(x, y, 4, s)), g)),
+                Slot::Top => col(add(
+                    mix((176, 118, 66), (214, 164, 104), vnoise(x, y, 4, s)),
+                    g,
+                )),
                 Slot::Bottom => col(add((246, 230, 200), g / 2)),
                 Slot::Side => {
                     let t = (y as f32 / 11.0).powi(2);
-                    col(add(if y > 11 { (246, 230, 200) } else { mix((188, 130, 76), (226, 182, 122), t) }, g))
+                    col(add(
+                        if y > 11 {
+                            (246, 230, 200)
+                        } else {
+                            mix((188, 130, 76), (226, 182, 122), t)
+                        },
+                        g,
+                    ))
                 }
             }
         }
         HOPPER_FACE => {
             // Wide dark eyes low on the head, pale muzzle, small dark nose.
-            let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let d = |cx: f32, cy: f32| {
+                ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt()
+            };
             if d(3.2, 6.4) < 0.9 || d(12.2, 6.4) < 0.9 {
                 rgb(252, 248, 238)
             } else if d(3.5, 7.5) < 2.5 || d(12.5, 7.5) < 2.5 {
@@ -536,9 +730,15 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             let lock = ((x as f32 * 1.3 + (y as f32 * 0.5).sin()).sin() * 11.0) as i32;
             let g = lock + (grain(x, y, s) * 10.0) as i32;
             match slot {
-                Slot::Top => col(add(mix((214, 226, 238), (150, 168, 190), vnoise(x, y, 4, s)), g / 2)),
+                Slot::Top => col(add(
+                    mix((214, 226, 238), (150, 168, 190), vnoise(x, y, 4, s)),
+                    g / 2,
+                )),
                 Slot::Bottom => col(add((74, 86, 108), g / 2)),
-                Slot::Side => col(add(mix((176, 194, 214), (92, 108, 134), y as f32 / 15.0), g)),
+                Slot::Side => col(add(
+                    mix((176, 194, 214), (92, 108, 134), y as f32 / 15.0),
+                    g,
+                )),
             }
         }
         HORN_FACE => {
@@ -546,18 +746,28 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
             let eye = (6..8).contains(&y) && ((2..4).contains(&x) || (12..14).contains(&x));
             let nostril = y == 12 && (x == 6 || x == 9);
             if eye {
-                if y == 6 { rgb(230, 236, 244) } else { rgb(26, 30, 44) }
+                if y == 6 {
+                    rgb(230, 236, 244)
+                } else {
+                    rgb(26, 30, 44)
+                }
             } else if nostril {
                 rgb(52, 44, 52)
             } else if y >= 9 && (4..12).contains(&x) {
                 col(add((128, 112, 116), (grain(x, y, s) * 6.0) as i32))
             } else {
-                col(add(mix((206, 220, 234), (120, 138, 164), y as f32 / 12.0), (grain(x, y, s) * 12.0) as i32))
+                col(add(
+                    mix((206, 220, 234), (120, 138, 164), y as f32 / 12.0),
+                    (grain(x, y, s) * 12.0) as i32,
+                ))
             }
         }
         HORN => {
             let ring = if (x + y) % 5 == 0 { -34 } else { 0 };
-            col(add(mix((236, 226, 200), (176, 160, 134), y as f32 / 15.0), ring + (grain(x, y, s) * 6.0) as i32))
+            col(add(
+                mix((236, 226, 200), (176, 160, 134), y as f32 / 15.0),
+                ring + (grain(x, y, s) * 6.0) as i32,
+            ))
         }
         // Glimmer: an amber lantern with a bright core; veined wings.
         GLIMMER => {
@@ -585,30 +795,76 @@ fn texel(block: Block, slot: Slot, x: usize, y: usize) -> u32 {
 /// Skins and faces of the creatures that came later.
 fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
     let g = (grain(x, y, s) * 9.0) as i32;
-    let d = |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+    let d =
+        |cx: f32, cy: f32| ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
     // A face with two round eyes, `apart` from the middle, with a glint.
     let face = |base: C, apart: f32, cy: f32, r: f32| {
-        let nearest = |dx: f32, dy: f32| d(8.0 - apart + dx, cy + dy).min(d(8.0 + apart + dx, cy + dy));
+        let nearest =
+            |dx: f32, dy: f32| d(8.0 - apart + dx, cy + dy).min(d(8.0 + apart + dx, cy + dy));
         let glint = nearest(-r * 0.35, -r * 0.35) < r * 0.4;
-        col(if nearest(0.0, 0.0) >= r { base } else if glint { (246, 244, 238) } else { (28, 24, 28) })
+        col(if nearest(0.0, 0.0) >= r {
+            base
+        } else if glint {
+            (246, 244, 238)
+        } else {
+            (28, 24, 28)
+        })
     };
     let fy = y as f32;
     match block {
         STAG_FUR => {
             // Russet, pale below, with a fawn's spots on the back.
             let spot = cells(x, y, 7, s + 1).0 < 1.2 && y < 8;
-            let c = mix((150, 98, 60), (190, 146, 100), if slot == Slot::Side { fy / 15.0 } else { vnoise(x, y, 4, s) * 0.5 });
-            col(if slot == Slot::Bottom { add((216, 196, 164), g / 2) } else if spot { add((228, 208, 176), g / 2) } else { add(c, g) })
+            let c = mix(
+                (150, 98, 60),
+                (190, 146, 100),
+                if slot == Slot::Side {
+                    fy / 15.0
+                } else {
+                    vnoise(x, y, 4, s) * 0.5
+                },
+            );
+            col(if slot == Slot::Bottom {
+                add((216, 196, 164), g / 2)
+            } else if spot {
+                add((228, 208, 176), g / 2)
+            } else {
+                add(c, g)
+            })
         }
         STAG_FACE => {
             let muzzle = y > 8 && (5..11).contains(&x);
-            face(if d(8.0, 13.0) < 1.8 { (46, 34, 32) } else if muzzle { add((212, 186, 150), g / 2) } else { add((162, 110, 70), g) }, 5.2, 7.0, 1.6)
+            face(
+                if d(8.0, 13.0) < 1.8 {
+                    (46, 34, 32)
+                } else if muzzle {
+                    add((212, 186, 150), g / 2)
+                } else {
+                    add((162, 110, 70), g)
+                },
+                5.2,
+                7.0,
+                1.6,
+            )
         }
         PEBBLE => {
             let (d1, d2, id) = cells(x, y, 5, s);
-            col(if d2 - d1 < 0.8 { (78, 78, 86) } else { add((132, 130, 138), (id as i32 % 3 - 1) * 10 + g / 2) })
+            col(if d2 - d1 < 0.8 {
+                (78, 78, 86)
+            } else {
+                add((132, 130, 138), (id as i32 % 3 - 1) * 10 + g / 2)
+            })
         }
-        PEBBLE_FACE => face(if y == 12 && (6..10).contains(&x) { (64, 60, 66) } else { add((138, 136, 144), g / 2) }, 3.4, 7.5, 2.1),
+        PEBBLE_FACE => face(
+            if y == 12 && (6..10).contains(&x) {
+                (64, 60, 66)
+            } else {
+                add((138, 136, 144), g / 2)
+            },
+            3.4,
+            7.5,
+            2.1,
+        ),
         FEATHER => {
             let row = (y + (x / 3) % 2 * 2) % 4 == 3;
             let c = match slot {
@@ -618,7 +874,16 @@ fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
             };
             col(add(c, g / 2 - if row { 14 } else { 0 }))
         }
-        LARK_FACE => face(if y > 9 { add((240, 232, 214), g / 2) } else { add((112, 132, 168), g / 2) }, 4.6, 6.5, 1.9),
+        LARK_FACE => face(
+            if y > 9 {
+                add((240, 232, 214), g / 2)
+            } else {
+                add((112, 132, 168), g / 2)
+            },
+            4.6,
+            6.5,
+            1.9,
+        ),
         SCALES => {
             let arc = ((x % 4) as f32 - 1.5).powi(2) + ((y + x / 4 % 2 * 2) % 4) as f32 * 1.4 > 4.6;
             let c = match slot {
@@ -630,21 +895,52 @@ fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
         }
         FIN_FACE => {
             let mouth = y == 11 && (6..10).contains(&x);
-            face(if mouth { (110, 60, 56) } else { add(mix((70, 154, 172), (236, 186, 120), fy / 15.0), g / 2) }, 5.5, 6.0, 2.2)
+            face(
+                if mouth {
+                    (110, 60, 56)
+                } else {
+                    add(mix((70, 154, 172), (236, 186, 120), fy / 15.0), g / 2)
+                },
+                5.5,
+                6.0,
+                2.2,
+            )
         }
         SHELL => {
             let (d1, d2, id) = cells(x, y, 7, s);
-            col(if d2 - d1 < 1.0 { add((64, 48, 34), g / 2) } else { add(mix((126, 98, 56), (158, 134, 74), (id % 3) as f32 / 2.0), 10 - (d1 * 5.0) as i32 + g / 2) })
+            col(if d2 - d1 < 1.0 {
+                add((64, 48, 34), g / 2)
+            } else {
+                add(
+                    mix((126, 98, 56), (158, 134, 74), (id % 3) as f32 / 2.0),
+                    10 - (d1 * 5.0) as i32 + g / 2,
+                )
+            })
         }
         TURTLE_SKIN => {
             let plate = cells(x, y, 10, s).0 < 1.3;
             col(add(if plate { (86, 104, 62) } else { (116, 132, 82) }, g))
         }
-        TURTLE_FACE => face(if y == 11 && (5..11).contains(&x) { (72, 78, 48) } else { add((124, 140, 88), g / 2) }, 4.6, 6.5, 1.7),
+        TURTLE_FACE => face(
+            if y == 11 && (5..11).contains(&x) {
+                (72, 78, 48)
+            } else {
+                add((124, 140, 88), g / 2)
+            },
+            4.6,
+            6.5,
+            1.7,
+        ),
         FOX_FUR => {
             let c = match slot {
                 Slot::Top => mix((176, 84, 46), (206, 112, 60), vnoise(x, y, 4, s)),
-                Slot::Side => if y > 11 { (238, 226, 208) } else { mix((186, 92, 50), (216, 128, 72), fy / 12.0) },
+                Slot::Side => {
+                    if y > 11 {
+                        (238, 226, 208)
+                    } else {
+                        mix((186, 92, 50), (216, 128, 72), fy / 12.0)
+                    }
+                }
                 Slot::Bottom => (240, 228, 210),
             };
             col(add(c, g))
@@ -652,7 +948,19 @@ fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
         FOX_FACE => {
             // White cheeks that meet at the muzzle.
             let cheek = fy > 7.0 + (x as f32 - 7.5).abs() * 0.25;
-            face(add(if cheek { (240, 230, 214) } else { (202, 106, 58) }, g / 2), 4.4, 6.8, 1.5)
+            face(
+                add(
+                    if cheek {
+                        (240, 230, 214)
+                    } else {
+                        (202, 106, 58)
+                    },
+                    g / 2,
+                ),
+                4.4,
+                6.8,
+                1.5,
+            )
         }
         _ => rgb(255, 0, 255),
     }

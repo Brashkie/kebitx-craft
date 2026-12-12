@@ -34,7 +34,9 @@ fn time_us(runs: usize, mut f: impl FnMut()) -> f64 {
 fn main() {
     println!("Kebitx subsystem profile (median of repeated runs)\n");
     let g = WorldGen::new(1337);
-    let keys: Vec<(i32, i32)> = (0..24).map(|i| ((i % 6) * 7 - 20, (i / 6) * 9 - 13)).collect();
+    let keys: Vec<(i32, i32)> = (0..24)
+        .map(|i| ((i % 6) * 7 - 20, (i / 6) * 9 - 13))
+        .collect();
     let gen_us = time_us(9, || {
         for &(x, z) in &keys {
             black_box(g.generate(x, z));
@@ -44,7 +46,11 @@ fn main() {
 
     let hoods: Vec<Vec<Column>> = [(0, 0), (5, -3), (-20, 14), (40, 40), (-7, 9), (12, 30)]
         .iter()
-        .map(|&(cx, cz)| (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect())
+        .map(|&(cx, cz)| {
+            (0..9)
+                .map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1))
+                .collect()
+        })
         .collect();
     let mut region = Region::new();
     let light_us = time_us(15, || {
@@ -66,23 +72,48 @@ fn main() {
             black_box(&grid);
         }
     }) / hoods.len() as f64;
-    println!("LOD downsample 3x3 region (Zig)      {lod_us:>9.1} us");
+    println!("LOD downsample, what is meshed (ASM) {lod_us:>9.1} us");
     for lod in [0u8, 1] {
         let t = time_us(9, || {
             for h in &hoods {
                 black_box(mesh_column(std::array::from_fn(|i| &h[i]), lod));
             }
         }) / hoods.len() as f64;
-        println!("mesh column LOD {lod} (Rust, incl. light) {t:>9.1} us");
+        println!("mesh column LOD {lod} (incl. light)      {t:>9.1} us");
     }
 
     // Span shader: the AVX2 path vs the scalar fallback for older CPUs.
     let textures = Textures::generate();
-    let tex = &textures.data[Textures::index(kbx_voxel::block::GRASS, Slot::Top) * TEX_STRIDE..][..TEX_STRIDE];
-    let light = kbx_render::LightColors { sun: [225, 195, 145], sky: [50, 70, 110], lamp: [256, 168, 86] };
-    let s = Shading { tex, shade: 208, lod_k: 0.05, fog_start: 40.0, fog_scale: 3.0, fog_color: 0x8EB8E8, light };
-    let start = Attr { iw: 0.3, uw: 3.0, vw: 9.0, sw: 4.0, bw: 1.0 };
-    let step = Attr { iw: -0.0004, uw: 0.17, vw: -0.11, sw: 0.0005, bw: 0.0002 };
+    let tex = &textures.data[Textures::index(kbx_voxel::block::GRASS, Slot::Top) * TEX_STRIDE..]
+        [..TEX_STRIDE];
+    let light = kbx_render::LightColors {
+        sun: [225, 195, 145],
+        sky: [50, 70, 110],
+        lamp: [256, 168, 86],
+    };
+    let s = Shading {
+        tex,
+        shade: 208,
+        lod_k: 0.05,
+        fog_start: 40.0,
+        fog_scale: 3.0,
+        fog_color: 0x8EB8E8,
+        light,
+    };
+    let start = Attr {
+        iw: 0.3,
+        uw: 3.0,
+        vw: 9.0,
+        sw: 4.0,
+        bw: 1.0,
+    };
+    let step = Attr {
+        iw: -0.0004,
+        uw: 0.17,
+        vw: -0.11,
+        sw: 0.0005,
+        bw: 0.0002,
+    };
     let (mut c, mut d) = (vec![0u32; 512], vec![0.0f32; 512]);
     let lens = [2usize, 5, 9, 17, 33, 80, 200];
     let px: usize = lens.iter().sum::<usize>() * 1000;
@@ -116,7 +147,8 @@ fn kernels() {
     println!();
     let mut rng = kbx_math::Rng::new(0x1234_5678);
     let (w, h) = (960usize, 540usize);
-    let lut: [[u32; 256]; 3] = std::array::from_fn(|k| std::array::from_fn(|_| (rng.next() & 255) << (16 - 8 * k)));
+    let lut: [[u32; 256]; 3] =
+        std::array::from_fn(|k| std::array::from_fn(|_| (rng.next() & 255) << (16 - 8 * k)));
     let vig_x: Vec<u16> = (0..w).map(|_| (rng.next() % 257) as u16).collect();
     let frame: Vec<u32> = (0..w * h).map(|_| rng.next() & 0xFF_FFFF).collect();
     let mut img = frame.clone();
@@ -130,19 +162,42 @@ fn kernels() {
     println!("colour grading 960x540 (C)           {us:>9.1} us");
 
     let size = 256usize;
-    let cov: Vec<u8> = (0..size * size).map(|_| { let v = rng.next() & 511; if v < 256 { 0 } else { (v - 256) as u8 } }).collect();
-    let depth: Vec<f32> = (0..w * h).map(|_| if rng.next() % 10 < 6 { 0.0 } else { 1.5 }).collect();
+    let cov: Vec<u8> = (0..size * size)
+        .map(|_| {
+            let v = rng.next() & 511;
+            if v < 256 { 0 } else { (v - 256) as u8 }
+        })
+        .collect();
+    let depth: Vec<f32> = (0..w * h)
+        .map(|_| if rng.next() % 10 < 6 { 0.0 } else { 1.5 })
+        .collect();
     let us = time_us(41, || {
         img.copy_from_slice(&frame);
         for y in 0..h {
             let u = (y as i32) << 14;
-            kbx_native::post::clouds_row(&mut img[y * w..][..w], &depth[y * w..][..w], &cov, size, (u, -u), (23_000, -9_000), 200, 0xF4E8FF);
+            kbx_native::post::clouds_row(
+                &mut img[y * w..][..w],
+                &depth[y * w..][..w],
+                &cov,
+                size,
+                (u, -u),
+                (23_000, -9_000),
+                200,
+                0xF4E8FF,
+            );
         }
         black_box(&img);
     });
     println!("clouds 960x540, all sky (C)          {us:>9.1} us");
 
-    let voices: Vec<(Vec<i16>, i32)> = (0..12).map(|_| ((0..256).map(|_| rng.next() as i16).collect(), (rng.next() % 257) as i32)).collect();
+    let voices: Vec<(Vec<i16>, i32)> = (0..12)
+        .map(|_| {
+            (
+                (0..256).map(|_| rng.next() as i16).collect(),
+                (rng.next() % 257) as i32,
+            )
+        })
+        .collect();
     let mut acc = vec![0i32; 512];
     let mut out = vec![0i16; 512];
     let ns = time_us(101, || {
@@ -161,7 +216,11 @@ fn kernels() {
     let us = time_us(301, || {
         black_box(kbx_voxel::persist::crc32(black_box(&col.blocks)));
     });
-    let path = if kbx_native::crc::available() { "ASM CLMUL" } else { "Rust table" };
+    let path = if kbx_native::crc::available() {
+        "ASM CLMUL"
+    } else {
+        "Rust table"
+    };
     println!("crc32 of a 32 KB column ({path})  {us:>9.2} us");
     let us = time_us(301, || {
         black_box(kbx_voxel::persist::compress(black_box(&col.blocks)));
@@ -177,9 +236,16 @@ fn raster_profile() {
     let mut meshes = Vec::new();
     for cz in -7..=7i32 {
         for cx in -7..=7i32 {
-            let cols: Vec<Column> = (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
+            let cols: Vec<Column> = (0..9)
+                .map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1))
+                .collect();
             let lod = (cx * cx + cz * cz > 25) as u8;
-            meshes.push((cx, cz, lod, mesh_column(std::array::from_fn(|i| &cols[i]), lod)));
+            meshes.push((
+                cx,
+                cz,
+                lod,
+                mesh_column(std::array::from_fn(|i| &cols[i]), lod),
+            ));
         }
     }
     meshes.sort_by_key(|m| m.0 * m.0 + m.1 * m.1);
@@ -187,12 +253,22 @@ fn raster_profile() {
     for (cx, cz, lod, m) in &meshes {
         for (sy, quads) in m.sections.iter().enumerate() {
             let min = Vec3::new(*cx as f32 * 16.0, sy as f32 * 16.0, *cz as f32 * 16.0);
-            items.push(DrawItem { quads, origin: min, scale: (1 << lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) });
+            items.push(DrawItem {
+                quads,
+                origin: min,
+                scale: (1 << lod) as f32,
+                min,
+                max: min + Vec3::new(16.0, 16.0, 16.0),
+            });
         }
     }
     let cams: Vec<Camera> = (0..16)
         .map(|k| Camera {
-            pos: Vec3::new(8.3 + k as f32, [51.0, 75.0, 60.0, 30.0][k % 4], 7.9 - k as f32 * 0.5),
+            pos: Vec3::new(
+                8.3 + k as f32,
+                [51.0, 75.0, 60.0, 30.0][k % 4],
+                7.9 - k as f32 * 0.5,
+            ),
             yaw: k as f32 * 0.7,
             pitch: (k % 5) as f32 * 0.2 - 0.5,
             fov_y: 1.2,
@@ -218,7 +294,10 @@ fn raster_profile() {
                 total += t[t.len() / 2];
             }
             let name = if simd { "Rust AVX2" } else { "scalar" };
-            println!("raster {w}x{h}, per view ({name:<9}) {:>9.1} us", total / cams.len() as f64);
+            println!(
+                "raster {w}x{h}, per view ({name:<9}) {:>9.1} us",
+                total / cams.len() as f64
+            );
         }
     }
 }

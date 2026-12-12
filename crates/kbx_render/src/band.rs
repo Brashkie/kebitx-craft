@@ -49,7 +49,12 @@ pub struct Band {
 /// Exact minimum depth of a tile (clipped to the band).
 #[target_feature(enable = "avx2")]
 unsafe fn tile_depth(c: &Band, tx: u32, ty: u32) -> f32 {
-    let (x, y, rows, w) = ((tx * 8) as usize, (ty * 8) as usize, (c.y_hi - c.y_lo) as usize, c.width as usize);
+    let (x, y, rows, w) = (
+        (tx * 8) as usize,
+        (ty * 8) as usize,
+        (c.y_hi - c.y_lo) as usize,
+        c.width as usize,
+    );
     let y1 = (y + 8).min(rows);
     unsafe {
         if x + 8 > w {
@@ -87,7 +92,12 @@ pub unsafe fn hidden(c: &Band, r: &BoxRect) -> bool {
 /// grow, so an old minimum is safe; it is recomputed only if it matters.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn tiles_hide(c: &Band, nearest: f32, txs: RangeInclusive<u32>, tys: RangeInclusive<u32>) -> bool {
+unsafe fn tiles_hide(
+    c: &Band,
+    nearest: f32,
+    txs: RangeInclusive<u32>,
+    tys: RangeInclusive<u32>,
+) -> bool {
     let tiles_x = c.width.div_ceil(8);
     for ty in tys {
         for tx in txs.clone() {
@@ -131,10 +141,21 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
         let lanes_f = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
         let lanes_i = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
         let ep = |v: i32| _mm256_set1_epi32(v);
-        let (i0, i1, i4, i127, i255, i256) = (_mm256_setzero_si256(), ep(1), ep(4), ep(127), ep(255), ep(256));
+        let (i0, i1, i4, i127, i255, i256) = (
+            _mm256_setzero_si256(),
+            ep(1),
+            ep(4),
+            ep(127),
+            ep(255),
+            ep(256),
+        );
         let offsets = _mm256_setr_epi32(0, 256, 320, 336, 340, 0, 0, 0);
         let (transparent, max_mul) = (ep(crate::texture::TRANSPARENT as i32), ep(320));
-        let (one, f256, zero) = (_mm256_set1_ps(1.0), _mm256_set1_ps(256.0), _mm256_setzero_ps());
+        let (one, f256, zero) = (
+            _mm256_set1_ps(1.0),
+            _mm256_set1_ps(256.0),
+            _mm256_setzero_ps(),
+        );
         let (fog_start, fog_scale) = (_mm256_set1_ps(c.fog_start), _mm256_set1_ps(c.fog_scale));
         let sun = c.sun.map(|v| ep(v as i32));
         let skyc = c.sky.map(|v| ep(v as i32));
@@ -188,11 +209,23 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
             let va = off(a);
             let (ab, ac) = (_mm256_sub_ps(off(b), va), _mm256_sub_ps(off(d), va));
             let mix = |p: __m256, ps: f32, q: __m256, qs: f32| {
-                _mm256_mul_ps(_mm256_sub_ps(_mm256_mul_ps(p, _mm256_set1_ps(ps)), _mm256_mul_ps(q, _mm256_set1_ps(qs))), inv_area)
+                _mm256_mul_ps(
+                    _mm256_sub_ps(
+                        _mm256_mul_ps(p, _mm256_set1_ps(ps)),
+                        _mm256_mul_ps(q, _mm256_set1_ps(qs)),
+                    ),
+                    inv_area,
+                )
             };
             let ddx = mix(ab, d.y - a.y, ac, b.y - a.y);
             let ddy = mix(ac, b.x - a.x, ab, d.x - a.x);
-            let (diw, duw, dvw, dsw, dbw) = (lane!(ddx, 2), lane!(ddx, 3), lane!(ddx, 4), lane!(ddx, 5), lane!(ddx, 6));
+            let (diw, duw, dvw, dsw, dbw) = (
+                lane!(ddx, 2),
+                lane!(ddx, 3),
+                lane!(ddx, 4),
+                lane!(ddx, 5),
+                lane!(ddx, 6),
+            );
 
             // The three edge functions side by side: b-d, d-a, a-b.
             let ex = _mm_setr_ps(d.x - b.x, a.x - d.x, b.x - a.x, 0.0);
@@ -202,7 +235,11 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
             let (z4, sign) = (_mm_setzero_ps(), _mm_set1_ps(-0.0));
             let s = _mm_xor_ps(ey, sign);
             let inv_s = _mm_div_ps(_mm_set1_ps(1.0), s);
-            let (s_pos, s_neg, s_zero) = (_mm_cmpgt_ps(s, z4), _mm_cmplt_ps(s, z4), _mm_cmpeq_ps(s, z4));
+            let (s_pos, s_neg, s_zero) = (
+                _mm_cmpgt_ps(s, z4),
+                _mm_cmplt_ps(s, z4),
+                _mm_cmpeq_ps(s, z4),
+            );
             let px = x0 as f32 + 0.5;
             let wn = _mm_set1_ps((fx1 as u32 - x0) as f32);
             let eyx = _mm_mul_ps(ey, _mm_sub_ps(_mm_set1_ps(px), opx));
@@ -211,7 +248,11 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
             let shade = ep(t.shade as i32);
             let glow = t.shade == kbx_native::geom::GLOW;
             let (cap, floor) = if glow { (i256, i256) } else { (max_mul, i0) };
-            let own = ep(if crate::vivid::emits(t.tex) { 255 << 16 } else { 0 });
+            let own = ep(if crate::vivid::emits(t.tex) {
+                255 << 16
+            } else {
+                0
+            });
 
             for y in y0..=y1 {
                 let py = y as f32 + 0.5;
@@ -219,7 +260,11 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
                 let cut = _mm_mul_ps(_mm_xor_ps(e, sign), inv_s);
                 let lo4 = _mm_max_ps(_mm_and_ps(s_pos, _mm_ceil_ps(cut)), z4);
                 let hi4 = _mm_blendv_ps(wn, _mm_floor_ps(cut), s_neg);
-                let hi4 = _mm_blendv_ps(hi4, _mm_set1_ps(-1.0), _mm_and_ps(s_zero, _mm_cmplt_ps(e, z4)));
+                let hi4 = _mm_blendv_ps(
+                    hi4,
+                    _mm_set1_ps(-1.0),
+                    _mm_and_ps(s_zero, _mm_cmplt_ps(e, z4)),
+                );
                 let lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
                 let hi4 = _mm_min_ps(hi4, _mm_movehl_ps(hi4, hi4));
                 let lo = _mm_cvtss_f32(_mm_max_ss(lo4, _mm_movehdup_ps(lo4)));
@@ -241,14 +286,26 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
                     let kf = _mm256_add_ps(lanes_f, _mm256_set1_ps(i as f32));
                     let iw = _mm256_add_ps(siw, _mm256_mul_ps(kf, diw));
                     let pass = if count - i >= 8 {
-                        _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(iw, _mm256_loadu_ps(dp.add(o))))
+                        _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(
+                            iw,
+                            _mm256_loadu_ps(dp.add(o)),
+                        ))
                     } else {
                         let live = _mm256_cmpgt_epi32(ep(count - i), lanes_i);
-                        _mm256_and_si256(_mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(iw, _mm256_maskload_ps(dp.add(o), live))), live)
+                        _mm256_and_si256(
+                            _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(
+                                iw,
+                                _mm256_maskload_ps(dp.add(o), live),
+                            )),
+                            live,
+                        )
                     };
                     i += 8;
                     let pass = if MODE == WATER_SURFACE {
-                        let nearer = _mm256_cmp_ps::<_CMP_GT_OQ>(iw, _mm256_maskload_ps(c.water.add(row + o), pass));
+                        let nearer = _mm256_cmp_ps::<_CMP_GT_OQ>(
+                            iw,
+                            _mm256_maskload_ps(c.water.add(row + o), pass),
+                        );
                         _mm256_and_si256(pass, _mm256_castps_si256(nearer))
                     } else {
                         pass
@@ -262,56 +319,109 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
                             _mm256_mul_ps(_mm256_add_ps(lane!(st, $k), _mm256_mul_ps(kf, $step)), z)
                         };
                     }
-                    let exp = _mm256_sub_epi32(_mm256_srli_epi32::<23>(_mm256_castps_si256(_mm256_mul_ps(z, lod_k))), i127);
+                    let exp = _mm256_sub_epi32(
+                        _mm256_srli_epi32::<23>(_mm256_castps_si256(_mm256_mul_ps(z, lod_k))),
+                        i127,
+                    );
                     let lod = _mm256_min_epi32(_mm256_max_epi32(exp, i0), i4);
                     let size_log = _mm256_sub_epi32(i4, lod);
                     let m = _mm256_sub_epi32(_mm256_sllv_epi32(i1, size_log), i1);
-                    let tu = _mm256_and_si256(_mm256_srlv_epi32(_mm256_cvttps_epi32(at!(3, duw)), lod), m);
-                    let tv = _mm256_and_si256(_mm256_srlv_epi32(_mm256_cvttps_epi32(at!(4, dvw)), lod), m);
-                    let ix = _mm256_add_epi32(_mm256_permutevar8x32_epi32(offsets, lod), _mm256_or_si256(_mm256_sllv_epi32(tv, size_log), tu));
+                    let tu = _mm256_and_si256(
+                        _mm256_srlv_epi32(_mm256_cvttps_epi32(at!(3, duw)), lod),
+                        m,
+                    );
+                    let tv = _mm256_and_si256(
+                        _mm256_srlv_epi32(_mm256_cvttps_epi32(at!(4, dvw)), lod),
+                        m,
+                    );
+                    let ix = _mm256_add_epi32(
+                        _mm256_permutevar8x32_epi32(offsets, lod),
+                        _mm256_or_si256(_mm256_sllv_epi32(tv, size_log), tu),
+                    );
                     let texel = _mm256_mask_i32gather_epi32::<4>(i0, tex, ix, pass);
                     let write = _mm256_andnot_si256(_mm256_cmpeq_epi32(texel, transparent), pass);
                     if _mm256_testz_si256(write, write) != 0 {
                         continue;
                     }
                     if MODE >= SURFACE {
-                        let clamp = |v: __m256| _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255);
+                        let clamp = |v: __m256| {
+                            _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255)
+                        };
                         let sky = clamp(at!(5, dsw));
                         let tag = _mm256_slli_epi32::<24>(shade);
                         if MODE == WATER_SURFACE {
                             _mm256_maskstore_ps(c.water.add(row + o), write, iw);
-                            _mm256_maskstore_epi32((c.water_mat as *mut i32).add(row + o), write, _mm256_or_si256(sky, tag));
+                            _mm256_maskstore_epi32(
+                                (c.water_mat as *mut i32).add(row + o),
+                                write,
+                                _mm256_or_si256(sky, tag),
+                            );
                         } else {
                             wrote = true;
-                            let mat = _mm256_or_si256(sky, _mm256_slli_epi32::<8>(clamp(at!(6, dbw))));
+                            let mat =
+                                _mm256_or_si256(sky, _mm256_slli_epi32::<8>(clamp(at!(6, dbw))));
                             _mm256_maskstore_epi32(cp.add(o), write, _mm256_or_si256(texel, tag));
                             _mm256_maskstore_ps(dp.add(o), write, iw);
-                            _mm256_maskstore_epi32((c.mat as *mut i32).add(row + o), write, _mm256_or_si256(mat, own));
+                            _mm256_maskstore_epi32(
+                                (c.mat as *mut i32).add(row + o),
+                                write,
+                                _mm256_or_si256(mat, own),
+                            );
                         }
                         continue;
                     }
-                    let fog = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(z, fog_start), fog_scale), zero), f256));
+                    let fog = _mm256_cvttps_epi32(_mm256_min_ps(
+                        _mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(z, fog_start), fog_scale), zero),
+                        f256,
+                    ));
                     let inv = _mm256_sub_epi32(i256, fog);
-                    let clamp = |v: __m256| _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255);
+                    let clamp = |v: __m256| {
+                        _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), i0), i255)
+                    };
                     let (sky, blk) = (clamp(at!(5, dsw)), clamp(at!(6, dbw)));
                     let s2 = _mm256_srli_epi32::<8>(_mm256_mullo_epi32(sky, sky));
                     // (Lanes that do not write are 0, also past the end of the row.)
-                    let below = if MODE == WATER { _mm256_maskload_epi32(cp.add(o), write) } else { i0 };
+                    let below = if MODE == WATER {
+                        _mm256_maskload_epi32(cp.add(o), write)
+                    } else {
+                        i0
+                    };
                     let mut rgb = i0;
                     for k in 0..3 {
                         let sh = _mm_cvtsi32_si128(16 - 8 * k as i32);
                         let lit = _mm256_add_epi32(
-                            _mm256_add_epi32(_mm256_mullo_epi32(sun[k], s2), _mm256_mullo_epi32(skyc[k], sky)),
+                            _mm256_add_epi32(
+                                _mm256_mullo_epi32(sun[k], s2),
+                                _mm256_mullo_epi32(skyc[k], sky),
+                            ),
                             _mm256_mullo_epi32(lamp[k], blk),
                         );
                         // What shines is its texture, unlit: the light is pinned to 1.
-                        let mul = _mm256_max_epi32(_mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(_mm256_srli_epi32::<8>(lit), shade)), cap), floor);
+                        let mul = _mm256_max_epi32(
+                            _mm256_min_epi32(
+                                _mm256_srli_epi32::<8>(_mm256_mullo_epi32(
+                                    _mm256_srli_epi32::<8>(lit),
+                                    shade,
+                                )),
+                                cap,
+                            ),
+                            floor,
+                        );
                         let tc = _mm256_and_si256(_mm256_srl_epi32(texel, sh), i255);
-                        let col = _mm256_min_epi32(_mm256_srli_epi32::<8>(_mm256_mullo_epi32(tc, mul)), i255);
-                        let out = _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(col, inv), _mm256_mullo_epi32(fogc[k], fog)));
+                        let col = _mm256_min_epi32(
+                            _mm256_srli_epi32::<8>(_mm256_mullo_epi32(tc, mul)),
+                            i255,
+                        );
+                        let out = _mm256_srli_epi32::<8>(_mm256_add_epi32(
+                            _mm256_mullo_epi32(col, inv),
+                            _mm256_mullo_epi32(fogc[k], fog),
+                        ));
                         let out = if MODE == WATER {
                             let under = _mm256_and_si256(_mm256_srl_epi32(below, sh), i255);
-                            _mm256_srli_epi32::<8>(_mm256_add_epi32(_mm256_mullo_epi32(out, alpha), _mm256_mullo_epi32(under, keep)))
+                            _mm256_srli_epi32::<8>(_mm256_add_epi32(
+                                _mm256_mullo_epi32(out, alpha),
+                                _mm256_mullo_epi32(under, keep),
+                            ))
                         } else {
                             out
                         };
@@ -326,7 +436,9 @@ pub unsafe fn draw<const MODE: u8>(c: &Band, tris: &[Tri], idx: &[u32]) {
             }
             if wrote {
                 for ty in ty0..=ty1 {
-                    c.tile_dirty.add((ty * tiles_x + tx0) as usize).write_bytes(1, (tx1 - tx0 + 1) as usize);
+                    c.tile_dirty
+                        .add((ty * tiles_x + tx0) as usize)
+                        .write_bytes(1, (tx1 - tx0 + 1) as usize);
                 }
             }
         }

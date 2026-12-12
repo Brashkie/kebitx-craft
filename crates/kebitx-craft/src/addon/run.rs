@@ -32,14 +32,29 @@ pub struct Env {
 
 impl Env {
     pub fn new(api: *const Api, vars: *mut i32, seed: u32, structures: &[Structure]) -> Env {
-        Env { api, vars, fuel: FUEL, stopped: 0, random, text, number, say, build, structures, seed, line: String::new() }
+        Env {
+            api,
+            vars,
+            fuel: FUEL,
+            stopped: 0,
+            random,
+            text,
+            number,
+            say,
+            build,
+            structures,
+            seed,
+            line: String::new(),
+        }
     }
 }
 
 unsafe extern "C" fn build(env: *mut Env, which: i32, x: i32, y: i32, z: i32) {
     let env = unsafe { &mut *env };
     // SAFETY: the structures of the add-on outlive its events.
-    let Some(s) = unsafe { &*env.structures }.get((which & 255) as usize) else { return };
+    let Some(s) = unsafe { &*env.structures }.get((which & 255) as usize) else {
+        return;
+    };
     // A block costs less than a turn of a loop.
     env.fuel = env.fuel.saturating_sub(s.blocks.len() as i32 / 16);
     if env.fuel < 0 {
@@ -48,7 +63,15 @@ unsafe extern "C" fn build(env: *mut Env, which: i32, x: i32, y: i32, z: i32) {
     }
     for (p, b) in s.turned(which >> 8) {
         // SAFETY: the API table is alive for the whole event.
-        unsafe { ((*env.api).set_block)((*env.api).ctx, x.wrapping_add(p[0]), y.wrapping_add(p[1]), z.wrapping_add(p[2]), b as i32) };
+        unsafe {
+            ((*env.api).set_block)(
+                (*env.api).ctx,
+                x.wrapping_add(p[0]),
+                y.wrapping_add(p[1]),
+                z.wrapping_add(p[2]),
+                b as i32,
+            )
+        };
     }
 }
 
@@ -68,7 +91,9 @@ unsafe extern "C" fn text(env: *mut Env, p: *const u8, len: u32) {
     let env = unsafe { &mut *env };
     if env.line.len() < MAX_LINE {
         // SAFETY: the compiler only passes its own UTF-8 texts.
-        env.line.push_str(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, len as usize)) });
+        env.line.push_str(unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, len as usize))
+        });
     }
 }
 

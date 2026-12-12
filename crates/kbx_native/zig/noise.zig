@@ -6,7 +6,9 @@
 //! bits as before) and x18 for the caves, where besides the noise along y is a
 //! straight line between two corners. Zig kept both in language-competition
 //! round 25: C was 5 % behind and 4 % ahead, Rust x3.5 and x1.3 behind,
-//! Fortran x1.9 and x4.2.
+//! Fortran x1.9 and x4.2. In round 28 the caves pick each lane's corners
+//! with a mask (x1.5) and Zig kept them again: ASM 21 % behind, C 39 %,
+//! Rust x2, Fortran x2.7.
 
 const std = @import("std");
 inline fn hash2(x: u32, y: u32, seed: u32) u32 {
@@ -147,16 +149,18 @@ const Field = struct {
         const w = fade(dz);
         const c: usize = @intCast(@as(i32, @intFromFloat(@floor(z))) - f.fz);
         const x1 = f.dx - sx(1);
+        // 16 blocks are less than a noise cell: a row is in one cell or
+        // two, and each lane takes one of two corners.
+        var second: [16]bool = undefined;
+        for (0..16) |i| second[i] = f.at[i] != 0;
+        const two: @Vector(16, bool) = second;
         for (0..planes) |k| {
-            var e: [12][16]f32 = undefined;
-            for (0..16) |i| for (0..3) |m| {
-                const d = f.at[i];
-                e[m][i] = f.g[k][c][d][m];
-                e[3 + m][i] = f.g[k][c][d + 1][m];
-                e[6 + m][i] = f.g[k][c + 1][d][m];
-                e[9 + m][i] = f.g[k][c + 1][d + 1][m];
+            var v: [12]X = undefined;
+            inline for (0..3) |m| inline for (0..2) |r| {
+                const g = f.g[k][c + r];
+                v[6 * r + m] = @select(f32, two, sx(g[1][m]), sx(g[0][m]));
+                v[6 * r + 3 + m] = @select(f32, two, sx(g[2][m]), sx(g[1][m]));
             };
-            const v: [12]X = @bitCast(e);
             const p00 = v[0] * f.dx + v[2] * dz;
             const p10 = v[3] * x1 + v[5] * dz;
             const p01 = v[6] * f.dx + v[8] * z1;

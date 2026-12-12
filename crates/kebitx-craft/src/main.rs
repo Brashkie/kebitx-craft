@@ -21,10 +21,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use kbx_jobs::JobPool;
-use kbx_math::Vec3;
-use kbx_platform::{Window, keys};
 use kbx_life::fauna::Kind;
 use kbx_life::weather::Weather;
+use kbx_math::Vec3;
+use kbx_platform::{Window, keys};
 use kbx_render::vivid::PointLight;
 use kbx_render::{Camera, DrawItem, FreeQuad, Renderer, Textures};
 use kbx_voxel::block::{self, BEDROCK, HOTBAR, drop_of};
@@ -157,7 +157,9 @@ fn parse_args() -> Config {
             "--connect" => c.connect = Some(val),
             "--name" => c.name = val,
             "--port" => c.port = val.parse().unwrap_or_else(|_| usage()),
-            "--demo" if ["world", "ui", "chat", "menu", "creatures"].contains(&val.as_str()) => c.demo = Some(val),
+            "--demo" if ["world", "ui", "chat", "menu", "creatures"].contains(&val.as_str()) => {
+                c.demo = Some(val)
+            }
             "--time" => c.time = val.parse().unwrap_or_else(|_| usage()),
             "--lod" => c.lod = Some(val.parse().unwrap_or_else(|_| usage())),
             "--res" => {
@@ -176,7 +178,10 @@ fn parse_args() -> Config {
             "--sound-test" => c.sound_test = Some(val),
             "--check-addon" => c.check_addon = Some(val),
             "--view" => {
-                let v: Vec<f32> = val.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                let v: Vec<f32> = val
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
                 if v.len() != 5 {
                     usage();
                 }
@@ -186,7 +191,10 @@ fn parse_args() -> Config {
         }
         i += 2;
     }
-    if c.world.as_deref().is_some_and(|w| w.is_empty() || w.contains(['/', '\\', '.', ':'])) {
+    if c.world
+        .as_deref()
+        .is_some_and(|w| w.is_empty() || w.contains(['/', '\\', '.', ':']))
+    {
         eprintln!("--world: use a plain name (letters, digits, - and _)");
         std::process::exit(2);
     }
@@ -254,7 +262,11 @@ impl Ui {
     }
 
     fn log(&mut self, text: impl Into<String>, color: u32) {
-        self.chat.push(ChatLine { text: text.into(), color, age: 0.0 });
+        self.chat.push(ChatLine {
+            text: text.into(),
+            color,
+            age: 0.0,
+        });
         if self.chat.len() > CHAT_KEEP {
             self.chat.remove(0);
         }
@@ -263,14 +275,28 @@ impl Ui {
 
 /// Built-in chat commands (never sent to the server). `None` if unknown.
 #[allow(clippy::too_many_arguments)]
-fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, weather: Option<&mut Weather>, seed: u32, pos: Vec3, time: f32) -> Option<String> {
+fn chat_command(
+    cmd: &str,
+    mods: &mods::Mods,
+    inv: &mut Inventory,
+    weather: Option<&mut Weather>,
+    seed: u32,
+    pos: Vec3,
+    time: f32,
+) -> Option<String> {
     let mut words = cmd.split_whitespace();
     Some(match words.next().unwrap_or("") {
         "/help" => "commands: /help /seed /pos /time /weather /mods /give".to_string(),
         "/give" if !inv.creative => "/give works in creative mode (C)".to_string(),
         "/give" => {
-            let (name, count) = (words.next().unwrap_or(""), words.next().map_or(Some(64), |n| n.parse().ok()));
-            match (block::named(name).filter(|&b| kbx_voxel::custom::is_item(b)), count) {
+            let (name, count) = (
+                words.next().unwrap_or(""),
+                words.next().map_or(Some(64), |n| n.parse().ok()),
+            );
+            match (
+                block::named(name).filter(|&b| kbx_voxel::custom::is_item(b)),
+                count,
+            ) {
                 (Some(b), Some(n @ 1..=999)) => format!("given: {} {name}", n - inv.add(b, n)),
                 _ => "usage: /give BLOCK [COUNT]".to_string(),
             }
@@ -314,7 +340,11 @@ fn main() {
         }
         return;
     }
-    let pool = if cfg.threads > 0 { JobPool::new(cfg.threads - 1) } else { JobPool::with_available_parallelism() };
+    let pool = if cfg.threads > 0 {
+        JobPool::new(cfg.threads - 1)
+    } else {
+        JobPool::with_available_parallelism()
+    };
 
     if cfg.server {
         netplay::run_server(netplay::ServerConfig {
@@ -330,7 +360,11 @@ fn main() {
 
     // Player settings (kebitx-craft.cfg); command-line options win, and
     // benchmarks ignore the file so they stay reproducible.
-    let mut settings = if bench { menu::Settings::default() } else { menu::Settings::load() };
+    let mut settings = if bench {
+        menu::Settings::default()
+    } else {
+        menu::Settings::load()
+    };
     if bench || cfg.dist_set {
         settings.distance = cfg.distance;
     }
@@ -359,7 +393,10 @@ fn main() {
     let save_dir = (!cfg.no_save && online.is_none() && (!bench || cfg.world.is_some()))
         .then(|| PathBuf::from("saves").join(cfg.world.as_deref().unwrap_or("world")));
     let level = save_dir.as_deref().and_then(Level::load);
-    let seed = online.as_ref().map(|o| o.seed()).unwrap_or(level.as_ref().map_or(cfg.seed, |l| l.seed));
+    let seed = online
+        .as_ref()
+        .map(|o| o.seed())
+        .unwrap_or(level.as_ref().map_or(cfg.seed, |l| l.seed));
 
     println!(
         "Kebitx Craft v{} | render {}x{} | distance {} chunks | seed {} | {} threads",
@@ -385,20 +422,31 @@ fn main() {
     };
 
     // The blocks of a world's add-ons keep their ids (`blocks.txt`).
-    let mut palette = save_dir.as_deref().map(save::load_palette).unwrap_or_default();
+    let mut palette = save_dir
+        .as_deref()
+        .map(save::load_palette)
+        .unwrap_or_default();
     palette.register_missing();
     let mut textures = Textures::generate();
     // Background streaming threads: a third of the cores (min 2); the job pool
     // keeps all cores for rendering.
     let stream_threads = (pool.threads() / 3).max(2);
-    let mut world = World::new(seed, stream_threads, save_dir.as_ref().map(|d| d.join("columns")));
+    let mut world = World::new(
+        seed,
+        stream_threads,
+        save_dir.as_ref().map(|d| d.join("columns")),
+    );
     world.simulate = online.is_none();
     let mut renderer = Renderer::new(cfg.width, cfg.height);
     renderer.set_simd(!cfg.no_simd);
     renderer.mipmaps = !cfg.no_mips;
     println!(
         "rasterizer: {} | mipmaps: {}",
-        if renderer.simd() { "AVX2 (8 px/iteration)" } else { "scalar" },
+        if renderer.simd() {
+            "AVX2 (8 px/iteration)"
+        } else {
+            "scalar"
+        },
         if renderer.mipmaps { "on" } else { "off" }
     );
     // Benchmarks stay silent (and free of audio-thread noise).
@@ -419,7 +467,10 @@ fn main() {
         (None, Some(l), None) => (l.pos[0], l.pos[2]),
         _ => (8.5, 8.5),
     };
-    let (scx, scz) = ((sx.floor() as i32).div_euclid(CHUNK_W as i32), (sz.floor() as i32).div_euclid(CHUNK_W as i32));
+    let (scx, scz) = (
+        (sx.floor() as i32).div_euclid(CHUNK_W as i32),
+        (sz.floor() as i32).div_euclid(CHUNK_W as i32),
+    );
     world.loading = true;
     loop {
         let s = world.stream(scx, scz, cfg.distance);
@@ -440,7 +491,12 @@ fn main() {
 
     let spawn_y = world.surface_y(8, 8).unwrap_or(80) + 1;
     let mut player = Player::new(Vec3::new(8.5, spawn_y as f32, 8.5));
-    let mut cam = Camera { pos: player.eye(), yaw: 0.6, pitch: -0.15, fov_y: 70f32.to_radians() };
+    let mut cam = Camera {
+        pos: player.eye(),
+        yaw: 0.6,
+        pitch: -0.15,
+        fov_y: 70f32.to_radians(),
+    };
     let mut inv = Inventory::default();
     let mut time_of_day = cfg.time;
     let mut weather = Weather::new(seed);
@@ -475,7 +531,16 @@ fn main() {
 
     let mut entities = Entities::default();
     let mut free_quads: Vec<FreeQuad> = Vec::new();
-    let mut ui = Ui { open: false, recipes: RECIPES.to_vec(), recipe: 0, message: String::new(), message_time: 0.0, chat: Vec::new(), typing: None, blink: 0.0 };
+    let mut ui = Ui {
+        open: false,
+        recipes: RECIPES.to_vec(),
+        recipe: 0,
+        message: String::new(),
+        message_time: 0.0,
+        chat: Vec::new(),
+        typing: None,
+        blink: 0.0,
+    };
     if let Some(demo) = &cfg.demo {
         cam.pos = player.eye();
         setup_demo(demo, &mut world, &cam, &mut inv, &mut entities, &mut ui);
@@ -485,7 +550,18 @@ fn main() {
         let f = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
         let r = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
         // Two of each, in rows: the smallest in front.
-        let spots = [(6.0, -3.6), (4.6, 2.6), (9.5, -5.5), (4.0, -1.0), (10.5, 3.6), (3.6, 0.9), (5.4, 0.2), (0.0, 0.0), (4.4, -2.2), (6.6, 1.6)];
+        let spots = [
+            (6.0, -3.6),
+            (4.6, 2.6),
+            (9.5, -5.5),
+            (4.0, -1.0),
+            (10.5, 3.6),
+            (3.6, 0.9),
+            (5.4, 0.2),
+            (0.0, 0.0),
+            (4.4, -2.2),
+            (6.6, 1.6),
+        ];
         for (kind, (a, b)) in Kind::game().zip(spots).filter(|(k, _)| !k.swims()) {
             for (da, db) in [(0.0, 0.0), (1.1, 0.9)] {
                 let p = cam.pos + f * (a + da) + r * (b + db);
@@ -496,7 +572,11 @@ fn main() {
         }
         println!("demo: {} creatures", herd.mobs.len());
     }
-    let mut keys = Keys { prev: [false; 256], cur: [false; 256], masked: false };
+    let mut keys = Keys {
+        prev: [false; 256],
+        cur: [false; 256],
+        masked: false,
+    };
     let mut stats = FrameStats::new(2000);
     let mut bench_stats = FrameStats::new(cfg.bench_frames.unwrap_or(1).max(1));
     let mut cooldown = 0.0f32;
@@ -507,8 +587,16 @@ fn main() {
     let mut phase = [0.0f64; 9];
     let mut last = Instant::now();
 
-    let save_everything = |world: &mut World, player: &Player, cam: &Camera, inv: &Inventory, time: f32, weather: &Weather, mods: &mods::Mods| {
-        let Some(dir) = save_dir.as_deref() else { return };
+    let save_everything = |world: &mut World,
+                           player: &Player,
+                           cam: &Camera,
+                           inv: &Inventory,
+                           time: f32,
+                           weather: &Weather,
+                           mods: &mods::Mods| {
+        let Some(dir) = save_dir.as_deref() else {
+            return;
+        };
         let level = Level {
             seed,
             time,
@@ -519,7 +607,12 @@ fn main() {
             flying: player.flying,
             inventory: inv.clone(),
         };
-        match world.save_all().and_then(|n| level.save(dir).and_then(|_| save::save_variables(dir, &mods.variables())).map(|_| n)) {
+        match world.save_all().and_then(|n| {
+            level
+                .save(dir)
+                .and_then(|_| save::save_variables(dir, &mods.variables()))
+                .map(|_| n)
+        }) {
             Ok(n) => println!("saved: {n} modified columns + level.dat"),
             Err(e) => eprintln!("error: save failed: {e}"),
         }
@@ -530,7 +623,16 @@ fn main() {
     let mut mod_lines: Vec<String> = Vec::new();
     macro_rules! host {
         () => {
-            mods::Host::new(&mut world, &mut inv, &mut herd, &mut time_of_day, &mut weather, player.pos, player.eye(), cam.forward())
+            mods::Host::new(
+                &mut world,
+                &mut inv,
+                &mut herd,
+                &mut time_of_day,
+                &mut weather,
+                player.pos,
+                player.eye(),
+                cam.forward(),
+            )
         };
     }
     // Runs `$body` with the mods' view of the game in `$h`, then shows what
@@ -550,7 +652,10 @@ fn main() {
     // never in benchmarks.
     let mut game_mods = mods::Mods::default();
     if online.is_none() && !bench && !cfg.no_mods {
-        let saved = save_dir.as_deref().map(save::load_variables).unwrap_or_default();
+        let saved = save_dir
+            .as_deref()
+            .map(save::load_variables)
+            .unwrap_or_default();
         let dirs = (std::path::Path::new("mods"), std::path::Path::new("addons"));
         game_mods = with_mods!(h => mods::Mods::load(dirs.0, dirs.1, &mut palette, &saved, &mut h));
         ui.recipes.extend(game_mods.take_recipes());
@@ -583,12 +688,21 @@ fn main() {
                         open = false;
                         if let Some(text) = kbx_net::protocol::clean_chat(&line) {
                             if text.starts_with('/') {
-                                match chat_command(&text, &game_mods, &mut inv, online.is_none().then_some(&mut weather), seed, player.pos, time_of_day) {
+                                match chat_command(
+                                    &text,
+                                    &game_mods,
+                                    &mut inv,
+                                    online.is_none().then_some(&mut weather),
+                                    seed,
+                                    player.pos,
+                                    time_of_day,
+                                ) {
                                     Some(line) => ui.log(line, netplay::CHAT_EVENT),
                                     None => {
                                         if online.is_some() {
                                             online.as_mut().unwrap().chat(&text); // the server's add-ons may know it
-                                        } else if !with_mods!(h => game_mods.command(&mut h, &text)) {
+                                        } else if !with_mods!(h => game_mods.command(&mut h, &text))
+                                        {
                                             mod_lines.push("unknown command (try /help)".into());
                                         }
                                     }
@@ -609,7 +723,9 @@ fn main() {
                     '\u{8}' => {
                         line.pop();
                     }
-                    c if !c.is_control() && line.chars().count() < kbx_net::protocol::MAX_CHAT => line.push(c),
+                    c if !c.is_control() && line.chars().count() < kbx_net::protocol::MAX_CHAT => {
+                        line.push(c)
+                    }
                     _ => {}
                 }
             }
@@ -628,7 +744,8 @@ fn main() {
         }
         // Esc: closes the inventory, else opens / closes the pause menu.
         // Losing the focus while playing opens the menu too.
-        let lost_focus = was_captured && !window.mouse_captured() && !ui.open && ui.typing.is_none();
+        let lost_focus =
+            was_captured && !window.mouse_captured() && !ui.open && ui.typing.is_none();
         if (keys.pressed(keys::ESCAPE) || lost_focus) && !bench {
             if ui.open {
                 ui.open = false;
@@ -652,7 +769,8 @@ fn main() {
                 left: keys.pressed(keys::LEFT),
                 right: keys.pressed(keys::RIGHT),
                 enter: keys.pressed(keys::ENTER),
-                cursor: (cw > 0 && ch > 0).then(|| (mx * cfg.width as i32 / cw, my * cfg.height as i32 / ch)),
+                cursor: (cw > 0 && ch > 0)
+                    .then(|| (mx * cfg.width as i32 / cw, my * cfg.height as i32 / ch)),
                 click: keys.pressed(keys::LBUTTON),
                 right_click: keys.pressed(keys::RBUTTON),
             };
@@ -675,7 +793,13 @@ fn main() {
         if quit {
             break;
         }
-        if !ui.open && !menu.open && !window.mouse_captured() && keys.pressed(keys::LBUTTON) && window.is_focused() && !bench {
+        if !ui.open
+            && !menu.open
+            && !window.mouse_captured()
+            && keys.pressed(keys::LBUTTON)
+            && window.is_focused()
+            && !bench
+        {
             window.set_mouse_captured(true);
             cooldown = 0.25; // the capturing click must not break a block
         }
@@ -685,7 +809,11 @@ fn main() {
         cam.yaw += mdx as f32 * look;
         cam.pitch = (cam.pitch - mdy as f32 * look).clamp(-1.55, 1.55);
         // The pause menu stops the world (offline only: a server never waits).
-        let dt = if menu.open && online.is_none() { 0.0 } else { dt };
+        let dt = if menu.open && online.is_none() {
+            0.0
+        } else {
+            dt
+        };
         for (n, c) in (b'1'..=b'9').enumerate() {
             if keys.pressed(keys::key(c)) {
                 inv.selected = n;
@@ -696,19 +824,31 @@ fn main() {
         }
         if keys.pressed(keys::key(b'C')) {
             inv.creative = !inv.creative;
-            ui.say(if inv.creative { "CREATIVE MODE" } else { "SURVIVAL MODE" });
+            ui.say(if inv.creative {
+                "CREATIVE MODE"
+            } else {
+                "SURVIVAL MODE"
+            });
         }
         if keys.pressed(keys::key(b'M')) {
             renderer.mipmaps = !renderer.mipmaps;
         }
         if keys.pressed(keys::key(b'G')) {
             renderer.grading = !renderer.grading;
-            ui.say(if renderer.grading { "COLOR GRADING ON" } else { "COLOR GRADING OFF" });
+            ui.say(if renderer.grading {
+                "COLOR GRADING ON"
+            } else {
+                "COLOR GRADING OFF"
+            });
         }
         if keys.pressed(keys::key(b'L')) {
             settings.vivid = renderer.set_vivid(!settings.vivid);
             settings.save();
-            ui.say(if settings.vivid { "VIVID VISUALS ON" } else { "VIVID VISUALS OFF" });
+            ui.say(if settings.vivid {
+                "VIVID VISUALS ON"
+            } else {
+                "VIVID VISUALS OFF"
+            });
         }
         if keys.pressed(keys::key(b'V')) {
             let on = !renderer.simd();
@@ -724,7 +864,11 @@ fn main() {
             if keys.pressed(keys::ENTER) {
                 let r = ui.recipes[ui.recipe].clone();
                 if inv.craft(&r) {
-                    ui.say(format!("CRAFTED {} {}", r.output.1, block::name(r.output.0)));
+                    ui.say(format!(
+                        "CRAFTED {} {}",
+                        r.output.1,
+                        block::name(r.output.0)
+                    ));
                     sfx.play(kbx_audio::Sound::Place(kbx_audio::Material::Wood), 0.8);
                 } else if !inv.can_craft(&r) {
                     ui.say("MISSING INGREDIENTS");
@@ -758,7 +902,11 @@ fn main() {
         // Time passes (frozen in bench mode); hold T to fast-forward. Online,
         // the server's clock wins (it is re-sent every few seconds).
         if !bench {
-            let speed = if keys.down(keys::key(b'T')) { 60.0 } else { 1.0 };
+            let speed = if keys.down(keys::key(b'T')) {
+                60.0
+            } else {
+                1.0
+            };
             time_of_day = (time_of_day + dt * speed / daycycle::DAY_SECONDS).rem_euclid(1.0);
             weather.update(dt * speed);
         }
@@ -782,7 +930,10 @@ fn main() {
         } else if bench && cfg.demo.is_none() {
             cam.yaw = frame as f32 * 0.004;
             cam.pitch = -0.25;
-            input = MoveInput { wish: Vec3::new(1.0, 0.0, 0.3), ..MoveInput::NONE };
+            input = MoveInput {
+                wish: Vec3::new(1.0, 0.0, 0.3),
+                ..MoveInput::NONE
+            };
         }
 
         // ---- Simulation --------------------------------------------------
@@ -799,7 +950,10 @@ fn main() {
             None => {
                 let daylight = kbx_life::fauna::daylight(time_of_day);
                 let ids = herd.update(&world, &[player.pos], daylight, dt);
-                ids.iter().filter_map(|&id| herd.get(id)).map(|m| (m.kind, m.pos)).collect()
+                ids.iter()
+                    .filter_map(|&id| herd.get(id))
+                    .map(|m| (m.kind, m.pos))
+                    .collect()
             }
             Some(o) => o.take_mob_calls(),
         };
@@ -815,15 +969,21 @@ fn main() {
                 // A creature in front of the targeted block takes the hit.
                 let block_hit = world.raycast(cam.pos, cam.forward(), 6.0);
                 let reach = block_hit.as_ref().map_or(4.5, |h| {
-                    let c = Vec3::new(h.block[0] as f32 + 0.5, h.block[1] as f32 + 0.5, h.block[2] as f32 + 0.5);
+                    let c = Vec3::new(
+                        h.block[0] as f32 + 0.5,
+                        h.block[1] as f32 + 0.5,
+                        h.block[2] as f32 + 0.5,
+                    );
                     ((c - cam.pos).length() - 0.5).min(4.5)
                 });
                 let mob_hit = match &mut online {
                     _ if !breaking => None,
-                    None => herd.pick(cam.pos, cam.forward(), reach).and_then(|(id, _)| {
-                        herd.knock(id, cam.forward(), cam.pos);
-                        herd.get(id).map(|m| m.kind)
-                    }),
+                    None => herd
+                        .pick(cam.pos, cam.forward(), reach)
+                        .and_then(|(id, _)| {
+                            herd.knock(id, cam.forward(), cam.pos);
+                            herd.get(id).map(|m| m.kind)
+                        }),
                     Some(o) => o.hit_mob(cam.pos, cam.forward(), reach),
                 };
                 if let Some(kind) = mob_hit {
@@ -846,7 +1006,8 @@ fn main() {
                     } else if placing {
                         let [px, py, pz] = hit.before;
                         if let Some(b) = inv.held() {
-                            if !player.overlaps_block(px, py, pz) && world.set_block(px, py, pz, b) {
+                            if !player.overlaps_block(px, py, pz) && world.set_block(px, py, pz, b)
+                            {
                                 inv.consume_held();
                                 sfx.placed(b);
                                 with_mods!(h => game_mods.block_placed(&mut h, [px, py, pz], b));
@@ -904,7 +1065,15 @@ fn main() {
         autosave_timer += dt;
         if autosave_timer >= AUTOSAVE_SECONDS {
             autosave_timer = 0.0;
-            save_everything(&mut world, &player, &cam, &inv, time_of_day, &weather, &game_mods);
+            save_everything(
+                &mut world,
+                &player,
+                &cam,
+                &inv,
+                time_of_day,
+                &weather,
+                &game_mods,
+            );
         }
 
         // ---- Render ------------------------------------------------------
@@ -941,10 +1110,18 @@ fn main() {
             let mut lights = Vec::new();
             if held {
                 let (f, u) = (cam.forward(), Vec3::UP);
-                lights.push(PointLight { pos: cam.pos + f * 0.5 - u * 0.3, radius: 13.0, color: [1.5, 0.8, 0.33] });
+                lights.push(PointLight {
+                    pos: cam.pos + f * 0.5 - u * 0.3,
+                    radius: 13.0,
+                    color: [1.5, 0.8, 0.33],
+                });
             }
             for g in creature::lights(&herd, online.as_ref()) {
-                lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
+                lights.push(PointLight {
+                    pos: g,
+                    radius: 7.0,
+                    color: [1.1, 0.55, 0.2],
+                });
             }
             entities.lights(&mut lights);
             lights.retain(|l| renderer.light_matters(&cam, l));
@@ -955,10 +1132,20 @@ fn main() {
             v.block_lights(cam.pos, &world, &pool);
             // The player's own body: nobody sees it, but the sun does.
             v.unseen.clear();
-            entity::push_avatar(&mut v.unseen, player.pos, cam.yaw, player.walk, player.swing, 0.0);
+            entity::push_avatar(
+                &mut v.unseen,
+                player.pos,
+                cam.yaw,
+                player.walk,
+                player.swing,
+                0.0,
+            );
             if v.needs_shadows(cam.pos, world.mesh_version()) {
                 let near = world.sections_around(cam.pos, kbx_render::vivid::Vivid::shadow_reach());
-                let items: Vec<DrawItem> = near.iter().map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col)).collect();
+                let items: Vec<DrawItem> = near
+                    .iter()
+                    .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
+                    .collect();
                 v.draw_shadows(cam.pos, world.mesh_version(), &items, &pool);
             }
         }
@@ -966,15 +1153,22 @@ fn main() {
             // What water mirrors may be anywhere around, seen or not.
             let mut near = world.sections_around(cam.pos, renderer.fog_end.min(112.0));
             let d2 = |&(cx, cz, ..): &(i32, i32, usize, &kbx_voxel::Column)| {
-                let (x, z) = ((cx * 16 + 8) as f32 - cam.pos.x, (cz * 16 + 8) as f32 - cam.pos.z);
+                let (x, z) = (
+                    (cx * 16 + 8) as f32 - cam.pos.x,
+                    (cz * 16 + 8) as f32 - cam.pos.z,
+                );
                 x * x + z * z
             };
             near.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
-            let near: Vec<DrawItem> = near.iter().map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col)).collect();
+            let near: Vec<DrawItem> = near
+                .iter()
+                .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
+                .collect();
             renderer.render_mirror(&cam, &near, &free_quads, &textures, &pool);
         }
         {
-            let visible = world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
+            let visible =
+                world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
             let items: Vec<DrawItem> = visible
                 .iter()
                 .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
@@ -994,7 +1188,11 @@ fn main() {
         }
         {
             let (w, h) = (renderer.width, renderer.height);
-            let mut canvas = Canvas { px: &mut renderer.color, w, h };
+            let mut canvas = Canvas {
+                px: &mut renderer.color,
+                w,
+                h,
+            };
             draw_hud(&mut canvas, &textures, &inv, &ui);
             if menu.open {
                 menu.draw(&mut canvas, &settings, online.is_some());
@@ -1006,10 +1204,18 @@ fn main() {
                 .name_tags()
                 .into_iter()
                 .filter(|(p, _)| (*p - cam.pos).length() < 48.0)
-                .filter_map(|(p, n)| renderer.project_point(&cam, p).map(|(x, y)| (x, y, n.to_uppercase())))
+                .filter_map(|(p, n)| {
+                    renderer
+                        .project_point(&cam, p)
+                        .map(|(x, y)| (x, y, n.to_uppercase()))
+                })
                 .collect();
             let (w, h) = (renderer.width, renderer.height);
-            let mut canvas = Canvas { px: &mut renderer.color, w, h };
+            let mut canvas = Canvas {
+                px: &mut renderer.color,
+                w,
+                h,
+            };
             for (x, y, name) in tags {
                 let tw = text_width(&name, 1);
                 canvas.shade(x as i32 - tw / 2 - 2, y as i32 - 2, tw + 5, 11, 120);
@@ -1028,7 +1234,8 @@ fn main() {
             title_timer = 0.0;
             let s = stats.summary();
             let rs = renderer.stats;
-            let ram = kbx_platform::process_memory().map_or(0.0, |m| m.working_set as f64 / 1048576.0);
+            let ram =
+                kbx_platform::process_memory().map_or(0.0, |m| m.working_set as f64 / 1048576.0);
             window.set_title(&format!(
                 "Kebitx Craft | {:.0} FPS | 1% low {:.0} | {:.2} ms | {} tris | chunks {} | RAM {:.0} MB | {:.1} {:.1} {:.1} | {} | {}{}{}{}",
                 s.avg_fps,
@@ -1077,16 +1284,38 @@ fn main() {
     }
 
     with_mods!(h => game_mods.shutdown(&mut h));
-    save_everything(&mut world, &player, &cam, &inv, time_of_day, &weather, &game_mods);
+    save_everything(
+        &mut world,
+        &player,
+        &cam,
+        &inv,
+        time_of_day,
+        &weather,
+        &game_mods,
+    );
     if let Some(o) = &mut online {
         o.disconnect();
     }
 }
 
 /// Showcase scenes for screenshots / visual checks.
-fn setup_demo(demo: &str, world: &mut World, cam: &Camera, inv: &mut Inventory, entities: &mut Entities, ui: &mut Ui) {
+fn setup_demo(
+    demo: &str,
+    world: &mut World,
+    cam: &Camera,
+    inv: &mut Inventory,
+    entities: &mut Entities,
+    ui: &mut Ui,
+) {
     use kbx_voxel::block::*;
-    for (b, n) in [(LOG, 12), (SAND, 9), (DIRT, 30), (COBBLE, 20), (GLASS, 2), (PLANKS, 7)] {
+    for (b, n) in [
+        (LOG, 12),
+        (SAND, 9),
+        (DIRT, 30),
+        (COBBLE, 20),
+        (GLASS, 2),
+        (PLANKS, 7),
+    ] {
         inv.add(b, n);
     }
     if demo == "ui" {
@@ -1109,7 +1338,9 @@ fn setup_demo(demo: &str, world: &mut World, cam: &Camera, inv: &mut Inventory, 
     // A stone pillar topped with a water source where the camera looks, and
     // a few dropped items next to it.
     let f = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
-    let Some(hit) = world.raycast(cam.pos, cam.forward(), 80.0) else { return };
+    let Some(hit) = world.raycast(cam.pos, cam.forward(), 80.0) else {
+        return;
+    };
     let [x, _, z] = hit.block;
     let p = Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5);
     let ground = world.surface_y(x, z).unwrap_or(60);
@@ -1130,7 +1361,15 @@ fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 9
     let s = bench_stats.summary();
     println!(
         "BENCH {} frames @ {}x{} dist {}: avg {:.1} FPS ({:.2} ms) | 1% low {:.1} | 0.1% low {:.1} | worst {:.2} ms",
-        n, cfg.width, cfg.height, cfg.distance, s.avg_fps, s.avg_ms, s.low1_fps, s.low01_fps, s.worst_ms
+        n,
+        cfg.width,
+        cfg.height,
+        cfg.distance,
+        s.avg_fps,
+        s.avg_ms,
+        s.low1_fps,
+        s.low01_fps,
+        s.worst_ms
     );
     let k = 1000.0 / n as f64;
     let world_quads: usize = world.columns.values().map(|c| c.quad_count()).sum();
@@ -1168,12 +1407,29 @@ fn print_bench(cfg: &Config, n: usize, bench_stats: &FrameStats, phase: &[f64; 9
 
 /// Section `sy` of a column, as the renderer takes it.
 fn draw_item(cx: i32, cz: i32, sy: usize, col: &kbx_voxel::Column) -> DrawItem<'_> {
-    let min = Vec3::new((cx * CHUNK_W as i32) as f32, (sy * 16) as f32, (cz * CHUNK_W as i32) as f32);
-    DrawItem { quads: &col.sections[sy], origin: min, scale: (1u32 << col.mesh_lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) }
+    let min = Vec3::new(
+        (cx * CHUNK_W as i32) as f32,
+        (sy * 16) as f32,
+        (cz * CHUNK_W as i32) as f32,
+    );
+    DrawItem {
+        quads: &col.sections[sy],
+        origin: min,
+        scale: (1u32 << col.mesh_lod) as f32,
+        min,
+        max: min + Vec3::new(16.0, 16.0, 16.0),
+    }
 }
 
 /// Applies the player settings to the world, the renderer and the sound.
-fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut World, r: &mut Renderer, sfx: &sound::Sfx) {
+fn apply_settings(
+    st: &menu::Settings,
+    lod: Option<i32>,
+    seed: u32,
+    world: &mut World,
+    r: &mut Renderer,
+    sfx: &sound::Sfx,
+) {
     // Full detail for the nearest half of the view distance.
     world.lod_start = match lod.unwrap_or((st.distance / 2).max(5)) {
         0 => 10_000,
@@ -1197,7 +1453,11 @@ fn draw_chat(c: &mut Canvas, ui: &Ui, s: i32, bottom: i32) {
     let mut y = bottom;
     if let Some(input) = &ui.typing {
         // Show the end of the input if it is longer than the box.
-        let cursor = if (ui.blink * 2.0) as i32 % 2 == 0 { "_" } else { " " };
+        let cursor = if (ui.blink * 2.0) as i32 % 2 == 0 {
+            "_"
+        } else {
+            " "
+        };
         let full = format!("> {input}{cursor}");
         let n = full.chars().count();
         let shown: String = full.chars().skip(n.saturating_sub(per_line)).collect();
@@ -1266,18 +1526,41 @@ fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
     let cell = 16 * s + 6;
     let x0 = (w - cell * HOTBAR_SLOTS as i32) / 2;
     let y0 = h - cell - 4;
-    c.shade(x0 - 2, y0 - 2, cell * HOTBAR_SLOTS as i32 + 4, cell + 4, 150);
+    c.shade(
+        x0 - 2,
+        y0 - 2,
+        cell * HOTBAR_SLOTS as i32 + 4,
+        cell + 4,
+        150,
+    );
     for i in 0..HOTBAR_SLOTS {
         let bx = x0 + i as i32 * cell;
         let selected = i == inv.selected;
-        c.frame(bx, y0, cell, cell, if selected { 3 } else { 1 }, if selected { 0xFFFFFF } else { 0x505050 });
-        let (block, count) = if inv.creative { (HOTBAR[i], 0) } else { (inv.slots[i].block, inv.slots[i].count) };
+        c.frame(
+            bx,
+            y0,
+            cell,
+            cell,
+            if selected { 3 } else { 1 },
+            if selected { 0xFFFFFF } else { 0x505050 },
+        );
+        let (block, count) = if inv.creative {
+            (HOTBAR[i], 0)
+        } else {
+            (inv.slots[i].block, inv.slots[i].count)
+        };
         if inv.creative || count > 0 {
             c.icon(bx + 3, y0 + 3, 16 * s, textures, block);
         }
         if count > 1 {
             let t = count.to_string();
-            c.text(bx + cell - 2 - text_width(&t, 1), y0 + cell - 9, 1, 0xFFFFFF, &t);
+            c.text(
+                bx + cell - 2 - text_width(&t, 1),
+                y0 + cell - 9,
+                1,
+                0xFFFFFF,
+                &t,
+            );
         }
     }
     if let Some(b) = inv.held() {
@@ -1313,14 +1596,34 @@ fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
         let (col, row) = ((i % 9) as i32, (i / 9) as i32);
         // Show the hotbar row last, like the hotbar at the bottom.
         let row = (row + 3) % 4;
-        let (bx, by) = (gx + col * cell, gy + row * cell + if row == 3 { 4 } else { 0 });
-        c.frame(bx, by, cell, cell, 1, if i == inv.selected { 0xFFFFFF } else { 0x606060 });
+        let (bx, by) = (
+            gx + col * cell,
+            gy + row * cell + if row == 3 { 4 } else { 0 },
+        );
+        c.frame(
+            bx,
+            by,
+            cell,
+            cell,
+            1,
+            if i == inv.selected {
+                0xFFFFFF
+            } else {
+                0x606060
+            },
+        );
         let st = inv.slots[i];
         if st.count > 0 {
             c.icon(bx + 3, by + 3, 16 * s, textures, st.block);
             if st.count > 1 {
                 let t = st.count.to_string();
-                c.text(bx + cell - 2 - text_width(&t, 1), by + cell - 9, 1, 0xFFFFFF, &t);
+                c.text(
+                    bx + cell - 2 - text_width(&t, 1),
+                    by + cell - 9,
+                    1,
+                    0xFFFFFF,
+                    &t,
+                );
             }
         }
     }
@@ -1366,7 +1669,10 @@ mod tests {
     #[test]
     fn chat_wraps_at_spaces() {
         assert_eq!(wrap_words("hola a todos", 20), ["hola a todos"]);
-        assert_eq!(wrap_words("traje 64 de ladrillo", 10), ["traje 64", "de", "ladrillo"]);
+        assert_eq!(
+            wrap_words("traje 64 de ladrillo", 10),
+            ["traje 64", "de", "ladrillo"]
+        );
         assert_eq!(wrap_words("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrap_words("", 4), [""]);
         for line in wrap_words("una frase bastante larga con palabras cortas y largas", 9) {

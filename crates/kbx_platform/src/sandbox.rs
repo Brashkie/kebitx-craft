@@ -42,7 +42,15 @@ mod sys {
     unsafe extern "system" {
         fn GetCurrentProcess() -> Handle;
         fn CloseHandle(h: Handle) -> i32;
-        fn DuplicateHandle(from: Handle, h: Handle, to: Handle, copy: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
+        fn DuplicateHandle(
+            from: Handle,
+            h: Handle,
+            to: Handle,
+            copy: *mut Handle,
+            access: u32,
+            inherit: i32,
+            options: u32,
+        ) -> i32;
         fn GetStdHandle(which: u32) -> Handle;
         fn SetStdHandle(which: u32, h: Handle) -> i32;
         fn SetErrorMode(mode: u32) -> u32;
@@ -59,7 +67,14 @@ mod sys {
     unsafe extern "system" {
         fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
         fn SetTokenInformation(token: Handle, class: i32, info: *const c_void, len: u32) -> i32;
-        fn AdjustTokenPrivileges(token: Handle, disable_all: i32, new: *const c_void, len: u32, old: *mut c_void, used: *mut u32) -> i32;
+        fn AdjustTokenPrivileges(
+            token: Handle,
+            disable_all: i32,
+            new: *const c_void,
+            len: u32,
+            old: *mut c_void,
+            used: *mut u32,
+        ) -> i32;
     }
     const STD_OUTPUT: u32 = -11i32 as u32;
     const STD_ERROR: u32 = -12i32 as u32;
@@ -80,7 +95,10 @@ mod sys {
         }
         // S-1-16-4096, "low mandatory level".
         let sid: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 16, 0, 0x10, 0, 0];
-        let label = Label { sid: sid.as_ptr(), attributes: 0x20 };
+        let label = Label {
+            sid: sid.as_ptr(),
+            attributes: 0x20,
+        };
         // SAFETY: structures as documented; the token is closed.
         unsafe {
             // No "stopped working" windows: a crash is the parent's business.
@@ -89,9 +107,25 @@ mod sys {
             if OpenProcessToken(GetCurrentProcess(), ADJUST, &mut token) == 0 {
                 return Err(failed("OpenProcessToken"));
             }
-            let ok = AdjustTokenPrivileges(token, 1, std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut()) != 0
-                && SetTokenInformation(token, INTEGRITY_LEVEL, &label as *const Label as *const c_void, (size_of::<Label>() + sid.len()) as u32) != 0;
-            let r = if ok { Ok(()) } else { Err(failed("lowering the integrity level")) };
+            let ok = AdjustTokenPrivileges(
+                token,
+                1,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+                && SetTokenInformation(
+                    token,
+                    INTEGRITY_LEVEL,
+                    &label as *const Label as *const c_void,
+                    (size_of::<Label>() + sid.len()) as u32,
+                ) != 0;
+            let r = if ok {
+                Ok(())
+            } else {
+                Err(failed("lowering the integrity level"))
+            };
             CloseHandle(token);
             r
         }
@@ -117,10 +151,24 @@ mod sys {
                     return Err(failed("CreateJobObject"));
                 }
                 let leash = Leash(OwnedHandle::from_raw_handle(job));
-                let ok = SetInformationJobObject(job, 9, &limits as *const JobLimits as *const c_void, size_of::<JobLimits>() as u32) != 0
-                    && SetInformationJobObject(job, 4, &everything as *const u32 as *const c_void, 4) != 0
+                let ok = SetInformationJobObject(
+                    job,
+                    9,
+                    &limits as *const JobLimits as *const c_void,
+                    size_of::<JobLimits>() as u32,
+                ) != 0
+                    && SetInformationJobObject(
+                        job,
+                        4,
+                        &everything as *const u32 as *const c_void,
+                        4,
+                    ) != 0
                     && AssignProcessToJobObject(job, child.as_raw_handle()) != 0;
-                if ok { Ok(leash) } else { Err(failed("limiting the process")) }
+                if ok {
+                    Ok(leash)
+                } else {
+                    Err(failed("limiting the process"))
+                }
             }
         }
     }
@@ -131,7 +179,16 @@ mod sys {
         // library, which keeps its own table of files.
         unsafe {
             let (me, mut copy) = (GetCurrentProcess(), std::ptr::null_mut());
-            if DuplicateHandle(me, GetStdHandle(STD_OUTPUT), me, &mut copy, 0, 0, SAME_ACCESS) == 0 {
+            if DuplicateHandle(
+                me,
+                GetStdHandle(STD_OUTPUT),
+                me,
+                &mut copy,
+                0,
+                0,
+                SAME_ACCESS,
+            ) == 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             let file = File::from_raw_handle(copy);

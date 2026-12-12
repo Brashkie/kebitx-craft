@@ -14,7 +14,6 @@ pub const RW: usize = CHUNK_W * 3;
 const RVOL: usize = RW * RW * CHUNK_H;
 const _: () = assert!(RW == kbx_native::light::RW && CHUNK_H == kbx_native::light::H);
 
-
 pub struct Region {
     pub blocks: Box<[Block]>,
     sky: Vec<u8>,
@@ -117,7 +116,13 @@ impl Region {
 
     /// Computes sky and block light for the whole region.
     pub fn compute_light(&mut self) {
-        kbx_native::light::compute(&self.blocks, &mut self.sky, &mut self.blk, &LIGHT, &mut self.scratch);
+        kbx_native::light::compute(
+            &self.blocks,
+            &mut self.sky,
+            &mut self.blk,
+            &LIGHT,
+            &mut self.scratch,
+        );
     }
 }
 
@@ -161,7 +166,10 @@ pub const KIND: [usize; 256] = {
         } else if is_clear(b) {
             t[i] = CLEAR;
         }
-        assert!(opacity(b) == if t[i] == OPAQUE { 15 } else { ABSORBS[t[i]] }, "opacity changed: update KIND");
+        assert!(
+            opacity(b) == if t[i] == OPAQUE { 15 } else { ABSORBS[t[i]] },
+            "opacity changed: update KIND"
+        );
         i += 1;
     }
     t

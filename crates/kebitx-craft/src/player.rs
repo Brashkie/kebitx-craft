@@ -45,12 +45,25 @@ pub struct MoveInput {
 }
 
 impl MoveInput {
-    pub const NONE: MoveInput = MoveInput { wish: Vec3::ZERO, jump: false, descend: false, sprint: false };
+    pub const NONE: MoveInput = MoveInput {
+        wish: Vec3::ZERO,
+        jump: false,
+        descend: false,
+        sprint: false,
+    };
 }
 
 impl Player {
     pub fn new(pos: Vec3) -> Player {
-        Player { pos, vel: Vec3::ZERO, on_ground: false, flying: false, in_water: false, walk: 0.0, swing: 0.0 }
+        Player {
+            pos,
+            vel: Vec3::ZERO,
+            on_ground: false,
+            flying: false,
+            in_water: false,
+            walk: 0.0,
+            swing: 0.0,
+        }
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -77,7 +90,11 @@ impl Player {
         let mut wish = input.wish;
         wish.y = 0.0;
         let wish = wish.normalize();
-        let (fx, fy, fz) = (self.pos.x.floor() as i32, (self.pos.y + 0.4).floor() as i32, self.pos.z.floor() as i32);
+        let (fx, fy, fz) = (
+            self.pos.x.floor() as i32,
+            (self.pos.y + 0.4).floor() as i32,
+            self.pos.z.floor() as i32,
+        );
         self.in_water = is_water(world.get_block(fx, fy, fz));
 
         if self.flying {
@@ -96,7 +113,11 @@ impl Player {
             self.vel.z += (wish.z * SWIM_SPEED - self.vel.z) * k;
             self.vel.y += (if input.jump { 4.0 } else { -2.0 } - self.vel.y) * k;
         } else {
-            let speed = if input.sprint { SPRINT_SPEED } else { WALK_SPEED };
+            let speed = if input.sprint {
+                SPRINT_SPEED
+            } else {
+                WALK_SPEED
+            };
             // Snappy ground control, weaker in the air.
             let control = if self.on_ground { 18.0 } else { 4.0 };
             let k = (control * dt).min(1.0);
@@ -112,6 +133,12 @@ impl Player {
             unbury(world, &mut self.pos, HALF_WIDTH, HEIGHT);
         }
         self.on_ground = move_box(world, &mut self.pos, &mut self.vel, HALF_WIDTH, HEIGHT, dt);
-        animate(&mut self.walk, &mut self.swing, before, self.pos, if self.flying { 0.0 } else { dt });
+        animate(
+            &mut self.walk,
+            &mut self.swing,
+            before,
+            self.pos,
+            if self.flying { 0.0 } else { dt },
+        );
     }
 }

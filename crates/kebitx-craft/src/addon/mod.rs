@@ -78,19 +78,33 @@ impl Addon {
     /// Compiles one add-on on its own (no blocks of other add-ons, ids
     /// that are not kept); a mistake is reported as `line:column: what`.
     pub fn compile(source: &str, language: Language) -> Result<Addon, String> {
-        let mut out = compile_all(vec![("".into(), source.to_string(), language)], &mut Palette::default());
-        out.pop().unwrap().1.map_err(|e| e.trim_start_matches(':').to_string())
+        let mut out = compile_all(
+            vec![("".into(), source.to_string(), language)],
+            &mut Palette::default(),
+        );
+        out.pop()
+            .unwrap()
+            .1
+            .map_err(|e| e.trim_start_matches(':').to_string())
     }
 
     fn build(p: Program) -> Result<Addon, String> {
         let mut a = x64::Assembler::new();
         let (mut on, mut commands) = (Vec::new(), Vec::new());
         for (t, e) in &p.on {
-            let args = if matches!(t, Trigger::Broken | Trigger::Placed) { 4 } else { 0 };
+            let args = if matches!(t, Trigger::Broken | Trigger::Placed) {
+                4
+            } else {
+                0
+            };
             on.push((*t, a.entry(e, args)?, 0.0));
         }
         for c in p.commands {
-            commands.push(Command { entry: a.entry(&c.entry, c.args.len())?, name: c.name, args: c.args });
+            commands.push(Command {
+                entry: a.entry(&c.entry, c.args.len())?,
+                name: c.name,
+                args: c.args,
+            });
         }
         let mut bytes = a.finish();
         let size = bytes.len();
@@ -100,7 +114,14 @@ impl Addon {
             name: p.name,
             file: String::new(),
             var_names,
-            recipes: p.recipes.into_iter().map(|(inputs, output)| Recipe { inputs: inputs.into(), output }).collect(),
+            recipes: p
+                .recipes
+                .into_iter()
+                .map(|(inputs, output)| Recipe {
+                    inputs: inputs.into(),
+                    output,
+                })
+                .collect(),
             vars,
             on,
             commands,
@@ -114,7 +135,12 @@ impl Addon {
     }
 
     fn run(&mut self, h: &mut Host, entry: usize, args: [i32; MAX_ARGS]) {
-        let (vars, seed, code, structures) = (self.vars.as_mut_ptr(), self.seed, self.code.at(entry), &self.structures[..]);
+        let (vars, seed, code, structures) = (
+            self.vars.as_mut_ptr(),
+            self.seed,
+            self.code.at(entry),
+            &self.structures[..],
+        );
         let stopped;
         (stopped, self.seed) = with_api(h, |api| {
             let mut env = Env::new(api, vars, seed, structures);
@@ -128,7 +154,10 @@ impl Addon {
         });
         if stopped && !self.warned {
             self.warned = true;
-            h.lines.push(format!("add-on {}: too much work in one event, it was cut short", self.name));
+            h.lines.push(format!(
+                "add-on {}: too much work in one event, it was cut short",
+                self.name
+            ));
         }
     }
 
@@ -142,7 +171,10 @@ impl Addon {
 
     /// Its variables: name and value.
     pub fn variables(&self) -> impl Iterator<Item = (&str, i32)> {
-        self.var_names.iter().map(String::as_str).zip(self.vars.iter().copied())
+        self.var_names
+            .iter()
+            .map(String::as_str)
+            .zip(self.vars.iter().copied())
     }
 
     /// Gives a variable the value it had when the world was saved. One the
@@ -177,8 +209,14 @@ impl Addon {
     pub fn settle(&self, h: &mut Host, (cx, cz): (i32, i32)) {
         use kbx_voxel::noise::hash3;
         for (k, s) in self.structures.iter().enumerate() {
-            let Some((on, one_in)) = &s.appears else { continue };
-            let name = self.name.bytes().chain(s.name.bytes()).fold(k as u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            let Some((on, one_in)) = &s.appears else {
+                continue;
+            };
+            let name = self
+                .name
+                .bytes()
+                .chain(s.name.bytes())
+                .fold(k as u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
             let seed = h.world.generator.seed ^ name;
             if hash3(cx, 0, cz, seed) % one_in != 0 {
                 continue;
@@ -188,19 +226,32 @@ impl Addon {
             let place = (1..9).filter_map(|n| {
                 let r = hash3(cx, n, cz, seed);
                 let (x, z) = (cx * 16 + (r & 15) as i32, cz * 16 + (r >> 4 & 15) as i32);
-                let ys: Vec<i32> = corners.iter().filter_map(|c| h.world.surface_y(x + c[0], z + c[1])).collect();
+                let ys: Vec<i32> = corners
+                    .iter()
+                    .filter_map(|c| h.world.surface_y(x + c[0], z + c[1]))
+                    .collect();
                 let (low, high) = (*ys.iter().min()?, *ys.iter().max()?);
                 let y = h.world.surface_y(x, z)?;
                 let dry = !block::is_water(h.world.get_block(x, y + 1, z));
-                (ys.len() == 5 && high - low <= 3 && dry && on.contains(&h.world.get_block(x, y, z))).then_some((high - low, [x, y, z], (r >> 8) as i32 & 3))
+                (ys.len() == 5
+                    && high - low <= 3
+                    && dry
+                    && on.contains(&h.world.get_block(x, y, z)))
+                .then_some((high - low, [x, y, z], (r >> 8) as i32 & 3))
             });
-            let Some((_, [x, y, z], turn)) = place.min_by_key(|p| p.0) else { continue };
+            let Some((_, [x, y, z], turn)) = place.min_by_key(|p| p.0) else {
+                continue;
+            };
             for ([dx, dy, dz], b) in s.turned(turn) {
                 let p = [x + dx, y + 1 + dy, z + dz];
                 h.world.set_block(p[0], p[1], p[2], b);
                 // Its lowest layer stands on something.
                 let mut under = p[1] - 1;
-                while dy == 0 && b != block::AIR && under > p[1] - 6 && !block::is_solid(h.world.get_block(p[0], under, p[2])) {
+                while dy == 0
+                    && b != block::AIR
+                    && under > p[1] - 6
+                    && !block::is_solid(h.world.get_block(p[0], under, p[2]))
+                {
                     h.world.set_block(p[0], under, p[2], b);
                     under -= 1;
                 }
@@ -212,14 +263,28 @@ impl Addon {
         let now = [(0.0..0.5).contains(&*h.time), h.weather.raining()];
         if let Some([day, rain]) = self.sky.replace(now) {
             if day != now[0] {
-                self.fire(h, if now[0] { Trigger::Dawn } else { Trigger::Dusk }, [0; MAX_ARGS]);
+                self.fire(
+                    h,
+                    if now[0] { Trigger::Dawn } else { Trigger::Dusk },
+                    [0; MAX_ARGS],
+                );
             }
             if rain != now[1] {
-                self.fire(h, if now[1] { Trigger::Rain } else { Trigger::Clear }, [0; MAX_ARGS]);
+                self.fire(
+                    h,
+                    if now[1] {
+                        Trigger::Rain
+                    } else {
+                        Trigger::Clear
+                    },
+                    [0; MAX_ARGS],
+                );
             }
         }
         for i in 0..self.on.len() {
-            let (Trigger::Every(period), entry, since) = &mut self.on[i] else { continue };
+            let (Trigger::Every(period), entry, since) = &mut self.on[i] else {
+                continue;
+            };
             *since += dt;
             if *since >= *period {
                 // After a long frame it runs once, not many times.
@@ -234,7 +299,9 @@ impl Addon {
     pub fn command(&mut self, h: &mut Host, line: &str) -> bool {
         let mut words = line.trim_start_matches('/').split_whitespace();
         let name = words.next().unwrap_or("");
-        let Some(c) = self.commands.iter().find(|c| c.name == name) else { return false };
+        let Some(c) = self.commands.iter().find(|c| c.name == name) else {
+            return false;
+        };
         let words: Vec<&str> = words.collect();
         let mut args = [0; MAX_ARGS];
         let mut valid = words.len() <= c.args.len();
@@ -249,7 +316,8 @@ impl Addon {
             self.run(h, c.entry, args);
         } else {
             let names: String = c.args.iter().map(|a| format!(" [{}]", a.0)).collect();
-            h.lines.push(format!("usage: /{name}{names} (whole numbers)"));
+            h.lines
+                .push(format!("usage: /{name}{names} (whole numbers)"));
         }
         true
     }
@@ -259,9 +327,15 @@ impl Addon {
 /// each, with what came of it. Their blocks get ids from `palette` (the
 /// world's) and are registered before anything is compiled, so that every
 /// add-on can use every block by name.
-pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette) -> Vec<(String, Result<Addon, String>)> {
+pub fn compile_all(
+    files: Vec<(String, String, Language)>,
+    palette: &mut Palette,
+) -> Vec<(String, Result<Addon, String>)> {
     if !std::arch::is_x86_feature_detected!("sse4.1") {
-        return files.into_iter().map(|f| (f.0, Err(" add-ons need a CPU with SSE4.1".into()))).collect();
+        return files
+            .into_iter()
+            .map(|f| (f.0, Err(" add-ons need a CPU with SSE4.1".into())))
+            .collect();
     }
     let at = |name: &str, text: &str, e: value::Error| {
         let (line, column) = value::position(text, e.at);
@@ -274,7 +348,9 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
             Language::Yaml => yaml::parse,
             Language::Toml => toml::parse,
         };
-        let r = parse(&text).and_then(|v| Ok((ir::blocks(&v)?, v))).map_err(|e| at(&name, &text, e));
+        let r = parse(&text)
+            .and_then(|v| Ok((ir::blocks(&v)?, v)))
+            .map_err(|e| at(&name, &text, e));
         // Creatures are read after every block is known: they live on them.
         read.push((name, text, r));
     }
@@ -283,18 +359,40 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
     let mut creatures: Vec<String> = Vec::new();
     for (name, text, r) in &mut read {
         let Ok((defs, _)) = r else { continue };
-        let clash = defs.iter().find(|d| taken.contains(&d.name)).map(|d| (d.at, d.name.clone()));
+        let clash = defs
+            .iter()
+            .find(|d| taken.contains(&d.name))
+            .map(|d| (d.at, d.name.clone()));
         if let Some((pos, block)) = clash {
-            *r = Err(at(name, text, value::Error { at: pos, what: format!("another add-on already has a block \"{block}\"") }));
+            *r = Err(at(
+                name,
+                text,
+                value::Error {
+                    at: pos,
+                    what: format!("another add-on already has a block \"{block}\""),
+                },
+            ));
             continue;
         }
         for d in defs.iter() {
             let Some(id) = palette.assign(&d.name, d.behaviour) else {
-                *r = Err(at(name, text, value::Error { at: d.at, what: "too many blocks of this kind in this world".into() }));
+                *r = Err(at(
+                    name,
+                    text,
+                    value::Error {
+                        at: d.at,
+                        what: "too many blocks of this kind in this world".into(),
+                    },
+                ));
                 break;
             };
             taken.push(d.name.clone());
-            let custom = Custom { name: d.name.clone(), sounds_like: d.sounds_like, drops: Some(id), faces: d.faces.clone() };
+            let custom = Custom {
+                name: d.name.clone(),
+                sounds_like: d.sounds_like,
+                drops: Some(id),
+                faces: d.faces.clone(),
+            };
             kbx_voxel::custom::register(id, custom);
         }
     }
@@ -302,17 +400,28 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
     for (name, text, r) in &mut read {
         let Ok((defs, _)) = r else { continue };
         for d in defs.iter() {
-            let Some(id) = kbx_voxel::custom::find(&d.name) else { continue };
+            let Some(id) = kbx_voxel::custom::find(&d.name) else {
+                continue;
+            };
             let drops = match &d.drops {
                 Drops::Itself => Some(id),
                 Drops::Nothing => None,
-                Drops::Named(pos, other) => match block::named(other).filter(|&b| kbx_voxel::custom::is_item(b)) {
-                    Some(b) => Some(b),
-                    None => {
-                        *r = Err(at(name, text, value::Error { at: *pos, what: format!("\"{other}\" is not a block that can be held") }));
-                        break;
+                Drops::Named(pos, other) => {
+                    match block::named(other).filter(|&b| kbx_voxel::custom::is_item(b)) {
+                        Some(b) => Some(b),
+                        None => {
+                            *r = Err(at(
+                                name,
+                                text,
+                                value::Error {
+                                    at: *pos,
+                                    what: format!("\"{other}\" is not a block that can be held"),
+                                },
+                            ));
+                            break;
+                        }
                     }
-                },
+                }
             };
             let mut c = kbx_voxel::custom::get(id).unwrap().clone();
             c.drops = drops;
@@ -332,7 +441,17 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
         };
         for mut d in defs {
             if creatures.contains(&d.species.name) {
-                *r = Err(at(name, text, value::Error { at: d.at, what: format!("another add-on already has a creature \"{}\"", d.species.name) }));
+                *r = Err(at(
+                    name,
+                    text,
+                    value::Error {
+                        at: d.at,
+                        what: format!(
+                            "another add-on already has a creature \"{}\"",
+                            d.species.name
+                        ),
+                    },
+                ));
                 break;
             }
             // Textures get their ids now: parts said which of theirs.
@@ -347,7 +466,14 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
                 }
             }
             if ids.len() < d.textures.len() {
-                *r = Err(at(name, text, value::Error { at: d.at, what: "there is no room for more creature textures".into() }));
+                *r = Err(at(
+                    name,
+                    text,
+                    value::Error {
+                        at: d.at,
+                        what: "there is no room for more creature textures".into(),
+                    },
+                ));
                 break;
             }
             for p in &mut d.species.parts {
@@ -356,7 +482,14 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
             }
             creatures.push(d.species.name.clone());
             if kbx_life::species::register(d.species).is_none() {
-                *r = Err(at(name, text, value::Error { at: d.at, what: "too many kinds of creatures".into() }));
+                *r = Err(at(
+                    name,
+                    text,
+                    value::Error {
+                        at: d.at,
+                        what: "too many kinds of creatures".into(),
+                    },
+                ));
                 break;
             }
         }
@@ -364,9 +497,15 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
     // 3. Compile.
     read.into_iter()
         .map(|(name, text, r)| {
-            let mut r = r.and_then(|(_, v)| ir::load(&v).map_err(|e| at(&name, &text, e))).and_then(Addon::build);
+            let mut r = r
+                .and_then(|(_, v)| ir::load(&v).map_err(|e| at(&name, &text, e)))
+                .and_then(Addon::build);
             if let Ok(a) = &mut r {
-                a.file = name.rsplit('/').next().unwrap_or("").replace(['\t', '\n'], " ");
+                a.file = name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .replace(['\t', '\n'], " ");
             }
             (name, r)
         })
@@ -376,7 +515,9 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
 /// Compiles every add-on of `dir`, in name order. A wrong one is reported
 /// in `lines` and skipped.
 pub fn load(dir: &Path, palette: &mut Palette, lines: &mut Vec<String>) -> Vec<Addon> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
     files.retain(|p| Language::of(p).is_some());
     files.sort();
     let mut sources = Vec::new();
@@ -392,7 +533,10 @@ pub fn load(dir: &Path, palette: &mut Palette, lines: &mut Vec<String>) -> Vec<A
     for (name, r) in compile_all(sources, palette) {
         match r {
             Ok(a) => {
-                println!("add-on compiled: {} ({name}): {} bytes of x86-64", a.name, a.size);
+                println!(
+                    "add-on compiled: {} ({name}): {} bytes of x86-64",
+                    a.name, a.size
+                );
                 out.push(a);
             }
             Err(e) => {
@@ -410,12 +554,31 @@ pub fn load(dir: &Path, palette: &mut Palette, lines: &mut Vec<String>) -> Vec<A
 /// Compiles one file and says so; an error begins with `file:line:column`.
 pub fn check(path: &Path) -> Result<Addon, String> {
     let name = path.display().to_string().replace('\\', "/");
-    let language = Language::of(path).ok_or_else(|| format!("{name}: an add-on is a .yaml or .toml file"))?;
+    let language =
+        Language::of(path).ok_or_else(|| format!("{name}: an add-on is a .yaml or .toml file"))?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
     let start = std::time::Instant::now();
-    let a = compile_all(vec![(name.clone(), text, language)], &mut Palette::default()).pop().unwrap().1?;
+    let a = compile_all(
+        vec![(name.clone(), text, language)],
+        &mut Palette::default(),
+    )
+    .pop()
+    .unwrap()
+    .1?;
     let blocks = kbx_voxel::custom::all().len();
-    println!("add-on compiled: {} ({name}): {} bytes of x86-64, {blocks} blocks, in {} us", a.name, a.size, start.elapsed().as_micros());
+    println!(
+        "add-on compiled: {} ({name}): {} bytes of x86-64, {blocks} blocks, in {} us",
+        a.name,
+        a.size,
+        start.elapsed().as_micros()
+    );
     Ok(a)
 }
 
+/// The blocks of add-ons are registered for the whole process, as a world
+/// opens once per run. Tests that register or look them up take turns.
+#[cfg(test)]
+pub(crate) fn blocks_lock() -> std::sync::MutexGuard<'static, ()> {
+    static BLOCKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    BLOCKS.lock().unwrap_or_else(|e| e.into_inner())
+}

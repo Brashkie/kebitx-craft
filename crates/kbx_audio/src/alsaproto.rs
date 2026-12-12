@@ -64,7 +64,11 @@ const S32_LE: u32 = 10;
 impl HwParams {
     /// Stereo at `rate`; `roomy` accepts a longer delay (up to ~0.2 s).
     pub fn request(rate: u32, wide: bool, roomy: bool) -> HwParams {
-        let any = Interval { min: 0, max: u32::MAX, flags: 0 };
+        let any = Interval {
+            min: 0,
+            max: u32::MAX,
+            flags: 0,
+        };
         let mut p = HwParams {
             flags: 0,
             masks: [[u32::MAX; 8]; 3],
@@ -100,12 +104,19 @@ impl HwParams {
 
 /// What to ask a device for, best first: (rate, 32-bit samples, long delay).
 pub fn choices(rate: u32) -> impl Iterator<Item = (u32, bool, bool)> {
-    [false, true].into_iter().flat_map(move |roomy| [rate, 48_000, 96_000].into_iter().flat_map(move |hz| [false, true].map(|wide| (hz, wide, roomy))))
+    [false, true].into_iter().flat_map(move |roomy| {
+        [rate, 48_000, 96_000]
+            .into_iter()
+            .flat_map(move |hz| [false, true].map(|wide| (hz, wide, roomy)))
+    })
 }
 
 /// `pcmC0D3p` -> card 0, device 3. Capture devices end in `c`.
 pub fn playback_device(name: &str) -> Option<(u32, u32)> {
-    let (card, dev) = name.strip_prefix("pcmC")?.strip_suffix('p')?.split_once('D')?;
+    let (card, dev) = name
+        .strip_prefix("pcmC")?
+        .strip_suffix('p')?
+        .split_once('D')?;
     Some((card.parse().ok()?, dev.parse().ok()?))
 }
 
@@ -122,7 +133,11 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(from: u32, to: u32) -> Resampler {
-        Resampler { step: ((from as u64) << 32) / to as u64, at: 1 << 32, last: [0; 2] }
+        Resampler {
+            step: ((from as u64) << 32) / to as u64,
+            at: 1 << 32,
+            last: [0; 2],
+        }
     }
 
     /// Appends `frames` (interleaved) as little-endian samples.
@@ -139,7 +154,11 @@ impl Resampler {
                 let get = |i: usize| if i == 0 { self.last[c] } else { frames[i * 2 - 2 + c] } as i64;
                 let (a, b) = (get(i), if t == 0 { 0 } else { get(i + 1) });
                 // 16 more bits than a sample.
-                let v = if t == 0 { a << 16 } else { (a << 16) + (b - a) * t };
+                let v = if t == 0 {
+                    a << 16
+                } else {
+                    (a << 16) + (b - a) * t
+                };
                 if wide {
                     out.extend_from_slice(&(v as i32).to_le_bytes());
                 } else {
@@ -166,10 +185,20 @@ mod tests {
         assert_eq!(HW_PARAMS, 0xC260_4111);
         assert_eq!(PREPARE, 0x4140);
         assert_eq!(WRITEI, 0x4018_4150);
-        assert_eq!([offset_of!(HwParams, intervals), offset_of!(HwParams, asked), offset_of!(HwParams, fifo)], [260, 512, 536]);
+        assert_eq!(
+            [
+                offset_of!(HwParams, intervals),
+                offset_of!(HwParams, asked),
+                offset_of!(HwParams, fifo)
+            ],
+            [260, 512, 536]
+        );
         let p = HwParams::request(48_000, true, false);
         assert_eq!(p.masks[FORMAT][0], 1 << 10);
-        assert_eq!((p.intervals[RATE].min, p.intervals[RATE].max), (48_000, 48_000));
+        assert_eq!(
+            (p.intervals[RATE].min, p.intervals[RATE].max),
+            (48_000, 48_000)
+        );
         assert_eq!(choices(44_100).next(), Some((44_100, false, false)));
         assert_eq!(choices(44_100).count(), 12);
         assert_eq!(playback_device("pcmC1D10p"), Some((1, 10)));
@@ -179,10 +208,13 @@ mod tests {
 
     #[test]
     fn resampling_keeps_pitch_and_level() {
-        let tone: Vec<i16> = (0..44_100).flat_map(|i| {
-            let v = ((i as f32 * 441.0 * std::f32::consts::TAU / 44_100.0).sin() * 10_000.0) as i16;
-            [v, -v]
-        }).collect();
+        let tone: Vec<i16> = (0..44_100)
+            .flat_map(|i| {
+                let v =
+                    ((i as f32 * 441.0 * std::f32::consts::TAU / 44_100.0).sin() * 10_000.0) as i16;
+                [v, -v]
+            })
+            .collect();
         let run = |to: u32, wide: bool| {
             let mut r = Resampler::new(44_100, to);
             let mut out = Vec::new();
@@ -192,13 +224,20 @@ mod tests {
         // The same rate changes nothing.
         let same: Vec<u8> = tone.iter().flat_map(|s| s.to_le_bytes()).collect();
         assert!(run(44_100, false) == same);
-        let out: Vec<i16> = run(48_000, false).chunks_exact(4).map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
+        let out: Vec<i16> = run(48_000, false)
+            .chunks_exact(4)
+            .map(|f| i16::from_le_bytes([f[0], f[1]]))
+            .collect();
         assert!((47_990..=48_001).contains(&out.len()), "{}", out.len());
         let crossings = out.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
         assert!((439..=442).contains(&crossings), "{crossings} Hz");
         let peak = out.iter().map(|v| v.unsigned_abs()).max().unwrap();
         assert!((9_900..=10_000).contains(&peak), "{peak}");
-        assert!(out.windows(2).all(|w| (w[1] as i32 - w[0] as i32).abs() < 700), "no clicks between blocks");
+        assert!(
+            out.windows(2)
+                .all(|w| (w[1] as i32 - w[0] as i32).abs() < 700),
+            "no clicks between blocks"
+        );
         assert_eq!(run(48_000, true).len(), out.len() * 8);
     }
 }

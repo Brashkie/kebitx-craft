@@ -20,15 +20,27 @@ impl Client {
     /// Connects and completes the handshake (blocks up to `timeout`).
     /// `addr`: `host:port`, or just `host` for the default port.
     pub fn connect(addr: &str, name: &str, view: u8, timeout: Duration) -> Result<Client, String> {
-        let full = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
+        let full = if addr.contains(':') {
+            addr.to_string()
+        } else {
+            format!("{addr}:{DEFAULT_PORT}")
+        };
         let target = full
             .to_socket_addrs()
             .map_err(|e| format!("cannot resolve {full}: {e}"))?
             .next()
             .ok_or_else(|| format!("cannot resolve {full}"))?;
-        let stream = TcpStream::connect_timeout(&target, timeout).map_err(|e| format!("cannot connect to {full}: {e}"))?;
+        let stream = TcpStream::connect_timeout(&target, timeout)
+            .map_err(|e| format!("cannot connect to {full}: {e}"))?;
         let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
-        conn.send(&ClientMsg::Hello { protocol: PROTOCOL, name: name.to_string(), view }.encode());
+        conn.send(
+            &ClientMsg::Hello {
+                protocol: PROTOCOL,
+                name: name.to_string(),
+                view,
+            }
+            .encode(),
+        );
         conn.flush();
 
         let start = Instant::now();
@@ -43,10 +55,15 @@ impl Client {
             }
             for (kind, payload) in conn.receive() {
                 match ServerMsg::decode(kind, &payload) {
-                    Some(ServerMsg::Reject { reason }) => return Err(format!("rejected: {reason}")),
-                    Some(ServerMsg::Welcome { id, seed, time, spawn }) if welcome.is_none() => {
-                        welcome = Some((id, seed, time, spawn))
+                    Some(ServerMsg::Reject { reason }) => {
+                        return Err(format!("rejected: {reason}"));
                     }
+                    Some(ServerMsg::Welcome {
+                        id,
+                        seed,
+                        time,
+                        spawn,
+                    }) if welcome.is_none() => welcome = Some((id, seed, time, spawn)),
                     Some(m) if welcome.is_some() => early.push(m),
                     _ => return Err("unexpected data from the server".into()),
                 }
@@ -54,7 +71,14 @@ impl Client {
             std::thread::sleep(Duration::from_millis(2));
         }
         let (id, seed, time, spawn) = welcome.unwrap();
-        Ok(Client { conn, pending: early, id, seed, time, spawn })
+        Ok(Client {
+            conn,
+            pending: early,
+            id,
+            seed,
+            time,
+            spawn,
+        })
     }
 
     /// Messages received since the last call (never blocks).

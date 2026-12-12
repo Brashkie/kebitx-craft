@@ -243,5 +243,8 @@ pub fn name(b: Block) -> &'static str {
 
 /// The block with this name, the game's own or an add-on's.
 pub fn named(n: &str) -> Option<Block> {
-    (0..=CACTUS).chain(LATER).find(|&b| name(b) == n).or_else(|| crate::custom::find(n))
+    (0..=CACTUS)
+        .chain(LATER)
+        .find(|&b| name(b) == n)
+        .or_else(|| crate::custom::find(n))
 }

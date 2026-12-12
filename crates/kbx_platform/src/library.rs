@@ -24,7 +24,11 @@ mod sys {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a null-terminated UTF-16 path.
         let h = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if h.is_null() { Err(std::io::Error::last_os_error().to_string()) } else { Ok(h) }
+        if h.is_null() {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(h)
+        }
     }
     pub fn symbol(h: *mut c_void, name: &CString) -> *mut c_void {
         unsafe { GetProcAddress(h, name.as_ptr() as *const i8) }
@@ -57,7 +61,11 @@ mod sys {
                 return Ok(h);
             }
             let e = dlerror();
-            Err(if e.is_null() { "unknown error".into() } else { CStr::from_ptr(e).to_string_lossy().into_owned() })
+            Err(if e.is_null() {
+                "unknown error".into()
+            } else {
+                CStr::from_ptr(e).to_string_lossy().into_owned()
+            })
         }
     }
     pub fn symbol(h: *mut c_void, name: &CString) -> *mut c_void {

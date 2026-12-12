@@ -29,15 +29,42 @@ pub struct Recipe {
 
 /// Kebitx's own recipe book (no crafting grid: ingredients and counts).
 pub const RECIPES: &[Recipe] = &[
-    Recipe { inputs: Cow::Borrowed(&[(LOG, 1)]), output: (PLANKS, 4) },
-    Recipe { inputs: Cow::Borrowed(&[(BIRCH_LOG, 1)]), output: (PLANKS, 4) },
-    Recipe { inputs: Cow::Borrowed(&[(PINE_LOG, 1)]), output: (PLANKS, 4) },
-    Recipe { inputs: Cow::Borrowed(&[(MOSSY, 1)]), output: (COBBLE, 1) },
-    Recipe { inputs: Cow::Borrowed(&[(COBBLE, 1)]), output: (STONE, 1) },
-    Recipe { inputs: Cow::Borrowed(&[(SAND, 2)]), output: (GLASS, 1) },
-    Recipe { inputs: Cow::Borrowed(&[(DIRT, 2), (SAND, 2)]), output: (BRICK, 2) },
-    Recipe { inputs: Cow::Borrowed(&[(GLASS, 1), (LOG, 1)]), output: (LAMP, 1) },
-    Recipe { inputs: Cow::Borrowed(&[(PLANKS, 3)]), output: (LOG, 1) },
+    Recipe {
+        inputs: Cow::Borrowed(&[(LOG, 1)]),
+        output: (PLANKS, 4),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(BIRCH_LOG, 1)]),
+        output: (PLANKS, 4),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(PINE_LOG, 1)]),
+        output: (PLANKS, 4),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(MOSSY, 1)]),
+        output: (COBBLE, 1),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(COBBLE, 1)]),
+        output: (STONE, 1),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(SAND, 2)]),
+        output: (GLASS, 1),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(DIRT, 2), (SAND, 2)]),
+        output: (BRICK, 2),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(GLASS, 1), (LOG, 1)]),
+        output: (LAMP, 1),
+    },
+    Recipe {
+        inputs: Cow::Borrowed(&[(PLANKS, 3)]),
+        output: (LOG, 1),
+    },
 ];
 
 #[derive(Clone)]
@@ -51,7 +78,11 @@ pub struct Inventory {
 
 impl Default for Inventory {
     fn default() -> Self {
-        Inventory { slots: [Stack::default(); SLOTS], selected: 0, creative: false }
+        Inventory {
+            slots: [Stack::default(); SLOTS],
+            selected: 0,
+            creative: false,
+        }
     }
 }
 
@@ -63,7 +94,11 @@ impl Inventory {
                 if n == 0 {
                     return 0;
                 }
-                let fits = if pass == 0 { s.count > 0 && s.block == block } else { s.is_empty() };
+                let fits = if pass == 0 {
+                    s.count > 0 && s.block == block
+                } else {
+                    s.is_empty()
+                };
                 if fits {
                     s.block = block;
                     let take = (MAX_STACK - s.count).min(n);
@@ -76,7 +111,11 @@ impl Inventory {
     }
 
     pub fn count(&self, block: Block) -> u32 {
-        self.slots.iter().filter(|s| s.block == block).map(|s| s.count as u32).sum()
+        self.slots
+            .iter()
+            .filter(|s| s.block == block)
+            .map(|s| s.count as u32)
+            .sum()
     }
 
     /// Removes `n` blocks (from any slots, last first). False if not enough.
@@ -144,8 +183,20 @@ mod tests {
     fn add_stacks_and_overflows() {
         let mut inv = Inventory::default();
         assert_eq!(inv.add(DIRT, 100), 0);
-        assert_eq!(inv.slots[0], Stack { block: DIRT, count: 64 });
-        assert_eq!(inv.slots[1], Stack { block: DIRT, count: 36 });
+        assert_eq!(
+            inv.slots[0],
+            Stack {
+                block: DIRT,
+                count: 64
+            }
+        );
+        assert_eq!(
+            inv.slots[1],
+            Stack {
+                block: DIRT,
+                count: 36
+            }
+        );
         assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 36 - 100));
         assert_eq!(inv.count(DIRT), 64 * 36);
     }

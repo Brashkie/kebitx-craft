@@ -59,7 +59,8 @@ pub mod ask {
 }
 
 pub fn put(out: &mut Vec<u8>, v: &[i32]) {
-    v.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+    v.iter()
+        .for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
 }
 
 pub fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
@@ -80,7 +81,8 @@ impl<'a> Reader<'a> {
         self.take(1).map(|b| b[0])
     }
     pub fn i32(&mut self) -> Option<i32> {
-        self.take(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        self.take(4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
     }
     pub fn f32(&mut self) -> Option<f32> {
         self.i32().map(|v| f32::from_bits(v as u32))
@@ -114,7 +116,10 @@ pub fn receive(from: &mut impl Read, body: &mut Vec<u8>) -> std::io::Result<()> 
 /// does what the game asks until the game goes away.
 pub fn run() -> ! {
     let mut pipe = match kbx_platform::sandbox::take_stdout() {
-        Ok(out) => Pipe { out, input: std::io::stdin().lock() },
+        Ok(out) => Pipe {
+            out,
+            input: std::io::stdin().lock(),
+        },
         Err(e) => {
             eprintln!("mod host: {e}");
             std::process::exit(1);
@@ -122,7 +127,9 @@ pub fn run() -> ! {
     };
     let _ = pipe.out.write_all(MAGIC);
     let mut body = Vec::new();
-    let loaded = receive(&mut pipe.input, &mut body).map_err(|e| e.to_string()).and_then(|_| load(&body));
+    let loaded = receive(&mut pipe.input, &mut body)
+        .map_err(|e| e.to_string())
+        .and_then(|_| load(&body));
     let mut hello = Vec::new();
     let (info, valid, _lib) = match loaded {
         Ok(l) => l,
@@ -134,15 +141,27 @@ pub fn run() -> ! {
         }
     };
     // SAFETY: checked when loading: the name is null or a C string.
-    let name = if info.name.is_null() { "unnamed".into() } else { unsafe { CStr::from_ptr(info.name) }.to_string_lossy() };
+    let name = if info.name.is_null() {
+        "unnamed".into()
+    } else {
+        unsafe { CStr::from_ptr(info.name) }.to_string_lossy()
+    };
     hello.push(tag::HELLO);
     hello.push(info.calls());
     put_bytes(&mut hello, name.as_bytes());
     pipe.send(&hello);
-    let remote = RefCell::new(Remote { pipe, valid, batch: Vec::new(), columns: HashMap::new(), view: View::default() });
+    let remote = RefCell::new(Remote {
+        pipe,
+        valid,
+        batch: Vec::new(),
+        columns: HashMap::new(),
+        view: View::default(),
+    });
     loop {
         remote.borrow_mut().pipe.receive(&mut body);
-        let Some(result) = serve(info, &remote, &body) else { std::process::exit(1) };
+        let Some(result) = serve(info, &remote, &body) else {
+            std::process::exit(1)
+        };
         let mut r = remote.borrow_mut();
         r.columns.clear();
         let mut done = Vec::new();
@@ -154,7 +173,9 @@ pub fn run() -> ! {
 /// `LOAD`: which blocks exist, and the path of the library.
 fn load(body: &[u8]) -> Result<(&'static ModInfo, Vec<u8>, Library), String> {
     let mut r = Reader(body);
-    let (Some(tag::LOAD), Some(valid), Some(path)) = (r.u8(), r.take(256), r.bytes()) else { return Err("bad request".into()) };
+    let (Some(tag::LOAD), Some(valid), Some(path)) = (r.u8(), r.take(256), r.bytes()) else {
+        return Err("bad request".into());
+    };
     let path = String::from_utf8_lossy(path).into_owned();
     // Before any code of the mod runs: a library runs some when it loads.
     kbx_platform::sandbox::confine().map_err(|e| format!("it could not be isolated: {e}"))?;
@@ -170,7 +191,9 @@ fn load(body: &[u8]) -> Result<(&'static ModInfo, Vec<u8>, Library), String> {
         }
         let version = (*info).api_version;
         if version != API_VERSION {
-            return Err(format!("it needs mod API {version}, this game has {API_VERSION}"));
+            return Err(format!(
+                "it needs mod API {version}, this game has {API_VERSION}"
+            ));
         }
         Ok((&*info, valid.to_vec(), lib))
     }
@@ -213,7 +236,9 @@ fn serve(info: &ModInfo, remote: &RefCell<Remote>, body: &[u8]) -> Option<i32> {
             Call::Init => info.init?(a),
             Call::Shutdown => info.shutdown?(a),
             Call::Tick(dt) => info.tick?(a, dt),
-            Call::Command(line) => return Some(info.command?(a, CString::new(line).ok()?.as_ptr())),
+            Call::Command(line) => {
+                return Some(info.command?(a, CString::new(line).ok()?.as_ptr()));
+            }
             Call::Broken([x, y, z], b) => info.block_broken?(a, x, y, z, b as i32),
             Call::Placed([x, y, z], b) => info.block_placed?(a, x, y, z, b as i32),
         }
@@ -295,7 +320,10 @@ impl Remote {
         let key = (x.div_euclid(w), z.div_euclid(w));
         if !self.columns.contains_key(&key) {
             let a = self.ask(ask::COLUMN, &[key.0, key.1]);
-            self.columns.insert(key, (a.len() == COLUMN_VOLUME).then(|| a.into_boxed_slice()));
+            self.columns.insert(
+                key,
+                (a.len() == COLUMN_VOLUME).then(|| a.into_boxed_slice()),
+            );
         }
         let blocks = self.columns.get_mut(&key)?.as_mut()?;
         Some((blocks, x.rem_euclid(w) as usize, z.rem_euclid(w) as usize))
@@ -321,13 +349,17 @@ unsafe extern "C" fn log(ctx: *mut c_void, text: *const c_char) {
     if !text.is_null() {
         let text = unsafe { CStr::from_ptr(text) }.to_bytes();
         // Longer lines are cut by the chat anyway.
-        with(ctx, |r| r.change(change::LOG, &[], &text[..text.len().min(1000)]));
+        with(ctx, |r| {
+            r.change(change::LOG, &[], &text[..text.len().min(1000)])
+        });
     }
 }
 
 unsafe extern "C" fn get_block(ctx: *mut c_void, x: i32, y: i32, z: i32) -> i32 {
     with(ctx, |r| match r.column(x, z) {
-        Some((b, lx, lz)) if (0..CHUNK_H as i32).contains(&y) => b[Column::index(lx, y as usize, lz)] as i32,
+        Some((b, lx, lz)) if (0..CHUNK_H as i32).contains(&y) => {
+            b[Column::index(lx, y as usize, lz)] as i32
+        }
         Some(_) => 0,
         None => -1,
     })
@@ -339,7 +371,9 @@ unsafe extern "C" fn set_block(ctx: *mut c_void, x: i32, y: i32, z: i32, block: 
         if !valid || !(1..CHUNK_H as i32).contains(&y) {
             return 0;
         }
-        let Some((b, lx, lz)) = r.column(x, z) else { return 0 };
+        let Some((b, lx, lz)) = r.column(x, z) else {
+            return 0;
+        };
         let cell = &mut b[Column::index(lx, y as usize, lz)];
         if *cell != block as u8 {
             *cell = block as u8;
@@ -351,8 +385,13 @@ unsafe extern "C" fn set_block(ctx: *mut c_void, x: i32, y: i32, z: i32, block: 
 
 unsafe extern "C" fn surface_y(ctx: *mut c_void, x: i32, z: i32) -> i32 {
     with(ctx, |r| {
-        let Some((b, lx, lz)) = r.column(x, z) else { return -1 };
-        (0..CHUNK_H).rev().find(|&y| kbx_voxel::block::is_solid(b[Column::index(lx, y, lz)])).map_or(-1, |y| y as i32)
+        let Some((b, lx, lz)) = r.column(x, z) else {
+            return -1;
+        };
+        (0..CHUNK_H)
+            .rev()
+            .find(|&y| kbx_voxel::block::is_solid(b[Column::index(lx, y, lz)]))
+            .map_or(-1, |y| y as i32)
     })
 }
 
@@ -369,7 +408,9 @@ unsafe extern "C" fn player_dir(ctx: *mut c_void, out: *mut f32) {
 unsafe extern "C" fn player_target(ctx: *mut c_void, out: *mut i32) -> i32 {
     let a = with(ctx, |r| r.ask(ask::TARGET, &[]));
     let mut r = Reader(&a);
-    let (Some(x), Some(y), Some(z)) = (r.i32(), r.i32(), r.i32()) else { return 0 };
+    let (Some(x), Some(y), Some(z)) = (r.i32(), r.i32(), r.i32()) else {
+        return 0;
+    };
     unsafe { write3(out, [x, y, z]) };
     1
 }

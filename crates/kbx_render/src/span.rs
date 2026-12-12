@@ -72,7 +72,11 @@ fn shade_pixel(texel: u32, s: u32, b: u32, fog: u32, sh: &Shading) -> u32 {
     let l = &sh.light;
     let ch = |k: usize, shift: u32| {
         let m = (l.sun[k] * s2 + l.sky[k] * s + l.lamp[k] * b) >> 8;
-        let m = if sh.shade == GLOW as u32 { 256 } else { ((m * sh.shade) >> 8).min(MAX_MUL) };
+        let m = if sh.shade == GLOW as u32 {
+            256
+        } else {
+            ((m * sh.shade) >> 8).min(MAX_MUL)
+        };
         let c = ((((texel >> shift) & 255) * m) >> 8).min(255);
         let f = (sh.fog_color >> shift) & 255;
         ((c * inv + f * fog) >> 8) << shift
@@ -120,7 +124,14 @@ pub fn span_scalar(color: &mut [u32], depth: &mut [f32], start: Attr, step: Attr
 /// Translucent span (water): blends `alpha`/256 of the lit texel over the
 /// existing colour where it is in front, and leaves depth untouched so what
 /// is behind stays visible.
-pub fn span_blend(color: &mut [u32], depth: &[f32], start: Attr, step: Attr, s: &Shading, alpha: u32) {
+pub fn span_blend(
+    color: &mut [u32],
+    depth: &[f32],
+    start: Attr,
+    step: Attr,
+    s: &Shading,
+    alpha: u32,
+) {
     let keep = 256 - alpha;
     for (k, (c, d)) in color.iter_mut().zip(depth.iter()).enumerate() {
         let kf = k as f32;
@@ -135,7 +146,9 @@ pub fn span_blend(color: &mut [u32], depth: &[f32], start: Attr, step: Attr, s: 
                 let blk = ((bw * z) as i32).clamp(0, 255) as u32;
                 let src = shade_pixel(texel, sky, blk, fog_of(s, z), s);
                 let dst = *c;
-                let ch = |shift: u32| ((((src >> shift) & 255) * alpha + ((dst >> shift) & 255) * keep) >> 8) << shift;
+                let ch = |shift: u32| {
+                    ((((src >> shift) & 255) * alpha + ((dst >> shift) & 255) * keep) >> 8) << shift
+                };
                 *c = ch(16) | ch(8) | ch(0);
             }
         }
@@ -147,7 +160,11 @@ mod tests {
     use super::*;
 
     fn light() -> LightColors {
-        LightColors { sun: [230, 200, 140], sky: [50, 72, 115], lamp: [256, 170, 90] }
+        LightColors {
+            sun: [230, 200, 140],
+            sky: [50, 72, 115],
+            lamp: [256, 170, 90],
+        }
     }
 
     /// The AVX2 path must produce exactly what the scalar path produces.
@@ -155,7 +172,15 @@ mod tests {
     #[test]
     fn shadows_are_cool_and_sunlight_warm() {
         let grey = [0x808080u32; 16 * 16 * 2];
-        let s = Shading { tex: &grey, shade: 256, lod_k: 0.0, fog_start: 1e9, fog_scale: 0.0, fog_color: 0, light: light() };
+        let s = Shading {
+            tex: &grey,
+            shade: 256,
+            lod_k: 0.0,
+            fog_start: 1e9,
+            fog_scale: 0.0,
+            fog_color: 0,
+            light: light(),
+        };
         let lit = shade_pixel(0x808080, 255, 0, 0, &s);
         let shadow = shade_pixel(0x808080, 60, 0, 0, &s);
         let red_blue = |c: u32| ((c >> 16) & 255, c & 255);
@@ -169,11 +194,31 @@ mod tests {
     #[test]
     fn blend_mixes_without_writing_depth() {
         let blue = [0x2060C0u32; 512];
-        let s = Shading { tex: &blue, shade: 256, lod_k: 0.0, fog_start: 1e9, fog_scale: 0.0, fog_color: 0, light: light() };
+        let s = Shading {
+            tex: &blue,
+            shade: 256,
+            lod_k: 0.0,
+            fog_start: 1e9,
+            fog_scale: 0.0,
+            fog_color: 0,
+            light: light(),
+        };
         let mut c = vec![0xFF0000u32; 4];
         let d = vec![0.0f32; 4];
-        let a = Attr { iw: 1.0, uw: 0.0, vw: 0.0, sw: 255.0, bw: 0.0 };
-        let z = Attr { iw: 0.0, uw: 0.0, vw: 0.0, sw: 0.0, bw: 0.0 };
+        let a = Attr {
+            iw: 1.0,
+            uw: 0.0,
+            vw: 0.0,
+            sw: 255.0,
+            bw: 0.0,
+        };
+        let z = Attr {
+            iw: 0.0,
+            uw: 0.0,
+            vw: 0.0,
+            sw: 0.0,
+            bw: 0.0,
+        };
         span_blend(&mut c, &d, a, z, &s, 128);
         assert!(c[0] != 0xFF0000 && (c[0] >> 16) & 255 > 0, "{:06x}", c[0]);
     }

@@ -63,7 +63,10 @@ impl Tags {
         self.0.push(b'P');
         for (k, v) in props {
             let value = [v.as_bytes(), &[0]].concat();
-            self = self.string(Some(k)).u32(value.len() as u32).arbitrary(&value);
+            self = self
+                .string(Some(k))
+                .u32(value.len() as u32)
+                .arbitrary(&value);
         }
         self.string(None)
     }
@@ -84,11 +87,16 @@ pub fn header(len: usize, channel: u32) -> [u8; HEADER] {
 
 /// Authorisation with the 256-byte cookie of `~/.config/pulse/cookie`.
 pub fn auth(tag: u32, cookie: &[u8; 256]) -> Vec<u8> {
-    Tags::command(CMD_AUTH, tag).u32(VERSION).arbitrary(cookie).done()
+    Tags::command(CMD_AUTH, tag)
+        .u32(VERSION)
+        .arbitrary(cookie)
+        .done()
 }
 
 pub fn set_client_name(tag: u32, name: &str) -> Vec<u8> {
-    Tags::command(CMD_SET_CLIENT_NAME, tag).proplist(&[("application.name", name), ("media.role", "game")]).done()
+    Tags::command(CMD_SET_CLIENT_NAME, tag)
+        .proplist(&[("application.name", name), ("media.role", "game")])
+        .done()
 }
 
 /// A stereo 16-bit stream on the default output, keeping about `latency`
@@ -116,7 +124,10 @@ pub fn create_playback(tag: u32, rate: u32, latency: u32, name: &str) -> Vec<u8>
         t = t.bool(false);
     }
     // not muted; the server may adjust its own latency to ours
-    t.bool(false).bool(true).proplist(&[("media.name", name)]).done()
+    t.bool(false)
+        .bool(true)
+        .proplist(&[("media.name", name)])
+        .done()
 }
 
 /// Reads tagged values.
@@ -134,10 +145,19 @@ impl Reader<'_> {
 #[derive(Debug, PartialEq)]
 pub enum Message {
     /// Answer to our command `tag`, with its leading numbers (up to three).
-    Reply { tag: u32, values: [u32; 3] },
-    Error { tag: u32, code: u32 },
+    Reply {
+        tag: u32,
+        values: [u32; 3],
+    },
+    Error {
+        tag: u32,
+        code: u32,
+    },
     /// The stream `channel` wants `bytes` more.
-    Request { channel: u32, bytes: u32 },
+    Request {
+        channel: u32,
+        bytes: u32,
+    },
     Killed,
     Other,
 }
@@ -147,17 +167,29 @@ pub enum Message {
 pub fn packet_len(b: &[u8]) -> Result<Option<usize>, ()> {
     let Some(h) = b.get(..4) else { return Ok(None) };
     let n = u32::from_be_bytes(h.try_into().unwrap()) as usize;
-    if n > 1 << 20 { Err(()) } else { Ok((b.len() >= HEADER).then_some(HEADER + n)) }
+    if n > 1 << 20 {
+        Err(())
+    } else {
+        Ok((b.len() >= HEADER).then_some(HEADER + n))
+    }
 }
 
 /// Decodes a whole packet.
 pub fn parse(packet: &[u8]) -> Message {
     let control = packet.get(4..8) == Some(&CONTROL.to_be_bytes());
     let mut r = Reader(packet.get(HEADER..).unwrap_or(&[]));
-    let (true, Some(cmd), Some(tag)) = (control, r.u32(), r.u32()) else { return Message::Other };
+    let (true, Some(cmd), Some(tag)) = (control, r.u32(), r.u32()) else {
+        return Message::Other;
+    };
     match cmd {
-        CMD_REPLY => Message::Reply { tag, values: std::array::from_fn(|_| r.u32().unwrap_or(0)) },
-        CMD_ERROR => Message::Error { tag, code: r.u32().unwrap_or(0) },
+        CMD_REPLY => Message::Reply {
+            tag,
+            values: std::array::from_fn(|_| r.u32().unwrap_or(0)),
+        },
+        CMD_ERROR => Message::Error {
+            tag,
+            code: r.u32().unwrap_or(0),
+        },
         CMD_REQUEST => match (r.u32(), r.u32()) {
             (Some(channel), Some(bytes)) => Message::Request { channel, bytes },
             _ => Message::Other,
@@ -190,19 +222,44 @@ mod tests {
         assert_eq!(p[30..37], [b'a', 3, 2, 0, 0, 0xAC, 0x44]);
         assert_eq!(p[37..41], [b'm', 2, 1, 2]);
         assert_eq!(p[41..47], [b'L', 255, 255, 255, 255, b'N']);
-        let text = p.windows(9).position(|w| w == b"000000001").expect("nine flags");
+        let text = p
+            .windows(9)
+            .position(|w| w == b"000000001")
+            .expect("nine flags");
         assert_eq!(p[text - 10..text], [b'v', 2, 0, 1, 0, 0, 0, 1, 0, 0]);
         assert_eq!(p[text + 9], b'P');
     }
 
     #[test]
     fn messages_are_decoded_and_garbage_ignored() {
-        let cmd = |cmd, tag, v: &[u32]| v.iter().fold(Tags::command(cmd, tag), |t, &v| t.u32(v)).done();
-        assert_eq!(parse(&cmd(2, 5, &[1, 9, 4096, 7])), Message::Reply { tag: 5, values: [1, 9, 4096] });
-        assert_eq!(parse(&cmd(2, 5, &[])), Message::Reply { tag: 5, values: [0; 3] });
+        let cmd = |cmd, tag, v: &[u32]| {
+            v.iter()
+                .fold(Tags::command(cmd, tag), |t, &v| t.u32(v))
+                .done()
+        };
+        assert_eq!(
+            parse(&cmd(2, 5, &[1, 9, 4096, 7])),
+            Message::Reply {
+                tag: 5,
+                values: [1, 9, 4096]
+            }
+        );
+        assert_eq!(
+            parse(&cmd(2, 5, &[])),
+            Message::Reply {
+                tag: 5,
+                values: [0; 3]
+            }
+        );
         assert_eq!(parse(&cmd(0, 3, &[1])), Message::Error { tag: 3, code: 1 });
         let request = cmd(61, NONE, &[1, 2048]);
-        assert_eq!(parse(&request), Message::Request { channel: 1, bytes: 2048 });
+        assert_eq!(
+            parse(&request),
+            Message::Request {
+                channel: 1,
+                bytes: 2048
+            }
+        );
         assert_eq!(parse(&cmd(64, NONE, &[1])), Message::Killed);
         assert_eq!(parse(&cmd(999, 0, &[])), Message::Other);
         for n in 0..request.len() {

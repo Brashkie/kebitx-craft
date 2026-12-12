@@ -34,11 +34,19 @@ pub struct Sfx {
 impl Sfx {
     pub fn new(enabled: bool) -> Sfx {
         let audio = if enabled { Audio::new() } else { None };
-        Sfx { audio, walked: 0.0, was_in_water: false }
+        Sfx {
+            audio,
+            walked: 0.0,
+            was_in_water: false,
+        }
     }
 
     pub fn describe(&self) -> String {
-        self.audio.as_ref().map_or("off (muted, or no audio device)".into(), |a| format!("{} 44.1 kHz stereo, synthesised", a.backend))
+        self.audio
+            .as_ref()
+            .map_or("off (muted, or no audio device)".into(), |a| {
+                format!("{} 44.1 kHz stereo, synthesised", a.backend)
+            })
     }
 
     pub fn play(&self, s: Sound, gain: f32) {

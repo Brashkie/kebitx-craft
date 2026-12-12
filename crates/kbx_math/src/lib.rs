@@ -123,7 +123,11 @@ impl SubAssign for Vec3 {
 #[inline]
 pub fn angle_to(from: f32, to: f32) -> f32 {
     let d = (to - from).rem_euclid(std::f32::consts::TAU);
-    if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
+    if d > std::f32::consts::PI {
+        d - std::f32::consts::TAU
+    } else {
+        d
+    }
 }
 
 /// xorshift32: small, fast, and the same on every machine. Not for secrets.
@@ -177,7 +181,13 @@ impl Rng {
 
 #[inline]
 pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +205,9 @@ mod tests_more {
             seen[r.below(10) as usize] += 1;
             assert!((0.0..1.0).contains(&r.unit()));
         }
-        assert!(seen.iter().all(|&n| (9_000..11_000).contains(&n)), "{seen:?}");
+        assert!(
+            seen.iter().all(|&n| (9_000..11_000).contains(&n)),
+            "{seen:?}"
+        );
     }
 }

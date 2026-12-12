@@ -439,6 +439,61 @@ Generar una columna era lo más caro de cargar un mundo.
 - El ruido 2D da los mismos bits, y en 231.424 celdas de cueva no cambió ninguna.
 - Con esto y los árboles nuevos, generar una columna pasa de 634 a 99 µs.
 
+### Ronda 26: la luz por vértice, ahora con Fortran y ASM (v1.14)
+
+La luz y el AO de las 4 esquinas de cada cara visible. En la ronda 7 solo compitieron Zig, Rust y C.
+
+**Primero, la fórmula.** Cada esquina leía 3 bloques y hasta 4 luces y hacía una división y una interpolación en coma flotante: 12 lecturas por cara, cuando sus 4 esquinas solo tocan 9 celdas. Ahora las 9 se leen una vez. Y al escribirlo apareció otra cosa: **el nivel de AO es siempre el número de celdas que entran en la media** (si las dos laterales tapan, los dos son 0; si no, los dos son 3 menos las que tapan). El brillo es entonces una tabla de `n * 61 + luz sumada`: 244 bytes, ni una operación en coma flotante y los mismos bytes que antes.
+
+| Por cara | `x86-64-v2` | `native` |
+|---|---:|---:|
+| **Fortran** | **20,9 ns** | **21,2 ns** |
+| Rust, en línea en el mallador | 21,2 ns | 21,2 ns |
+| ASM SSE4.1 (las 8 esquinas a la vez) | 22,2 ns | 22,1 ns |
+| Zig | 23,8 ns | 24,0 ns |
+| C | 26,3 ns | 26,5 ns |
+| *El Zig de la ronda 7* | *104,7 ns* | *104,2 ns* |
+
+- 🟪 **Gana Fortran, empatado con Rust:** un 1,5% por delante en las releases y empate en `native`. Los dos le sacan más del 5% al titular (Zig); entre ellos se queda el más rápido, como en la ronda 23. Y eso que Rust iba en línea dentro del bucle, mientras que Fortran pasa por FFI en cada cara.
+- Fortran recibe una estructura de punteros y no llama a nada de su biblioteca de ejecución. Con los arreglos pasados como 11 argumentos iba un 6% más lento.
+- Las cinco versiones coinciden byte a byte con la anterior en las 10.916 caras de prueba.
+- **De paso, en el mallador:** visitar solo los bits de las caras visibles, en lugar de las 256 celdas de cada capa, le quitó la mitad del coste. Mallar una columna a resolución completa pasa de 340 a 119 µs sin contar la luz.
+
+### Ronda 27: la reducción a LOD, ahora con C, Fortran y ASM (v1.14)
+
+En la ronda 3 solo compitieron Zig y Rust.
+
+**Primero, la fórmula.** Se reducía la región entera de 3×3 columnas (24×24×64 celdas), pero el mallador solo lee la columna central y un borde de una celda: 10×10×64, 5,8 veces menos. Las 10 celdas de una fila caben en un registro de 16.
+
+| Por columna | `x86-64-v2` | `native` |
+|---|---:|---:|
+| **ASM SSE4.1** | **25,1 µs** | **24,3 µs** |
+| Zig | 28,3 µs | 26,7 µs |
+| C | 30,9 µs | 30,5 µs |
+| Rust | 33,8 µs | 33,6 µs |
+| Fortran | 343 µs | 343 µs |
+| *El Zig de la ronda 3, entero* | *149 µs* | *88 µs* |
+
+- ⚙️ **Gana ASM**, un 11% por delante de Zig en las releases y un 9% en `native`. Solo usa SSE4.1, así que no hace falta una segunda versión para los procesadores sin AVX2.
+- Fortran no vectorizó ni con secciones de arreglo de paso 2 (450 µs) ni celda a celda (343 µs).
+- La versión de Linux (System V) se probó en Windows llamándola con esa convención desde Rust: misma salida.
+
+### Ronda 28: las cuevas, ahora con ASM (v1.14)
+
+En la ronda 25 faltó ASM.
+
+**Primero, la fórmula.** Cada una de las 17 capas de ruido copiaba, en cada fila, 12 gradientes para cada una de las 16 celdas. Pero 16 bloques son menos que una celda de ruido (34 o 56), así que una fila toca como mucho dos celdas: cada carril elige entre dos esquinas con una máscara. Generar una columna baja de 89 a 80 µs.
+
+| Por columna, AVX2 | |
+|---|---:|
+| **Zig (titular)** | **32,9 µs** |
+| ASM | 39,9 µs |
+| C | 45,6 µs |
+| Rust | 65,6 µs |
+| Fortran | 89 µs |
+
+- ✅ **Zig se queda**, un 21% por delante de ASM. Las cinco dan los mismos bits en 45 casos (9 columnas, 5 alturas).
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -459,16 +514,16 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), mezclador de audio | `crates/*` |
-| 🟪 **Fortran** | Propagación de la luz (cielo y lámparas) | `crates/kbx_native/fortran/flood.F90` |
-| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO, huecos de las secciones | `crates/kbx_native/zig/` |
+| 🟪 **Fortran** | Propagación de la luz (cielo y lámparas), luz por vértice y AO | `crates/kbx_native/fortran/flood.F90`, `fortran/vlight.F90` |
+| ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), huecos de las secciones | `crates/kbx_native/zig/` |
 | 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, lluvia y nieve, filtro de permisos de los mods en Linux; filas de bits para la luz, gradación de color | `crates/kbx_native/c/geom.c`, `c/bits.c`, `c/post.c`, `c/vivid.c`, `c/fall.c`, `c/confine.c` |
-| ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), luz de las lámparas que se mueven, escalador y formatos de píxel (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S`, `asm/lightvol.S`, `asm/pack.S` |
+| ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), luz de las lámparas que se mueven, reducción a LOD, escalador y formatos de píxel (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S`, `asm/lightvol.S`, `asm/lod.S`, `asm/pack.S` |
 
 ## Próxima ronda
 
+- **La luz de la región** (174 µs por columna, Fortran y C): ahora es lo más caro de cargar un mundo.
 - **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más.
-- **Mallado:** vuelve a ser lo más caro de cargar un mundo.
-- **Ruido y cuevas en ASM**, que faltó en la ronda 25.
+- **Rutas que nunca vieron Fortran o ASM:** el mapa de sombras y el agua (rondas 13 y 14), el mezclador de audio, la geometría del render (ronda 9) y la compresión RLE (ronda 6).
 
 ## Reproducir
 

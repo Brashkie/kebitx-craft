@@ -36,7 +36,14 @@ struct WaveHdr {
 
 #[link(name = "winmm")]
 unsafe extern "system" {
-    fn waveOutOpen(phwo: *mut HWaveOut, device: u32, fmt: *const WaveFormatEx, cb: usize, inst: usize, flags: u32) -> u32;
+    fn waveOutOpen(
+        phwo: *mut HWaveOut,
+        device: u32,
+        fmt: *const WaveFormatEx,
+        cb: usize,
+        inst: usize,
+        flags: u32,
+    ) -> u32;
     fn waveOutPrepareHeader(hwo: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
     fn waveOutUnprepareHeader(hwo: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
     fn waveOutWrite(hwo: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
@@ -75,12 +82,19 @@ impl Device {
         };
         let mut hwo: HWaveOut = std::ptr::null_mut();
         // SAFETY: plain FFI call with valid pointers; no callback.
-        if unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) } != MMSYSERR_NOERROR {
+        if unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) }
+            != MMSYSERR_NOERROR
+        {
             return None;
         }
         // 1 ms timer resolution so the short buffer ring never runs dry.
         unsafe { timeBeginPeriod(1) };
-        let mut dev = Device { hwo, bufs: Vec::new(), hdrs: Vec::new(), queued: vec![false; count] };
+        let mut dev = Device {
+            hwo,
+            bufs: Vec::new(),
+            hdrs: Vec::new(),
+            queued: vec![false; count],
+        };
         for _ in 0..count {
             let mut buf = vec![0i16; len * 2].into_boxed_slice();
             let mut hdr = Box::new(WaveHdr {
@@ -95,7 +109,9 @@ impl Device {
             });
             // SAFETY: the header and its buffer are boxed, so their addresses
             // stay fixed until they are unprepared in Drop.
-            if unsafe { waveOutPrepareHeader(hwo, &mut *hdr, size_of::<WaveHdr>() as u32) } != MMSYSERR_NOERROR {
+            if unsafe { waveOutPrepareHeader(hwo, &mut *hdr, size_of::<WaveHdr>() as u32) }
+                != MMSYSERR_NOERROR
+            {
                 return None;
             }
             dev.bufs.push(buf);

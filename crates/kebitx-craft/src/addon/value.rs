@@ -10,7 +10,10 @@ pub struct Error {
 }
 
 pub fn err<T>(at: usize, what: impl Into<String>) -> Result<T, Error> {
-    Err(Error { at, what: what.into() })
+    Err(Error {
+        at,
+        what: what.into(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,8 +64,14 @@ pub fn add(fields: &mut Fields, at: usize, name: String, v: Value) -> Result<(),
 /// (line, column) of a byte, both from 1.
 pub fn position(text: &str, at: usize) -> (usize, usize) {
     let before = &text.as_bytes()[..at.min(text.len())];
-    let start = before.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-    (before.iter().filter(|&&b| b == b'\n').count() + 1, String::from_utf8_lossy(&before[start..]).chars().count() + 1)
+    let start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |p| p + 1);
+    (
+        before.iter().filter(|&&b| b == b'\n').count() + 1,
+        String::from_utf8_lossy(&before[start..]).chars().count() + 1,
+    )
 }
 
 /// A place in the text, with what both languages read alike.
@@ -74,7 +83,10 @@ pub struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     pub fn new(s: &'a str) -> Cursor<'a> {
         // Some editors put a byte-order mark first.
-        Cursor { s, i: if s.starts_with('\u{feff}') { 3 } else { 0 } }
+        Cursor {
+            s,
+            i: if s.starts_with('\u{feff}') { 3 } else { 0 },
+        }
     }
 
     /// The byte here, or 0 at the end.
@@ -138,7 +150,9 @@ impl<'a> Cursor<'a> {
     /// The character after a backslash (already taken).
     pub fn escape(&mut self, out: &mut String) -> Result<(), Error> {
         let at = self.i;
-        let Some(c) = self.rest().chars().next() else { return err(at, "the text ends after \\") };
+        let Some(c) = self.rest().chars().next() else {
+            return err(at, "the text ends after \\");
+        };
         self.i += c.len_utf8();
         out.push(match c {
             '"' | '\\' | '/' => c,
@@ -159,15 +173,21 @@ impl<'a> Cursor<'a> {
     fn unicode(&mut self, digits: usize, out: &mut String) -> Result<(), Error> {
         let at = self.i;
         let hex = |c: &mut Self| -> Option<u32> {
-            let h = c.s.get(c.i..c.i + digits).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            let h =
+                c.s.get(c.i..c.i + digits)
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
             c.i += digits;
             u32::from_str_radix(h, 16).ok()
         };
-        let Some(mut code) = hex(self) else { return err(at, format!("expected {digits} hexadecimal digits")) };
+        let Some(mut code) = hex(self) else {
+            return err(at, format!("expected {digits} hexadecimal digits"));
+        };
         // JSON writes characters beyond ￿ as two halves.
         if digits == 4 && (0xD800..0xDC00).contains(&code) && self.take("\\u") {
             match hex(self) {
-                Some(low @ 0xDC00..0xE000) => code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00),
+                Some(low @ 0xDC00..0xE000) => {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                }
                 _ => return err(at, "not a valid \\u pair"),
             }
         }
@@ -184,7 +204,10 @@ impl<'a> Cursor<'a> {
         let mut out = String::new();
         loop {
             let Some(c) = self.rest().chars().next().filter(|&c| c != '\n') else {
-                return err(start.saturating_sub(1), "this text has no closing quote on its line");
+                return err(
+                    start.saturating_sub(1),
+                    "this text has no closing quote on its line",
+                );
             };
             self.i += c.len_utf8();
             match c {

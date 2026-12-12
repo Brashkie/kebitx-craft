@@ -6,8 +6,13 @@ use std::collections::HashSet;
 use super::value::{Cursor, Error, Fields, Kind, MAX_DEPTH, Value, add, err};
 
 pub fn parse(text: &str) -> Result<Value, Error> {
-    let mut r = Reader { c: Cursor::new(text) };
-    let mut root = Value { at: 0, kind: Kind::Object(Fields::new()) };
+    let mut r = Reader {
+        c: Cursor::new(text),
+    };
+    let mut root = Value {
+        at: 0,
+        kind: Kind::Object(Fields::new()),
+    };
     // Tables that have had their own header, to find repeated ones.
     let mut headers = HashSet::new();
     let mut table: Vec<(usize, String)> = Vec::new();
@@ -26,11 +31,30 @@ pub fn parse(text: &str) -> Result<Value, Error> {
             let (last, parents) = table.split_last().unwrap();
             let parent = open(&mut root, parents)?;
             if many {
-                let new = Value { at, kind: Kind::Object(Fields::new()) };
+                let new = Value {
+                    at,
+                    kind: Kind::Object(Fields::new()),
+                };
                 match parent.iter_mut().find(|f| f.1 == last.1) {
-                    None => parent.push((last.0, last.1.clone(), Value { at, kind: Kind::List(vec![new]) })),
-                    Some((_, _, Value { kind: Kind::List(l), .. })) if l.iter().all(|v| matches!(v.kind, Kind::Object(_))) => l.push(new),
-                    Some(_) => return err(last.0, format!("\"{}\" is already something else", last.1)),
+                    None => parent.push((
+                        last.0,
+                        last.1.clone(),
+                        Value {
+                            at,
+                            kind: Kind::List(vec![new]),
+                        },
+                    )),
+                    Some((
+                        _,
+                        _,
+                        Value {
+                            kind: Kind::List(l),
+                            ..
+                        },
+                    )) if l.iter().all(|v| matches!(v.kind, Kind::Object(_))) => l.push(new),
+                    Some(_) => {
+                        return err(last.0, format!("\"{}\" is already something else", last.1));
+                    }
                 }
             }
             // Inside a list, the same header may come once per element.
@@ -60,11 +84,20 @@ pub fn parse(text: &str) -> Result<Value, Error> {
 /// The fields of the table at `path`, made if needed; in a list of tables,
 /// those of the last one.
 fn open<'a>(root: &'a mut Value, path: &[(usize, String)]) -> Result<&'a mut Fields, Error> {
-    let Kind::Object(fields) = &mut root.kind else { unreachable!("always called on a table") };
+    let Kind::Object(fields) = &mut root.kind else {
+        unreachable!("always called on a table")
+    };
     let mut fields = fields;
     for (at, name) in path {
         let i = fields.iter().position(|f| f.1 == *name).unwrap_or_else(|| {
-            fields.push((*at, name.clone(), Value { at: *at, kind: Kind::Object(Fields::new()) }));
+            fields.push((
+                *at,
+                name.clone(),
+                Value {
+                    at: *at,
+                    kind: Kind::Object(Fields::new()),
+                },
+            ));
             fields.len() - 1
         });
         let inner = match &mut fields[i].2.kind {
@@ -114,7 +147,11 @@ impl Reader<'_> {
                 at += 1;
                 self.literal()?
             } else {
-                let n = self.c.rest().find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').unwrap_or(self.c.rest().len());
+                let n = self
+                    .c
+                    .rest()
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                    .unwrap_or(self.c.rest().len());
                 if n == 0 {
                     return self.c.fail("expected a name");
                 }
@@ -135,7 +172,9 @@ impl Reader<'_> {
     /// The text between `'`, as it is; `i` is after the first.
     fn literal(&mut self) -> Result<String, Error> {
         let line = &self.c.s[self.c.i..self.c.line_end()];
-        let Some(n) = line.find('\'') else { return err(self.c.i - 1, "this text has no closing quote on its line") };
+        let Some(n) = line.find('\'') else {
+            return err(self.c.i - 1, "this text has no closing quote on its line");
+        };
         self.c.i += n + 1;
         Ok(line[..n].to_string())
     }
@@ -149,7 +188,9 @@ impl Reader<'_> {
         let at = self.c.i;
         let mut out = String::new();
         loop {
-            let Some(c) = self.c.rest().chars().next() else { return err(start, format!("this text has no closing {quotes}")) };
+            let Some(c) = self.c.rest().chars().next() else {
+                return err(start, format!("this text has no closing {quotes}"));
+            };
             if self.c.take(quotes) {
                 // Up to two quotes may touch the closing ones.
                 for _ in 0..2 {
@@ -164,7 +205,12 @@ impl Reader<'_> {
                 '\r' if self.c.here() == b'\n' => {}
                 '\\' if quotes == "\"\"\"" => {
                     // At the end of a line: the text goes on at the next word.
-                    if self.c.rest().trim_start_matches([' ', '\t', '\r']).starts_with('\n') {
+                    if self
+                        .c
+                        .rest()
+                        .trim_start_matches([' ', '\t', '\r'])
+                        .starts_with('\n')
+                    {
                         let rest = self.c.rest();
                         self.c.i += rest.len() - rest.trim_start().len();
                     } else {
@@ -184,14 +230,23 @@ impl Reader<'_> {
         for quotes in ["\"\"\"", "'''"] {
             if self.c.rest().starts_with(quotes) {
                 let (at, t) = self.long(quotes)?;
-                return Ok(Value { at, kind: Kind::Text(t) });
+                return Ok(Value {
+                    at,
+                    kind: Kind::Text(t),
+                });
             }
         }
         if self.c.take("\"") {
-            return Ok(Value { at: at + 1, kind: Kind::Text(self.c.quoted()?) });
+            return Ok(Value {
+                at: at + 1,
+                kind: Kind::Text(self.c.quoted()?),
+            });
         }
         if self.c.take("'") {
-            return Ok(Value { at: at + 1, kind: Kind::Text(self.literal()?) });
+            return Ok(Value {
+                at: at + 1,
+                kind: Kind::Text(self.literal()?),
+            });
         }
         let kind = if self.c.take("[") {
             let mut list = Vec::new();
@@ -204,7 +259,10 @@ impl Reader<'_> {
                 self.comma("]")?;
             }
         } else if self.c.take("{") {
-            let mut table = Value { at, kind: Kind::Object(Fields::new()) };
+            let mut table = Value {
+                at,
+                kind: Kind::Object(Fields::new()),
+            };
             loop {
                 self.c.gaps();
                 if self.c.take("}") {
@@ -221,14 +279,29 @@ impl Reader<'_> {
                 self.comma("}")?;
             }
         } else {
-            let end = self.c.rest().find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '_' | '.' | ':')).unwrap_or(self.c.rest().len());
+            let end = self
+                .c
+                .rest()
+                .find(|c: char| {
+                    !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '_' | '.' | ':')
+                })
+                .unwrap_or(self.c.rest().len());
             let word = &self.c.s[at..at + end];
             self.c.i += end;
             match (word, number(word)) {
                 ("true", _) => Kind::Bool(true),
                 ("false", _) => Kind::Bool(false),
                 (_, Some(n)) => Kind::Number(n),
-                _ => return err(at, if word.is_empty() { "expected a value" } else { "not a value: texts need quotes" }),
+                _ => {
+                    return err(
+                        at,
+                        if word.is_empty() {
+                            "expected a value"
+                        } else {
+                            "not a value: texts need quotes"
+                        },
+                    );
+                }
             }
         };
         Ok(Value { at, kind })
@@ -236,14 +309,24 @@ impl Reader<'_> {
 
     fn comma(&mut self, end: &str) -> Result<(), Error> {
         self.c.gaps();
-        if self.c.take(",") || self.c.rest().starts_with(end) { Ok(()) } else { self.c.fail(format!("expected , or {end}")) }
+        if self.c.take(",") || self.c.rest().starts_with(end) {
+            Ok(())
+        } else {
+            self.c.fail(format!("expected , or {end}"))
+        }
     }
 }
 
 /// `1_000`, `0xFF`, `0b101`, `-2.5e3`...
 fn number(t: &str) -> Option<f64> {
     let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
-    let split = |s: &str| s.split('_').all(|p| !p.is_empty() && p.starts_with(|c: char| c.is_ascii_alphanumeric()) && p.ends_with(|c: char| c.is_ascii_alphanumeric()));
+    let split = |s: &str| {
+        s.split('_').all(|p| {
+            !p.is_empty()
+                && p.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && p.ends_with(|c: char| c.is_ascii_alphanumeric())
+        })
+    };
     if !digits.starts_with(|c: char| c.is_ascii_digit()) || !split(digits) {
         return None;
     }
@@ -253,11 +336,15 @@ fn number(t: &str) -> Option<f64> {
             return (digits == t).then(|| u64::from_str_radix(h, radix).ok().map(|n| n as f64))?;
         }
     }
-    if plain.len() > 1 && plain.starts_with('0') && plain.as_bytes()[1].is_ascii_digit() || plain.ends_with('.') || plain.contains(".e") {
+    if plain.len() > 1 && plain.starts_with('0') && plain.as_bytes()[1].is_ascii_digit()
+        || plain.ends_with('.')
+        || plain.contains(".e")
+    {
         return None;
     }
     let n: f64 = plain.parse().ok()?;
-    n.is_finite().then_some(if t.starts_with('-') { -n } else { n })
+    n.is_finite()
+        .then_some(if t.starts_with('-') { -n } else { n })
 }
 
 #[cfg(test)]
@@ -282,16 +369,37 @@ mod tests {
     #[test]
     fn says_the_same_as_yaml() {
         for (toml, yaml) in [
-            ("a = 1\nb = -2.5e1 # note\nc = 'C:\\x'\nd = \"x\\n\\u00e9\"\ne = [1, 2,\n 3, ]\nf = 1_000\ng = 0x1F", "{a: 1, b: -25, c: 'C:\\x', d: \"x\\né\", e: [1, 2, 3], f: 1000, g: 31}"),
-            ("x.y = 1\n[a]\nb.c = 2\n[a.d]\ne = true\n['q r']\n\"s\" = {}", "{x: {y: 1}, a: {b: {c: 2}, d: {e: true}}, 'q r': {s: {}}}"),
-            ("[[on]]\nevent = 'broken'\n[on.deep]\nk = 1\n[[on]]\nevent = 'placed'\n[on.deep]\nk = 2", "on: [{event: broken, deep: {k: 1}}, {event: placed, deep: {k: 2}}]"),
-            ("p = \"\"\"\nab\n c \\\n   d\n\"\"\"\nq = '''\nx\\n''\n'''", "{p: \"ab\\n c d\\n\", q: \"x\\\\n''\\n\"}"),
-            ("do = [\"n += 1\", { if = \"n > 3\",\n then = [{ say = \"a, b\" }] }]", "do: ['n += 1', {if: n > 3, then: [{say: 'a, b'}]}]"),
+            (
+                "a = 1\nb = -2.5e1 # note\nc = 'C:\\x'\nd = \"x\\n\\u00e9\"\ne = [1, 2,\n 3, ]\nf = 1_000\ng = 0x1F",
+                "{a: 1, b: -25, c: 'C:\\x', d: \"x\\né\", e: [1, 2, 3], f: 1000, g: 31}",
+            ),
+            (
+                "x.y = 1\n[a]\nb.c = 2\n[a.d]\ne = true\n['q r']\n\"s\" = {}",
+                "{x: {y: 1}, a: {b: {c: 2}, d: {e: true}}, 'q r': {s: {}}}",
+            ),
+            (
+                "[[on]]\nevent = 'broken'\n[on.deep]\nk = 1\n[[on]]\nevent = 'placed'\n[on.deep]\nk = 2",
+                "on: [{event: broken, deep: {k: 1}}, {event: placed, deep: {k: 2}}]",
+            ),
+            (
+                "p = \"\"\"\nab\n c \\\n   d\n\"\"\"\nq = '''\nx\\n''\n'''",
+                "{p: \"ab\\n c d\\n\", q: \"x\\\\n''\\n\"}",
+            ),
+            (
+                "do = [\"n += 1\", { if = \"n > 3\",\n then = [{ say = \"a, b\" }] }]",
+                "do: ['n += 1', {if: n > 3, then: [{say: 'a, b'}]}]",
+            ),
             ("", "{}"),
         ] {
-            let (t, y) = (parse(toml).unwrap_or_else(|e| panic!("{toml}\n{e:?}")), yaml::parse(yaml).unwrap());
+            let (t, y) = (
+                parse(toml).unwrap_or_else(|e| panic!("{toml}\n{e:?}")),
+                yaml::parse(yaml).unwrap(),
+            );
             assert_eq!(bare(t), bare(y), "{toml}");
-            assert_eq!(bare(parse(&toml.replace('\n', "\r\n")).unwrap()), bare(parse(toml).unwrap()));
+            assert_eq!(
+                bare(parse(&toml.replace('\n', "\r\n")).unwrap()),
+                bare(parse(toml).unwrap())
+            );
         }
     }
 
@@ -313,7 +421,12 @@ mod tests {
         ] {
             let at = marked.find('^').unwrap();
             let e = parse(&marked.replace('^', "")).expect_err(marked);
-            assert!(e.at == at && e.what.contains(words), "{marked:?}: {} {}", e.at, e.what);
+            assert!(
+                e.at == at && e.what.contains(words),
+                "{marked:?}: {} {}",
+                e.at,
+                e.what
+            );
         }
         assert!(parse(&format!("a = {}", "[".repeat(100_000))).is_err());
         assert!(parse(&format!("a{} = 1", ".b".repeat(100_000))).is_err());

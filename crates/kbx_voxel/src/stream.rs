@@ -19,17 +19,39 @@ pub enum Job {
     /// Load the column from disk if it was saved, otherwise generate it.
     Generate { x: i32, z: i32 },
     /// `blocks` is a 3x3-column region buffer (see `light::copy_columns`).
-    Mesh { x: i32, z: i32, version: u32, lod: u8, blocks: Box<[Block]> },
+    Mesh {
+        x: i32,
+        z: i32,
+        version: u32,
+        lod: u8,
+        blocks: Box<[Block]>,
+    },
     /// Compress and write a modified column that is being unloaded.
-    Save { x: i32, z: i32, blocks: Box<[Block]> },
+    Save {
+        x: i32,
+        z: i32,
+        blocks: Box<[Block]>,
+    },
 }
 
 pub enum Done {
     /// `loaded`: read from disk rather than generated.
-    Generated { col: Column, loaded: bool },
+    Generated {
+        col: Column,
+        loaded: bool,
+    },
     /// The region buffer comes back so it can be reused.
-    Meshed { x: i32, z: i32, version: u32, mesh: ColumnMesh, blocks: Box<[Block]> },
-    Saved { x: i32, z: i32 },
+    Meshed {
+        x: i32,
+        z: i32,
+        version: u32,
+        mesh: ColumnMesh,
+        blocks: Box<[Block]>,
+    },
+    Saved {
+        x: i32,
+        z: i32,
+    },
 }
 
 struct Queue {
@@ -51,8 +73,14 @@ struct Context {
 
 impl Streamer {
     pub fn new(workers: usize, generator: Arc<WorldGen>, save_dir: Option<PathBuf>) -> Streamer {
-        let queue = Arc::new(Queue { state: Mutex::new((VecDeque::new(), false)), ready: Condvar::new() });
-        let ctx = Arc::new(Context { generator, save_dir });
+        let queue = Arc::new(Queue {
+            state: Mutex::new((VecDeque::new(), false)),
+            ready: Condvar::new(),
+        });
+        let ctx = Arc::new(Context {
+            generator,
+            save_dir,
+        });
         let (tx, results) = channel();
         let workers = (0..workers.max(1))
             .map(|i| {
@@ -63,7 +91,12 @@ impl Streamer {
                     .expect("failed to spawn streaming thread")
             })
             .collect();
-        Streamer { queue, results, workers, in_flight: 0 }
+        Streamer {
+            queue,
+            results,
+            workers,
+            in_flight: 0,
+        }
     }
 
     pub fn workers(&self) -> usize {
@@ -117,21 +150,39 @@ fn worker(queue: &Queue, tx: &Sender<Done>, ctx: &Context) {
         };
         let done = match job {
             Job::Generate { x, z } => {
-                let loaded = ctx.save_dir.as_deref().and_then(|dir| match persist::load_column(dir, x, z) {
-                    Ok(col) => col,
-                    Err(e) => {
-                        eprintln!("warning: {e}; regenerating column {x},{z}");
-                        None
-                    }
-                });
+                let loaded =
+                    ctx.save_dir
+                        .as_deref()
+                        .and_then(|dir| match persist::load_column(dir, x, z) {
+                            Ok(col) => col,
+                            Err(e) => {
+                                eprintln!("warning: {e}; regenerating column {x},{z}");
+                                None
+                            }
+                        });
                 match loaded {
                     Some(col) => Done::Generated { col, loaded: true },
-                    None => Done::Generated { col: ctx.generator.generate(x, z), loaded: false },
+                    None => Done::Generated {
+                        col: ctx.generator.generate(x, z),
+                        loaded: false,
+                    },
                 }
             }
-            Job::Mesh { x, z, version, lod, mut blocks } => {
+            Job::Mesh {
+                x,
+                z,
+                version,
+                lod,
+                mut blocks,
+            } => {
                 let mesh = mesh_buffer(&mut blocks, x, z, lod);
-                Done::Meshed { x, z, version, mesh, blocks }
+                Done::Meshed {
+                    x,
+                    z,
+                    version,
+                    mesh,
+                    blocks,
+                }
             }
             Job::Save { x, z, blocks } => {
                 if let Some(dir) = ctx.save_dir.as_deref() {

@@ -61,14 +61,22 @@ pub fn texture(id: Block) -> Option<&'static [Face; 3]> {
 
 /// Every registered creature texture, by id.
 pub fn textures() -> Vec<(Block, &'static [Face; 3])> {
-    TEXTURES.read().unwrap().iter().enumerate().filter_map(|(i, t)| Some((i as Block, (*t)?))).collect()
+    TEXTURES
+        .read()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| Some((i as Block, (*t)?)))
+        .collect()
 }
 
 /// The id for these faces: the one they already have, or a free one.
 pub fn texture_id(faces: &[Face; 3]) -> Option<Block> {
     let all = TEXTURES.read().unwrap();
     let ids = crate::block::CREATURE_TEXTURES;
-    ids.clone().find(|&i| all[i as usize].is_some_and(|f| f == faces)).or_else(|| ids.clone().find(|&i| all[i as usize].is_none()))
+    ids.clone()
+        .find(|&i| all[i as usize].is_some_and(|f| f == faces))
+        .or_else(|| ids.clone().find(|&i| all[i as usize].is_none()))
 }
 
 pub fn get(id: Block) -> Option<&'static Custom> {
@@ -77,7 +85,13 @@ pub fn get(id: Block) -> Option<&'static Custom> {
 
 /// Every registered block, by id.
 pub fn all() -> Vec<(Block, &'static Custom)> {
-    REGISTRY.read().unwrap().iter().enumerate().filter_map(|(i, c)| Some((i as Block, (*c)?))).collect()
+    REGISTRY
+        .read()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i as Block, (*c)?)))
+        .collect()
 }
 
 pub fn find(name: &str) -> Option<Block> {
@@ -103,7 +117,13 @@ pub fn ids(b: Behaviour) -> std::ops::Range<Block> {
 
 /// The texture of a block nobody describes: its add-on is gone.
 pub fn missing_face() -> Face {
-    std::array::from_fn(|i| if (i % 16 / 4 + i / 64) % 2 == 0 { 0xD040D0 } else { 0x202020 })
+    std::array::from_fn(|i| {
+        if (i % 16 / 4 + i / 64) % 2 == 0 {
+            0xD040D0
+        } else {
+            0x202020
+        }
+    })
 }
 
 /// Which id each block of a world has, by name: it must never change while
@@ -115,9 +135,15 @@ impl Palette {
     pub fn parse(text: &str) -> Palette {
         let mut p = Palette::default();
         for line in text.lines() {
-            let Some((id, name)) = line.split_once('=') else { continue };
+            let Some((id, name)) = line.split_once('=') else {
+                continue;
+            };
             if let (Ok(id), name) = (id.trim().parse(), name.trim()) {
-                if behaviour_range(id) && !name.is_empty() && p.name(id).is_none() && p.0.iter().all(|e| e.1 != name) {
+                if behaviour_range(id)
+                    && !name.is_empty()
+                    && p.name(id).is_none()
+                    && p.0.iter().all(|e| e.1 != name)
+                {
                     p.0.push((id, name.to_string()));
                 }
             }
@@ -128,7 +154,9 @@ impl Palette {
     pub fn to_text(&self) -> String {
         let mut all = self.0.clone();
         all.sort();
-        all.iter().map(|(id, name)| format!("{id} = {name}\n")).collect()
+        all.iter()
+            .map(|(id, name)| format!("{id} = {name}\n"))
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -161,7 +189,15 @@ impl Palette {
         for (id, name) in &self.0 {
             if get(*id).is_none() {
                 let faces = Box::new([missing_face(); 3]);
-                register(*id, Custom { name: name.clone(), sounds_like: crate::block::STONE, drops: None, faces });
+                register(
+                    *id,
+                    Custom {
+                        name: name.clone(),
+                        sounds_like: crate::block::STONE,
+                        drops: None,
+                        faces,
+                    },
+                );
             }
         }
     }
@@ -182,10 +218,16 @@ mod tests {
     fn ranges_behave_as_they_say() {
         for level in 1..=15 {
             for id in ids(Behaviour::Glowing(level)) {
-                assert!(emission(id) >= level && emission(id) <= level + 1 && opacity(id) == 15, "{id}");
+                assert!(
+                    emission(id) >= level && emission(id) <= level + 1 && opacity(id) == 15,
+                    "{id}"
+                );
             }
         }
-        assert!(ids(Behaviour::Solid).all(|b| emission(b) == 0 && opacity(b) == 15 && !falls(b) && !is_clear(b)));
+        assert!(
+            ids(Behaviour::Solid)
+                .all(|b| emission(b) == 0 && opacity(b) == 15 && !falls(b) && !is_clear(b))
+        );
         assert!(ids(Behaviour::Clear).all(|b| opacity(b) == 0 && is_clear(b)));
         assert!(ids(Behaviour::Loose).all(|b| falls(b) && opacity(b) == 15));
     }
@@ -200,12 +242,20 @@ mod tests {
         assert_eq!(q.to_text(), p.to_text());
         // Another order, and one more: nothing moves.
         assert_eq!(q.assign("topaz", Behaviour::Solid), Some(ruby + 1));
-        assert_eq!((q.assign("blue_lamp", Behaviour::Glowing(15)), q.assign("ruby", Behaviour::Solid)), (Some(lamp), Some(ruby)));
+        assert_eq!(
+            (
+                q.assign("blue_lamp", Behaviour::Glowing(15)),
+                q.assign("ruby", Behaviour::Solid)
+            ),
+            (Some(lamp), Some(ruby))
+        );
         // A block that changes its ways gets another id, and nobody its old one.
         let glass = q.assign("ruby", Behaviour::Clear).unwrap();
         assert!(ids(Behaviour::Clear).contains(&glass));
         assert_eq!(q.assign("onyx", Behaviour::Solid), Some(ruby + 2));
-        let full = (0..100).filter(|k| q.assign(&format!("b{k}"), Behaviour::Loose).is_some()).count();
+        let full = (0..100)
+            .filter(|k| q.assign(&format!("b{k}"), Behaviour::Loose).is_some())
+            .count();
         assert_eq!(full, 16);
     }
 }

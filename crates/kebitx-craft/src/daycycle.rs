@@ -71,8 +71,16 @@ pub fn sky_at(time: f32, rain: f32) -> Sky {
     let white = (sun[0] + sun[1] + sun[2]) / 3.0;
     let sun = mix3(sun, [white * 0.36, white * 0.38, white * 0.41], rain);
     // What the clouds keep from the sun they scatter, without colour.
-    let skyl = mix3(mix3(sky_night, mix3(sky_noon, sky_dusk, glow), day), mix3([14.0, 17.0, 24.0], [84.0, 90.0, 102.0], day), rain);
-    let light = LightColors { sun: to_light(sun), sky: to_light(skyl), lamp: [256, 168, 86] };
+    let skyl = mix3(
+        mix3(sky_night, mix3(sky_noon, sky_dusk, glow), day),
+        mix3([14.0, 17.0, 24.0], [84.0, 90.0, 102.0], day),
+        rain,
+    );
+    let light = LightColors {
+        sun: to_light(sun),
+        sky: to_light(skyl),
+        lamp: [256, 168, 86],
+    };
 
     let zenith = lerp_rgb(0x03050C, 0x3E7CD0, day);
     let mut horizon = lerp_rgb(0x0B0F1A, 0xA6C9EE, day);
@@ -82,7 +90,11 @@ pub fn sky_at(time: f32, rain: f32) -> Sky {
     let mut cloud = lerp_rgb(0x2A3040, 0xF6F8FC, day);
     cloud = lerp_rgb(cloud, 0xF8A878, glow * 0.8);
     let cloud_opacity = 0.55 + 0.35 * day;
-    let (zenith, horizon, cloud) = (lerp_rgb(dull(zenith, rain), dull(horizon, rain), rain * 0.5), dull(horizon, rain), dull(cloud, rain));
+    let (zenith, horizon, cloud) = (
+        lerp_rgb(dull(zenith, rain), dull(horizon, rain), rain * 0.5),
+        dull(horizon, rain),
+        dull(cloud, rain),
+    );
 
     // Faces turned towards the light source (sun by day, moon by night)
     // are brighter; the shading turns with the sun over the day.
@@ -102,7 +114,16 @@ pub fn sky_at(time: f32, rain: f32) -> Sky {
         (150.0 + 106.0 * (lambert + sky).min(1.0) * (1.0 - 0.4 * rain)) as u16
     });
 
-    Sky { light, zenith, horizon, cloud, cloud_opacity, sun_dir, sun_height: h, face_shade }
+    Sky {
+        light,
+        zenith,
+        horizon,
+        cloud,
+        cloud_opacity,
+        sun_dir,
+        sun_height: h,
+        face_shade,
+    }
 }
 
 /// The same sky for vivid mode: linear colours, with a much wider range
@@ -116,14 +137,25 @@ pub fn ambience_at(time: f32, rain: f32) -> Ambience {
     // Sun and moon fade at the horizon, so the light changes hands unseen.
     let (sun_dir, sun) = if h > 0.0 {
         let k = smoothstep(0.0, 0.16, h);
-        (sky.sun_dir, mix3([1.70, 1.43, 1.04], [2.5, 1.0, 0.34], glow).map(|v| v * k))
+        (
+            sky.sun_dir,
+            mix3([1.70, 1.43, 1.04], [2.5, 1.0, 0.34], glow).map(|v| v * k),
+        )
     } else {
         let k = smoothstep(0.0, 0.2, -h);
         (-sky.sun_dir, [0.24, 0.33, 0.56].map(|v| v * k))
     };
     let sun = sun.map(|v| v * (1.0 - 0.94 * rain));
-    let skyl = mix3([0.055, 0.085, 0.170], mix3([0.24, 0.36, 0.62], [0.27, 0.21, 0.36], glow), day);
-    let skyl = mix3(skyl, mix3([0.05, 0.06, 0.085], [0.40, 0.44, 0.52], day), rain);
+    let skyl = mix3(
+        [0.055, 0.085, 0.170],
+        mix3([0.24, 0.36, 0.62], [0.27, 0.21, 0.36], glow),
+        day,
+    );
+    let skyl = mix3(
+        skyl,
+        mix3([0.05, 0.06, 0.085], [0.40, 0.44, 0.52], day),
+        rain,
+    );
     let ground = std::array::from_fn(|k| skyl[k] * 0.35 + sun[k] * [0.045, 0.045, 0.03][k]);
     let linear = |c: u32, k: f32| -> [f32; 3] {
         std::array::from_fn(|i| {
@@ -139,8 +171,16 @@ pub fn ambience_at(time: f32, rain: f32) -> Ambience {
         lamp: [2.4, 1.25, 0.5],
         horizon: linear(sky.horizon, 0.62),
         zenith: linear(sky.zenith, 0.62),
-        glow: if h > 0.0 { mix3([0.55, 0.46, 0.32], [1.5, 0.55, 0.14], glow).map(|v| v * smoothstep(-0.02, 0.1, h)) } else { [0.05, 0.07, 0.12] }.map(|v| v * (1.0 - rain)),
-        shafts: 0.30 * smoothstep(0.0, 0.1, h) * (1.0 - 0.6 * smoothstep(0.35, 0.8, h)) * (1.0 - rain),
+        glow: if h > 0.0 {
+            mix3([0.55, 0.46, 0.32], [1.5, 0.55, 0.14], glow).map(|v| v * smoothstep(-0.02, 0.1, h))
+        } else {
+            [0.05, 0.07, 0.12]
+        }
+        .map(|v| v * (1.0 - rain)),
+        shafts: 0.30
+            * smoothstep(0.0, 0.1, h)
+            * (1.0 - 0.6 * smoothstep(0.35, 0.8, h))
+            * (1.0 - rain),
         exposure: 1.0,
     }
 }
@@ -174,7 +214,15 @@ pub fn cloud_layer(seed: u32) -> Clouds {
             (((density - 0.48) / 0.22).clamp(0.0, 1.0) * 255.0) as u8
         })
         .collect();
-    Clouds { coverage, size: SIZE, height: 118.0, texel: 5.0, offset: [0.0, 0.0], color: 0xFFFFFF, opacity: 0.8 }
+    Clouds {
+        coverage,
+        size: SIZE,
+        height: 118.0,
+        texel: 5.0,
+        offset: [0.0, 0.0],
+        color: 0xFFFFFF,
+        opacity: 0.8,
+    }
 }
 
 /// "HH:MM" for a time of day (sunrise = 06:00).

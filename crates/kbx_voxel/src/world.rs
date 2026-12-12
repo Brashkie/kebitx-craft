@@ -9,10 +9,10 @@ use kbx_math::Vec3;
 use kbx_native::walk::{Grid, Node, START, walk};
 
 use crate::block::{AIR, Block, FLOW_1, FLOW_7, is_solid, is_targetable};
-use crate::fluid::FluidQueue;
 use crate::chunk::{ALL_CONNECTED, CHUNK_H, CHUNK_W, Column, SECTIONS};
-use crate::living::Living;
+use crate::fluid::FluidQueue;
 use crate::light::{copy_columns, new_block_buffer};
+use crate::living::Living;
 use crate::stream::{Done, Job, Streamer};
 use crate::worldgen::WorldGen;
 
@@ -202,7 +202,9 @@ impl World {
     /// Writes every modified column now (blocking). Returns how many.
     pub fn save_all(&mut self) -> std::io::Result<usize> {
         self.settle_all();
-        let Some(dir) = self.save_dir.as_deref() else { return Ok(0) };
+        let Some(dir) = self.save_dir.as_deref() else {
+            return Ok(0);
+        };
         let mut n = 0;
         for col in self.columns.values_mut().filter(|c| c.modified) {
             crate::persist::save_column(dir, col.cx, col.cz, &col.blocks)?;
@@ -246,7 +248,9 @@ impl World {
         }
         let (cx, lx) = split(x);
         let (cz, lz) = split(z);
-        let Some(col) = self.columns.get_mut(&(cx, cz)) else { return false };
+        let Some(col) = self.columns.get_mut(&(cx, cz)) else {
+            return false;
+        };
         let old = col.get(lx, y as usize, lz);
         if old == b {
             return true;
@@ -279,7 +283,9 @@ impl World {
         let (cx, _) = split(x);
         let (cz, _) = split(z);
         self.columns.get(&(cx, cz))?;
-        (0..CHUNK_H as i32).rev().find(|&y| is_solid(self.get_block(x, y, z)))
+        (0..CHUNK_H as i32)
+            .rev()
+            .find(|&y| is_solid(self.get_block(x, y, z)))
     }
 
     /// Streams the world around (ccx, ccz): collects finished background
@@ -298,7 +304,11 @@ impl World {
         }
         let centres = centres.to_vec();
         let dist2 = |x: i32, z: i32| {
-            centres.iter().map(|&(cx, cz)| (x - cx) * (x - cx) + (z - cz) * (z - cz)).min().unwrap()
+            centres
+                .iter()
+                .map(|&(cx, cz)| (x - cx) * (x - cx) + (z - cz) * (z - cz))
+                .min()
+                .unwrap()
         };
         let unload = (radius + 4) * (radius + 4);
         let mut stats = StreamStats::default();
@@ -318,7 +328,10 @@ impl World {
                     if dist2(key.0, key.1) <= unload && !self.columns.contains_key(&key) {
                         let mut col = col;
                         col.custom = loaded; // read from disk: differs from the seed
-                        if loaded && self.simulate && col.blocks.iter().any(|b| (FLOW_1..=FLOW_7).contains(b)) {
+                        if loaded
+                            && self.simulate
+                            && col.blocks.iter().any(|b| (FLOW_1..=FLOW_7).contains(b))
+                        {
                             self.asleep.insert(key);
                         }
                         if !loaded && self.simulate {
@@ -328,7 +341,13 @@ impl World {
                         stats.generated += 1;
                     }
                 }
-                Done::Meshed { x, z, version, mesh, blocks } => {
+                Done::Meshed {
+                    x,
+                    z,
+                    version,
+                    mesh,
+                    blocks,
+                } => {
                     self.pending_mesh.remove(&(x, z));
                     self.spare.push(blocks);
                     if let Some(col) = self.columns.get_mut(&(x, z)) {
@@ -353,13 +372,25 @@ impl World {
 
         // 2. Unload far columns; modified ones are handed to a streaming
         //    thread to be saved (their block buffer moves, no copy).
-        let far: Vec<(i32, i32)> = self.columns.keys().copied().filter(|&(x, z)| dist2(x, z) > unload).collect();
+        let far: Vec<(i32, i32)> = self
+            .columns
+            .keys()
+            .copied()
+            .filter(|&(x, z)| dist2(x, z) > unload)
+            .collect();
         for key in far {
             let col = self.columns.remove(&key).unwrap();
             self.mesh_version += 1;
             if col.modified && self.save_dir.is_some() {
                 self.pending_save.insert(key);
-                self.streamer.submit(Job::Save { x: key.0, z: key.1, blocks: col.blocks }, false);
+                self.streamer.submit(
+                    Job::Save {
+                        x: key.0,
+                        z: key.1,
+                        blocks: col.blocks,
+                    },
+                    false,
+                );
             }
         }
 
@@ -397,7 +428,10 @@ impl World {
             }
         };
         for (&(x, z), col) in self.columns.iter_mut() {
-            if col.has_mesh && !col.needs_mesh && want_lod(dist2(x, z), col.mesh_lod) != col.mesh_lod {
+            if col.has_mesh
+                && !col.needs_mesh
+                && want_lod(dist2(x, z), col.mesh_lod) != col.mesh_lod
+            {
                 col.needs_mesh = true;
             }
         }
@@ -419,24 +453,42 @@ impl World {
 
         // What loading needed at once is not needed to play.
         if !self.loading {
-            self.spare.truncate(self.streamer.workers() * IN_FLIGHT_PER_WORKER);
+            self.spare
+                .truncate(self.streamer.workers() * IN_FLIGHT_PER_WORKER);
         }
 
         // 4. Submit, keeping the queue short. Player edits always go through.
-        let cap = self.streamer.workers() * if self.loading { IN_FLIGHT_LOADING } else { IN_FLIGHT_PER_WORKER };
+        let cap = self.streamer.workers()
+            * if self.loading {
+                IN_FLIGHT_LOADING
+            } else {
+                IN_FLIGHT_PER_WORKER
+            };
         for &(not_edited, _, (x, z)) in &todo {
             if not_edited && self.streamer.in_flight() >= cap {
                 break;
             }
             let mut blocks = self.spare.pop().unwrap_or_else(new_block_buffer);
             let cols = &self.columns;
-            copy_columns(&mut blocks, std::array::from_fn(|n| {
-                let n = n as i32;
-                &cols[&(x + n % 3 - 1, z + n / 3 - 1)]
-            }));
+            copy_columns(
+                &mut blocks,
+                std::array::from_fn(|n| {
+                    let n = n as i32;
+                    &cols[&(x + n % 3 - 1, z + n / 3 - 1)]
+                }),
+            );
             let col = &cols[&(x, z)];
             let (version, lod) = (col.version, want_lod(dist2(x, z), col.mesh_lod));
-            self.streamer.submit(Job::Mesh { x, z, version, lod, blocks }, !not_edited);
+            self.streamer.submit(
+                Job::Mesh {
+                    x,
+                    z,
+                    version,
+                    lod,
+                    blocks,
+                },
+                !not_edited,
+            );
             self.pending_mesh.insert((x, z));
         }
         for &(_, (x, z)) in &missing {
@@ -460,9 +512,17 @@ impl World {
     /// a direction it already moved in, and every step must be inside the
     /// view frustum (`planes`: normal and least distance, relative to `eye`).
     /// Sealed caves behind terrain are never reached.
-    pub fn visible_sections(&mut self, eye: Vec3, radius: i32, planes: &[(Vec3, f32); 5]) -> Vec<(i32, i32, usize, &Column)> {
+    pub fn visible_sections(
+        &mut self,
+        eye: Vec3,
+        radius: i32,
+        planes: &[(Vec3, f32); 5],
+    ) -> Vec<(i32, i32, usize, &Column)> {
         let s = CHUNK_W as i32;
-        let (ccx, ccz) = ((eye.x.floor() as i32).div_euclid(s), (eye.z.floor() as i32).div_euclid(s));
+        let (ccx, ccz) = (
+            (eye.x.floor() as i32).div_euclid(s),
+            (eye.z.floor() as i32).div_euclid(s),
+        );
         // The grid: the view distance and a closed ring around it.
         let side = 2 * radius + 3;
         let (x0, z0) = (ccx - radius - 1, ccz - radius - 1);
@@ -476,7 +536,9 @@ impl World {
         // axis. The limits go with y.
         let table = |axis: usize, i: i32| -> [f32; 8] {
             std::array::from_fn(|p| {
-                let Some(&(n, least)) = planes.get(p) else { return 0.0 };
+                let Some(&(n, least)) = planes.get(p) else {
+                    return 0.0;
+                };
                 let (n, lo) = (n.get(axis), (i * 16) as f32 - eye.get(axis));
                 n * if n > 0.0 { lo + 16.0 } else { lo } - if axis == 1 { least } else { 0.0 }
             })
@@ -485,19 +547,34 @@ impl World {
         grid.py = std::array::from_fn(|i| table(1, i as i32 - 1));
         grid.pz = (0..side).map(|i| table(2, z0 + i)).collect();
 
-        let node = |x: i32, y: i32, z: i32, entered| Node { at: ((z * side + x) * 16 + y + 1) as u32, x: x as u8, z: z as u8, entered, dirs: 0 };
+        let node = |x: i32, y: i32, z: i32, entered| Node {
+            at: ((z * side + x) * 16 + y + 1) as u32,
+            x: x as u8,
+            z: z as u8,
+            entered,
+            dirs: 0,
+        };
         let cy = (eye.y.floor() as i32).div_euclid(16);
         let mut seeds = Vec::new();
         if (0..SECTIONS as i32).contains(&cy) {
             seeds.push(node(radius + 1, cy, radius + 1, START));
         } else {
             // Camera above or below the world: enter through the nearest layer.
-            let (layer, from) = if cy > 0 { (SECTIONS as i32 - 1, 2) } else { (0, 3) };
+            let (layer, from) = if cy > 0 {
+                (SECTIONS as i32 - 1, 2)
+            } else {
+                (0, 3)
+            };
             for z in 1..side - 1 {
                 for x in 1..side - 1 {
                     let n = node(x, layer, z, from);
-                    let (a, b, c) = (&grid.px[x as usize], &grid.py[layer as usize + 1], &grid.pz[z as usize]);
-                    if grid.visited[n.at as usize] == 0 && (0..5).all(|p| a[p] + b[p] + c[p] >= 0.0) {
+                    let (a, b, c) = (
+                        &grid.px[x as usize],
+                        &grid.py[layer as usize + 1],
+                        &grid.pz[z as usize],
+                    );
+                    if grid.visited[n.at as usize] == 0 && (0..5).all(|p| a[p] + b[p] + c[p] >= 0.0)
+                    {
                         seeds.push(n);
                     }
                 }
@@ -530,8 +607,16 @@ impl World {
         let mut out = Vec::new();
         for cz in c(eye.z - reach)..=c(eye.z + reach) {
             for cx in c(eye.x - reach)..=c(eye.x + reach) {
-                let Some(col) = self.columns.get(&(cx, cz)) else { continue };
-                out.extend(col.sections.iter().enumerate().filter(|(_, q)| !q.is_empty()).map(|(sy, _)| (cx, cz, sy, col)));
+                let Some(col) = self.columns.get(&(cx, cz)) else {
+                    continue;
+                };
+                out.extend(
+                    col.sections
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, q)| !q.is_empty())
+                        .map(|(sy, _)| (cx, cz, sy, col)),
+                );
             }
         }
         out
@@ -560,7 +645,9 @@ impl World {
                 }
                 let i = ((z + radius + 1) * side + x + radius + 1) as usize;
                 closed[i * 16 + 1..][..SECTIONS].fill(0);
-                let Some(c) = self.columns.get(&(ccx + x, ccz + z)) else { continue };
+                let Some(c) = self.columns.get(&(ccx + x, ccz + z)) else {
+                    continue;
+                };
                 if c.has_mesh {
                     grid.conn[i * SECTIONS..][..SECTIONS].copy_from_slice(&c.connectivity);
                 }
@@ -574,7 +661,11 @@ impl World {
 
     /// Voxel ray traversal (Amanatides & Woo).
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
-        let mut cell = [origin.x.floor() as i32, origin.y.floor() as i32, origin.z.floor() as i32];
+        let mut cell = [
+            origin.x.floor() as i32,
+            origin.y.floor() as i32,
+            origin.z.floor() as i32,
+        ];
         let d = [dir.x, dir.y, dir.z];
         let o = [origin.x, origin.y, origin.z];
         let mut step = [0i32; 3];
@@ -594,7 +685,10 @@ impl World {
         let mut before = cell;
         loop {
             if is_targetable(self.get_block(cell[0], cell[1], cell[2])) {
-                return Some(RayHit { block: cell, before });
+                return Some(RayHit {
+                    block: cell,
+                    before,
+                });
             }
             let a = if t_max[0] < t_max[1] {
                 if t_max[0] < t_max[2] { 0 } else { 2 }
@@ -637,7 +731,10 @@ mod tests {
         let planes = [(Vec3::ZERO, -1.0); 5]; // look everywhere
         let eye = Vec3::new(3.5, 90.0, 3.5);
         let look = |w: &mut World, eye: Vec3| -> Vec<(i32, i32, usize)> {
-            w.visible_sections(eye, 3, &planes).iter().map(|s| (s.0, s.1, s.2)).collect()
+            w.visible_sections(eye, 3, &planes)
+                .iter()
+                .map(|s| (s.0, s.1, s.2))
+                .collect()
         };
         settle(&mut w, 0, 0, 3);
         let start = look(&mut w, eye);

@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.13.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.14.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -269,8 +269,8 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 |---|:-:|---|
 | Rayos de sol (Vivid) | 🔧 **C** | ×1,11 sobre Fortran, ×2,5 sobre Rust |
 | Ruido 2D (terreno y biomas) | ⚡ **Zig** | **×5,4** sobre la versión anterior gracias a una fórmula nueva; con ella, C a un 5%, Fortran ×1,9, Rust ×3,5 (ronda 25) |
-| Cuevas (ruido 3D) | ⚡ **Zig** | **×18,6** sobre la versión anterior; con la fórmula nueva, empate con C, Rust ×1,3, Fortran ×4,2 (ronda 25) |
-| Reducción a LOD | ⚡ **Zig** | **×10,6** sobre Rust |
+| Cuevas (ruido 3D) | ⚡ **Zig** | unas ×28 sobre la versión de la 1.12, tras dos fórmulas nuevas; ASM a un 21%, C a un 39%, Rust ×2, Fortran ×2,7 (ronda 28) |
+| Reducción a LOD | ⚙️ **ASM** (SSE4.1) | ×5,7 sobre la anterior en Zig gracias a una fórmula nueva; con ella, Zig a un 11%, C a un 23%, Rust a un 34%, Fortran ×14 (ronda 27) |
 | **Propagación de luz** | 🟪 **Fortran** | **×20** sobre la versión anterior en C gracias a una fórmula nueva; con ella, Zig y C a un 1%, ASM a un 5%, Rust ×1,6 (ronda 23) |
 | Huecos de cada sección | ⚡ **Zig** | ×6 sobre la versión anterior en Rust; con la fórmula nueva, Fortran a un 20%, Rust a un 25% (ronda 24) |
 | Iluminación por píxel (Vivid) | 🔧 **C** AVX2 | ×1,4 sobre Zig, ×2,8 sobre Rust en las releases |
@@ -286,7 +286,7 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% |
 | Resplandor de Vivid | 🔧 **C** | ASM a un 7%, Rust a un 3% (ronda 18) |
 | Geometría del render | 🔧 **C** | ×2,3 sobre el Rust anterior, ×1,2 sobre Rust SSE, ×1,09 sobre Zig |
-| Luz por vértice y AO | ⚡ **Zig** | ×1,2 sobre Rust; C muy cerca |
+| Luz por vértice y AO | 🟪 **Fortran** | ×5 sobre la anterior en Zig gracias a una fórmula nueva; con ella, empate con Rust, ASM a un 6%, Zig a un 14%, C a un 26% (ronda 26) |
 | Recorrido de visibilidad | ⚙️ **ASM** (AVX + BMI) | ×1,17 sobre el mejor Rust, ×1,25 sobre C, ×1,35 sobre Zig |
 | Proyección de secciones | 🦀 **Rust** AVX2 | ×1,08 sobre ASM, ×1,13 sobre C, ×2,5 sobre Zig |
 | Escalador de ventana (Linux) | ⚙️ **ASM** (`vpermd`) | ×1,17 sobre C y Rust AVX2, ×4,6 sobre Rust escalar |
@@ -304,8 +304,8 @@ flowchart LR
     subgraph Streaming["🧵 Hilos de streaming (asíncronos)"]
         direction TB
         GEN["Generación<br/>⚡ Zig: ruido 2D + cuevas"] --> LIGHT["Luz 3×3 columnas<br/>🟪 Fortran: un bit por nivel"]
-        LIGHT --> LOD["Reducción a LOD<br/>⚡ Zig"]
-        LIGHT --> MESH["Binary greedy meshing + AO<br/>🦀 Rust"]
+        LIGHT --> LOD["Reducción a LOD<br/>⚙️ ASM"]
+        LIGHT --> MESH["Binary greedy meshing 🦀 Rust<br/>+ luz y AO 🟪 Fortran"]
         LOD --> MESH
         DISK[("💾 .kbxc<br/>RLE propio · CRC ⚙️ ASM")] <--> GEN
     end
@@ -326,7 +326,7 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice, huecos de las secciones), **Fortran** (propagación de la luz), **C** (geometría, luz, gradación, modo Vivid, lluvia, permisos en Linux) y **ASM** (visibilidad, CRC-32, luz de las lámparas, píxeles de pantalla), compilados con el toolchain de Zig y gfortran |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, cuevas, huecos de las secciones), **Fortran** (propagación de la luz, luz por vértice), **C** (geometría, luz, gradación, modo Vivid, lluvia, permisos en Linux) y **ASM** (visibilidad, CRC-32, luz de las lámparas, reducción a LOD, píxeles de pantalla), compilados con el toolchain de Zig y gfortran |
 | `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas, criaturas y clima |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
 | `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm`, protocolo PulseAudio propio y ALSA por el kernel |
@@ -354,7 +354,8 @@ flowchart LR
 
 **Mallado**
 - **Binary greedy meshing:** la visibilidad de las caras de cada fila de 16 celdas se calcula con operaciones de bits sobre máscaras por clase (aire, agua, cristal, hojas). Una prueba en tiempo de compilación sobre los 65.536 pares de bloques garantiza que equivale a la regla normal.
-- **LOD** a media resolución para chunks lejanos, sin huecos en las fronteras.
+- **LOD** a media resolución para chunks lejanos, sin huecos en las fronteras. Solo se reducen las celdas que se mallan: la columna y un borde.
+- **Luz por vértice:** las 9 celdas alrededor de una cara se leen una vez para sus 4 esquinas, y el brillo sale de una tabla de 244 bytes; el nivel de AO resulta ser siempre el número de celdas que entran en la media.
 - Quads comprimidos a **16 bytes**.
 
 **Streaming**
@@ -390,8 +391,8 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 | Configuración | FPS medio | 1% low | 0.1% low | RAM | Carga inicial |
 |---|---:|---:|---:|---:|---:|
-| 960×540 · 8 chunks | **~395** | ~180 | ~165 | 79 MB | 45 ms |
-| 1280×720 · 16 chunks | **~190** | ~115 | ~105 | 109 MB | 145 ms |
+| 960×540 · 8 chunks | **~395** | ~180 | ~165 | 79 MB | 40 ms |
+| 1280×720 · 16 chunks | **~190** | ~115 | ~105 | 109 MB | 120 ms |
 
 <sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds</code> se gana un ~5%. Si quieres más FPS a 16 chunks, <code>--lod 6</code> da ~210.</sub>
 
@@ -425,6 +426,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.11 | = 1.10 | = 1.10 (mar con Vivid: **+10%**) | Clima, mods aislados, Vivid completo; rondas 20 a 22 (ASM, C y ASM) |
 | 1.12 | +2% | +2% (noche con luces en Vivid: **+8%**) | Cargar el mundo **×2,4**; rondas 23 (Fortran) y 24 (Zig) |
 | 1.13 | −15% | −9% (24 chunks: −1%) | Bosques mucho más densos (hasta +52% de triángulos); cargar el mundo **×2**; ronda 25 (Zig) |
+| 1.14 | = 1.13 | = 1.13 | Cargar el mundo un **22–30%** más rápido; rondas 26 (Fortran), 27 (ASM) y 28 (Zig) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -531,6 +533,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.11**: Clima; mods aislados en su proceso; sombras de criaturas, luces que respetan paredes y reflejos de todo el mundo; ALSA y X11 completo en Linux; rondas 20 a 22
 - [x] **1.12**: Fortran entra en el motor (luz ×20); cargar el mundo ×2,4 más rápido; luces de Vivid más baratas; rondas 23 y 24; limpieza
 - [x] **1.13**: Árboles todos distintos, seis criaturas nuevas, construcciones en los add-ons; cargar el mundo ×2 más rápido; ronda 25
+- [x] **1.14**: Rondas antiguas con todos los lenguajes: luz por vértice en Fortran, LOD en ASM, cuevas en Zig con fórmula nueva; cargar el mundo hasta un 30% más rápido
 
 ---
 
@@ -543,7 +546,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - **Linux:** en las pantallas antiguas de paleta, solo las de 256 colores. Las conexiones X11 remotas van sin cifrar, como siempre en X11: usa `ssh -X`.
 - **Bosques:** son más bonitos, pero también cuestan más: entre un 9% y un 15% de FPS en modo clásico frente a la 1.12.
 - **Multijugador:**
-  - El cliente y el servidor deben ser de la misma versión cuando cambia el terreno (la 1.13 no se conecta con las anteriores).
+  - El cliente y el servidor deben ser de la misma versión cuando cambia el terreno (la 1.13 y la 1.14 no se conectan con las anteriores, pero sí entre ellas).
   - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
   - El inventario y los objetos caídos son de cada jugador.
   - El chat no tiene moderación más allá del límite de spam.

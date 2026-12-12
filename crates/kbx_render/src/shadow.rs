@@ -42,10 +42,19 @@ pub unsafe fn cast(c: &Caster, quads: &[Quad]) {
         if (c.sh[axis] > 0.0) == (q.face & 1 == 1) || c.see_through[q.block as usize] != 0 {
             continue;
         }
-        let p: [f32; 3] = std::array::from_fn(|a| c.origin[a] + [q.x, q.y, q.z][a] as f32 * c.scale);
+        let p: [f32; 3] =
+            std::array::from_fn(|a| c.origin[a] + [q.x, q.y, q.z][a] as f32 * c.scale);
         let (w, h) = (q.w as f32 * c.scale, q.h as f32 * c.scale);
         // SAFETY: as the caller promised.
-        unsafe { parallelogram(c, c.place(p), [c.su[ua] * w, c.sv[ua] * w], [c.su[va] * h, c.sv[va] * h], c.grad[axis]) };
+        unsafe {
+            parallelogram(
+                c,
+                c.place(p),
+                [c.su[ua] * w, c.sv[ua] * w],
+                [c.su[va] * h, c.sv[va] * h],
+                c.grad[axis],
+            )
+        };
     }
 }
 
@@ -59,7 +68,9 @@ pub fn bounds(c: &Caster, corners: impl Iterator<Item = [f32; 3]>) -> Option<[us
     }
     let last = (c.n - 1) as f32;
     let seen = lo.iter().all(|&v| v < last) && hi.iter().all(|&v| v > 0.0);
-    seen.then(|| [lo[0] - 1.0, hi[0] + 1.0, lo[1] - 1.0, hi[1] + 1.0].map(|v| v.clamp(0.0, last) as usize))
+    seen.then(|| {
+        [lo[0] - 1.0, hi[0] + 1.0, lo[1] - 1.0, hi[1] + 1.0].map(|v| v.clamp(0.0, last) as usize)
+    })
 }
 
 /// Draws a free quad (its corners in order) if it looks at the light.
@@ -98,7 +109,13 @@ impl Caster<'_> {
 /// As `cast`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn parallelogram(c: &Caster, [u0, v0, h0]: [f32; 3], [mut u1, mut v1]: [f32; 2], [mut u2, mut v2]: [f32; 2], [gu, gv]: [f32; 2]) {
+unsafe fn parallelogram(
+    c: &Caster,
+    [u0, v0, h0]: [f32; 3],
+    [mut u1, mut v1]: [f32; 2],
+    [mut u2, mut v2]: [f32; 2],
+    [gu, gv]: [f32; 2],
+) {
     let lanes = _mm256_setr_ps(0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5);
     let ids = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     let eight = _mm256_set1_ps(8.0);
@@ -115,8 +132,14 @@ unsafe fn parallelogram(c: &Caster, [u0, v0, h0]: [f32; 3], [mut u1, mut v1]: [f
     if v2.abs() < 1e-6 {
         return; // seen edge-on
     }
-    let (top, bottom) = (v0 + min(v1, 0.0) + min(v2, 0.0), v0 + max(v1, 0.0) + max(v2, 0.0));
-    let (first, end) = (max(ceil(top - 0.5), c.y0 as f32), min(floor(bottom - 0.5), (c.y1 - 1) as f32));
+    let (top, bottom) = (
+        v0 + min(v1, 0.0) + min(v2, 0.0),
+        v0 + max(v1, 0.0) + max(v2, 0.0),
+    );
+    let (first, end) = (
+        max(ceil(top - 0.5), c.y0 as f32),
+        min(floor(bottom - 0.5), (c.y1 - 1) as f32),
+    );
     if first > end {
         return;
     }
@@ -139,7 +162,10 @@ unsafe fn parallelogram(c: &Caster, [u0, v0, h0]: [f32; 3], [mut u1, mut v1]: [f
         }
         let (x0, x1) = (u0 + slope * r + k * a0, u0 + slope * r + k * a1);
         // A little wider than exact: no light through the joints.
-        let (lo, hi) = (max(ceil(min(x0, x1) - 0.52), 0.0), min(floor(max(x0, x1) - 0.48), last));
+        let (lo, hi) = (
+            max(ceil(min(x0, x1) - 0.52), 0.0),
+            min(floor(max(x0, x1) - 0.48), last),
+        );
         if lo > hi {
             continue;
         }
@@ -150,14 +176,27 @@ unsafe fn parallelogram(c: &Caster, [u0, v0, h0]: [f32; 3], [mut u1, mut v1]: [f
         unsafe {
             let mut m = c.map.add(y as usize * c.n as usize + lo as usize);
             while left >= 8 {
-                _mm256_storeu_ps(m, _mm256_max_ps(_mm256_loadu_ps(m), _mm256_add_ps(height, _mm256_mul_ps(x, step))));
+                _mm256_storeu_ps(
+                    m,
+                    _mm256_max_ps(
+                        _mm256_loadu_ps(m),
+                        _mm256_add_ps(height, _mm256_mul_ps(x, step)),
+                    ),
+                );
                 x = _mm256_add_ps(x, eight);
                 m = m.add(8);
                 left -= 8;
             }
             if left > 0 {
                 let live = _mm256_cmpgt_epi32(_mm256_set1_epi32(left), ids);
-                _mm256_maskstore_ps(m, live, _mm256_max_ps(_mm256_maskload_ps(m, live), _mm256_add_ps(height, _mm256_mul_ps(x, step))));
+                _mm256_maskstore_ps(
+                    m,
+                    live,
+                    _mm256_max_ps(
+                        _mm256_maskload_ps(m, live),
+                        _mm256_add_ps(height, _mm256_mul_ps(x, step)),
+                    ),
+                );
             }
         }
     }

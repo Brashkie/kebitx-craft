@@ -72,7 +72,15 @@ enum Simple {
 
 impl Assembler {
     pub fn new() -> Assembler {
-        Assembler { code: Vec::new(), texts: Vec::new(), text_refs: Vec::new(), locals: 0, temps: 0, most_temps: 0, empty: Vec::new() }
+        Assembler {
+            code: Vec::new(),
+            texts: Vec::new(),
+            text_refs: Vec::new(),
+            locals: 0,
+            temps: 0,
+            most_temps: 0,
+            empty: Vec::new(),
+        }
     }
 
     /// Compiles one entry; returns its offset.
@@ -149,7 +157,11 @@ impl Assembler {
     }
 
     fn mov64(&mut self, to: u8, from: u8) {
-        self.bytes(&[0x48 | (from >> 3) << 2 | to >> 3, 0x89, 0xC0 | (from & 7) << 3 | to & 7]);
+        self.bytes(&[
+            0x48 | (from >> 3) << 2 | to >> 3,
+            0x89,
+            0xC0 | (from & 7) << 3 | to & 7,
+        ]);
     }
 
     fn jump_if(&mut self, cond: u8) -> Jump {
@@ -388,7 +400,13 @@ impl Assembler {
                 let s = self.operands(&args[0], &args[1]);
                 self.load(RCX, &s);
                 // cmp eax, ecx; cmovg / cmovl eax, ecx
-                self.bytes(&[0x39, 0xC8, 0x0F, 0x40 | if f == Func::Min { G } else { L }, 0xC1]);
+                self.bytes(&[
+                    0x39,
+                    0xC8,
+                    0x0F,
+                    0x40 | if f == Func::Min { G } else { L },
+                    0xC1,
+                ]);
             }
             Func::Abs => {
                 self.expr(&args[0]);
@@ -398,7 +416,13 @@ impl Assembler {
                 self.pass_out();
                 self.call_api(offset_of!(Api, player_pos));
                 // roundss xmm0, [out + axis], down; cvttss2si eax, xmm0
-                self.mem(&[0x66, 0x0F, 0x3A, 0x0A], 0, RBP, OUT + axis as i32 * 4, false);
+                self.mem(
+                    &[0x66, 0x0F, 0x3A, 0x0A],
+                    0,
+                    RBP,
+                    OUT + axis as i32 * 4,
+                    false,
+                );
                 self.code.push(9);
                 self.bytes(&[0xF3, 0x0F, 0x2C, 0xC0]);
             }
@@ -411,7 +435,9 @@ impl Assembler {
                     self.bytes(&[0x66, 0x0F, 0x6E, 0xC8, 0xF3, 0x0F, op, 0xC1]); // movd xmm1, eax; op xmm0, xmm1
                 }
                 // cvttss2si eax, xmm0; lea ecx, [rax-24]; cmp eax, 24; cmovge eax, ecx
-                self.bytes(&[0xF3, 0x0F, 0x2C, 0xC0, 0x8D, 0x48, 0xE8, 0x83, 0xF8, 24, 0x0F, 0x4D, 0xC1]);
+                self.bytes(&[
+                    0xF3, 0x0F, 0x2C, 0xC0, 0x8D, 0x48, 0xE8, 0x83, 0xF8, 24, 0x0F, 0x4D, 0xC1,
+                ]);
             }
             Func::Target | Func::TargetAt(_) => {
                 self.load(RAX, &Simple::Const(0));
@@ -448,7 +474,9 @@ impl Assembler {
                 self.land_all(yes);
                 vec![no]
             }
-            Expr::Bin(op, a, b) if !matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod) => {
+            Expr::Bin(op, a, b)
+                if !matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod) =>
+            {
                 let s = self.operands(a, b);
                 self.alu(0x3B, 7, &s); // cmp
                 let opposite = match op {
@@ -509,11 +537,22 @@ impl Assembler {
                 }
                 self.call_env(offset_of!(Env, say));
             }
-            Stmt::Place { block, at: [x, y, z] } => self.api(offset_of!(Api, set_block), &[x, y, z, block]),
+            Stmt::Place {
+                block,
+                at: [x, y, z],
+            } => self.api(offset_of!(Api, set_block), &[x, y, z, block]),
             Stmt::Give { block, count } => self.api(offset_of!(Api, give), &[block, count]),
-            Stmt::Spawn { kind, at: [x, z] } => self.api(offset_of!(Api, spawn_creature), &[&Expr::Const(*kind), x, z]),
-            Stmt::Weather(rain) => self.api(offset_of!(Api, set_rain), &[&Expr::Const(*rain as i32)]),
-            Stmt::Build { what, at: [x, y, z] } => {
+            Stmt::Spawn { kind, at: [x, z] } => self.api(
+                offset_of!(Api, spawn_creature),
+                &[&Expr::Const(*kind), x, z],
+            ),
+            Stmt::Weather(rain) => {
+                self.api(offset_of!(Api, set_rain), &[&Expr::Const(*rain as i32)])
+            }
+            Stmt::Build {
+                what,
+                at: [x, y, z],
+            } => {
                 self.arguments(&[what, x, y, z]);
                 self.call_env(offset_of!(Env, build));
             }
@@ -541,7 +580,11 @@ impl Assembler {
                     self.land(done);
                 }
             }
-            Stmt::Repeat { times, counter, body } => {
+            Stmt::Repeat {
+                times,
+                counter,
+                body,
+            } => {
                 self.expr(times);
                 let limit = self.save();
                 let counter = self.local(*counter);

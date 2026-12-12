@@ -38,11 +38,25 @@ impl WorldGen {
     /// Biome borders are softened twice: medium-scale noise makes them organic
     /// instead of smooth contour lines, and a per-block random jitter turns
     /// the hard cut into a dithered blend a few blocks wide.
-    pub(crate) fn climate(&self, (x0, z0): (i32, i32), (nx, nz): (usize, usize), heights: &mut [i32], biomes: &mut [Biome]) {
+    pub(crate) fn climate(
+        &self,
+        (x0, z0): (i32, i32),
+        (nx, nz): (usize, usize),
+        heights: &mut [i32],
+        biomes: &mut [Biome],
+    ) {
         let s = self.seed;
         let mut fields = [[0.0f32; CHUNK_W * CHUNK_W]; 7];
         let n = nx * nz;
-        let kinds = [(420.0, s, 4), (90.0, s ^ 0xA5A5, 4), (200.0, s ^ 0x5151, 3), (700.0, s ^ 0x0B10, 3), (520.0, s ^ 0x04E7, 3), (40.0, s ^ 0x51, 2), (40.0, s ^ 0x61, 2)];
+        let kinds = [
+            (420.0, s, 4),
+            (90.0, s ^ 0xA5A5, 4),
+            (200.0, s ^ 0x5151, 3),
+            (700.0, s ^ 0x0B10, 3),
+            (520.0, s ^ 0x04E7, 3),
+            (40.0, s ^ 0x51, 2),
+            (40.0, s ^ 0x61, 2),
+        ];
         for (f, (div, seed, octaves)) in fields.iter_mut().zip(kinds) {
             kbx_native::noise::fbm((x0, z0), (nx, nz), div, seed, octaves, &mut f[..n]);
         }
@@ -54,7 +68,8 @@ impl WorldGen {
             heights[i] = (h as i32).clamp(4, CHUNK_H as i32 - 12);
 
             let (wx, wz) = (x0 + (i % nx) as i32, z0 + (i / nx) as i32);
-            let dither = |salt: u32| ((hash2(wx, wz, s ^ salt) & 0xFFFF) as f32 / 65535.0 - 0.5) * 0.07;
+            let dither =
+                |salt: u32| ((hash2(wx, wz, s ^ salt) & 0xFFFF) as f32 / 65535.0 - 0.5) * 0.07;
             let temp = temp_raw[i] + wob_t[i] * 0.06 + dither(0x52);
             let wet = wet_raw[i] + wob_w[i] * 0.06 + dither(0x62);
             biomes[i] = if temp > 0.18 && wet < 0.0 {
@@ -96,8 +111,14 @@ impl WorldGen {
 
     /// Biome of every cell of a column, x fastest.
     pub fn biomes(&self, cx: i32, cz: i32) -> [Biome; CHUNK_W * CHUNK_W] {
-        let (mut heights, mut biomes) = ([0; CHUNK_W * CHUNK_W], [Biome::Plains; CHUNK_W * CHUNK_W]);
-        self.climate((cx * CHUNK_W as i32, cz * CHUNK_W as i32), (CHUNK_W, CHUNK_W), &mut heights, &mut biomes);
+        let (mut heights, mut biomes) =
+            ([0; CHUNK_W * CHUNK_W], [Biome::Plains; CHUNK_W * CHUNK_W]);
+        self.climate(
+            (cx * CHUNK_W as i32, cz * CHUNK_W as i32),
+            (CHUNK_W, CHUNK_W),
+            &mut heights,
+            &mut biomes,
+        );
         biomes
     }
 
@@ -111,10 +132,28 @@ impl WorldGen {
         // ocean never hangs over an open hole.
         let roof = heights.map(|h| if h <= SEA_LEVEL + 2 { h - 6 } else { h });
         let mut caves = vec![0u8; N * CHUNK_H];
-        kbx_native::noise::caves(corner, self.seed, roof.iter().copied().max().unwrap().max(4), &mut caves);
-        let ground: [(Block, Block); N] = std::array::from_fn(|i| self.ground(heights[i], biomes[i], corner.0 + (i % CHUNK_W) as i32, corner.1 + (i / CHUNK_W) as i32));
+        kbx_native::noise::caves(
+            corner,
+            self.seed,
+            roof.iter().copied().max().unwrap().max(4),
+            &mut caves,
+        );
+        let ground: [(Block, Block); N] = std::array::from_fn(|i| {
+            self.ground(
+                heights[i],
+                biomes[i],
+                corner.0 + (i % CHUNK_W) as i32,
+                corner.1 + (i / CHUNK_W) as i32,
+            )
+        });
         let highest = heights.iter().copied().max().unwrap().max(SEA_LEVEL);
-        for (y, (layer, caves)) in col.blocks.chunks_exact_mut(N).zip(caves.chunks_exact(N)).enumerate().take(highest as usize + 1) {
+        for (y, (layer, caves)) in col
+            .blocks
+            .chunks_exact_mut(N)
+            .zip(caves.chunks_exact(N))
+            .enumerate()
+            .take(highest as usize + 1)
+        {
             let y = y as i32;
             for i in 0..N {
                 let h = heights[i];

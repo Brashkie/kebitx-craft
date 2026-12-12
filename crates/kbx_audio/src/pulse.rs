@@ -48,9 +48,19 @@ fn sockets() -> Vec<PathBuf> {
 /// The shared secret; zeros when there is none (PipeWire does not need it).
 fn cookie() -> [u8; 256] {
     let home = var("HOME").map(PathBuf::from);
-    let config = var("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".config")));
-    let files = [var("PULSE_COOKIE").map(PathBuf::from), config.map(|c| c.join("pulse/cookie")), home.map(|h| h.join(".pulse-cookie"))];
-    files.into_iter().flatten().find_map(|p| std::fs::read(p).ok()?.try_into().ok()).unwrap_or([0; 256])
+    let config = var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let files = [
+        var("PULSE_COOKIE").map(PathBuf::from),
+        config.map(|c| c.join("pulse/cookie")),
+        home.map(|h| h.join(".pulse-cookie")),
+    ];
+    files
+        .into_iter()
+        .flatten()
+        .find_map(|p| std::fs::read(p).ok()?.try_into().ok())
+        .unwrap_or([0; 256])
 }
 
 impl Device {
@@ -71,7 +81,8 @@ impl Device {
         let latency = (count * len * 4) as u32;
         d.call(&proto::auth(0, &cookie()), 0)?;
         d.call(&proto::set_client_name(1, "Kebitx Craft"), 1)?;
-        let [channel, _, wanted] = d.call(&proto::create_playback(2, rate, latency, "Game sound"), 2)?;
+        let [channel, _, wanted] =
+            d.call(&proto::create_playback(2, rate, latency, "Game sound"), 2)?;
         (d.channel, d.wanted) = (channel, wanted as usize);
         d.sock.set_nonblocking(true).ok()?;
         Some(d)
@@ -81,7 +92,10 @@ impl Device {
     fn call(&mut self, request: &[u8], tag: u32) -> Option<[u32; 3]> {
         self.sock.write_all(request).ok()?;
         loop {
-            while let Some(n) = proto::packet_len(&self.inbox).ok()?.filter(|&n| self.inbox.len() >= n) {
+            while let Some(n) = proto::packet_len(&self.inbox)
+                .ok()?
+                .filter(|&n| self.inbox.len() >= n)
+            {
                 let packet: Vec<u8> = self.inbox.drain(..n).collect();
                 match proto::parse(&packet) {
                     Message::Reply { tag: t, values } if t == tag => return Some(values),
@@ -114,7 +128,9 @@ impl Device {
         }
         while let Some(n) = proto::packet_len(&self.inbox)?.filter(|&n| self.inbox.len() >= n) {
             match proto::parse(&self.inbox[..n]) {
-                Message::Request { channel, bytes } if channel == self.channel => self.wanted += bytes as usize,
+                Message::Request { channel, bytes } if channel == self.channel => {
+                    self.wanted += bytes as usize
+                }
                 Message::Killed => return Err(()),
                 _ => {}
             }
@@ -135,10 +151,16 @@ impl Device {
         while self.wanted >= bytes {
             fill(&mut self.block);
             self.packet.clear();
-            self.packet.extend_from_slice(&proto::header(bytes, self.channel));
-            self.packet.extend(self.block.iter().flat_map(|s| s.to_le_bytes()));
+            self.packet
+                .extend_from_slice(&proto::header(bytes, self.channel));
+            self.packet
+                .extend(self.block.iter().flat_map(|s| s.to_le_bytes()));
             // Blocking (with a time limit): a packet must go out whole.
-            let sent = self.sock.set_nonblocking(false).and_then(|_| self.sock.write_all(&self.packet)).and_then(|_| self.sock.set_nonblocking(true));
+            let sent = self
+                .sock
+                .set_nonblocking(false)
+                .and_then(|_| self.sock.write_all(&self.packet))
+                .and_then(|_| self.sock.set_nonblocking(true));
             if sent.is_err() {
                 self.broken = true;
                 break;

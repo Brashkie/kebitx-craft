@@ -17,7 +17,11 @@ pub struct Summary {
 
 impl FrameStats {
     pub fn new(cap: usize) -> FrameStats {
-        FrameStats { times: Vec::with_capacity(cap), next: 0, cap }
+        FrameStats {
+            times: Vec::with_capacity(cap),
+            next: 0,
+            cap,
+        }
     }
 
     pub fn push(&mut self, dt: f32) {
@@ -31,7 +35,13 @@ impl FrameStats {
 
     pub fn summary(&self) -> Summary {
         if self.times.is_empty() {
-            return Summary { avg_fps: 0.0, avg_ms: 0.0, low1_fps: 0.0, low01_fps: 0.0, worst_ms: 0.0 };
+            return Summary {
+                avg_fps: 0.0,
+                avg_ms: 0.0,
+                low1_fps: 0.0,
+                low01_fps: 0.0,
+                worst_ms: 0.0,
+            };
         }
         let mut sorted = self.times.clone();
         sorted.sort_unstable_by(|a, b| b.total_cmp(a)); // slowest first

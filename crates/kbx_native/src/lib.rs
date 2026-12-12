@@ -6,27 +6,77 @@
 /// 2D fBm and 3D gradient noise (Zig, `@Vector` SIMD).
 pub mod noise {
     unsafe extern "C" {
-        fn kbx_fbm_avx2(x0: i32, z0: i32, nx: i32, nz: i32, div: f32, seed: u32, octaves: i32, out: *mut f32);
-        fn kbx_fbm_sse41(x0: i32, z0: i32, nx: i32, nz: i32, div: f32, seed: u32, octaves: i32, out: *mut f32);
+        fn kbx_fbm_avx2(
+            x0: i32,
+            z0: i32,
+            nx: i32,
+            nz: i32,
+            div: f32,
+            seed: u32,
+            octaves: i32,
+            out: *mut f32,
+        );
+        fn kbx_fbm_sse41(
+            x0: i32,
+            z0: i32,
+            nx: i32,
+            nz: i32,
+            div: f32,
+            seed: u32,
+            octaves: i32,
+            out: *mut f32,
+        );
         fn kbx_caves_avx2(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
         fn kbx_caves_sse41(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
     }
 
     /// Fractal noise of `octaves` at the `nx * nz` points (x0 + i, z0 + j) /
     /// `div`, x fastest. A point has the same value whatever grid it is in.
-    pub fn fbm((x0, z0): (i32, i32), (nx, nz): (usize, usize), div: f32, seed: u32, octaves: u32, out: &mut [f32]) {
-        assert!((1..=256).contains(&nx) && nz < 1 << 20 && out.len() == nx * nz && div >= 8.0 && octaves <= 4);
-        let f = if std::arch::is_x86_feature_detected!("avx2") { kbx_fbm_avx2 } else { kbx_fbm_sse41 };
+    pub fn fbm(
+        (x0, z0): (i32, i32),
+        (nx, nz): (usize, usize),
+        div: f32,
+        seed: u32,
+        octaves: u32,
+        out: &mut [f32],
+    ) {
+        assert!(
+            (1..=256).contains(&nx)
+                && nz < 1 << 20
+                && out.len() == nx * nz
+                && div >= 8.0
+                && octaves <= 4
+        );
+        let f = if std::arch::is_x86_feature_detected!("avx2") {
+            kbx_fbm_avx2
+        } else {
+            kbx_fbm_sse41
+        };
         // SAFETY: `out` has all the points; 256 of them at least 1 / 8 of a
         // cell apart, 8 times finer in the last octave, fit in its tables.
-        unsafe { f(x0, z0, nx as i32, nz as i32, div, seed, octaves as i32, out.as_mut_ptr()) }
+        unsafe {
+            f(
+                x0,
+                z0,
+                nx as i32,
+                nz as i32,
+                div,
+                seed,
+                octaves as i32,
+                out.as_mut_ptr(),
+            )
+        }
     }
 
     /// Caves of the column whose corner is (x0, z0): 1 for the cells carved,
     /// for y = 4 ..= `top`; x fastest, then z, then y.
     pub fn caves((x0, z0): (i32, i32), seed: u32, top: i32, mask: &mut [u8]) {
         assert!((0..128).contains(&top) && mask.len() == 16 * 16 * 128);
-        let f = if std::arch::is_x86_feature_detected!("avx2") { kbx_caves_avx2 } else { kbx_caves_sse41 };
+        let f = if std::arch::is_x86_feature_detected!("avx2") {
+            kbx_caves_avx2
+        } else {
+            kbx_caves_sse41
+        };
         // SAFETY: `mask` has the 128 layers.
         unsafe { f(x0, z0, seed, top, mask.as_mut_ptr()) }
     }
@@ -46,10 +96,19 @@ pub mod noise {
                 fbm((x0, z0), (48, 20), div, 9, octaves, &mut a);
                 // SAFETY: as above; every CPU with AVX2 has SSE4.1.
                 unsafe { kbx_fbm_sse41(x0, z0, 48, 20, div, 9, octaves as i32, b.as_mut_ptr()) };
-                assert!(a == b && a.iter().any(|v| v.abs() > 0.05) && a.iter().all(|v| v.abs() < 1.5));
+                assert!(
+                    a == b && a.iter().any(|v| v.abs() > 0.05) && a.iter().all(|v| v.abs() < 1.5)
+                );
                 for i in (0..48 * 20).step_by(37) {
                     let mut one = [0f32];
-                    fbm((x0 + i as i32 % 48, z0 + i as i32 / 48), (1, 1), div, 9, octaves, &mut one);
+                    fbm(
+                        (x0 + i as i32 % 48, z0 + i as i32 / 48),
+                        (1, 1),
+                        div,
+                        9,
+                        octaves,
+                        &mut one,
+                    );
                     assert_eq!(one[0].to_bits(), a[i].to_bits());
                 }
             }
@@ -61,9 +120,11 @@ pub mod noise {
     }
 }
 
-/// LOD downsampling of a 48 x 128 x 48 region into 24 x 64 x 24 cells (Zig).
+/// LOD downsampling of a 48 x 128 x 48 region into 24 x 64 x 24 cells
+/// (ASM `asm/lod.S`, round 27): only those the mesher reads, the centre
+/// column and a 1-cell border; the others are left as they were.
 pub mod lod {
-    /// Block ids the downsampling rules use (layout shared with `zig/lod.zig`).
+    /// Block ids the downsampling rules use (layout shared with `asm/lod.S`).
     #[repr(C)]
     pub struct LodIds {
         pub water: u8,
@@ -159,7 +220,13 @@ pub mod light {
             let mut sets = [[[0u8; 32]; 2]; 5];
             let mut b = 0;
             while b < 256 {
-                let member = [kind[b] == AIR || kind[b] == CLEAR, kind[b] == LEAVES, kind[b] == WATER, kind[b] == CLEAR, emission[b] > 0];
+                let member = [
+                    kind[b] == AIR || kind[b] == CLEAR,
+                    kind[b] == LEAVES,
+                    kind[b] == WATER,
+                    kind[b] == CLEAR,
+                    emission[b] > 0,
+                ];
                 let mut s = 0;
                 while s < 5 {
                     if member[s] {
@@ -170,7 +237,10 @@ pub mod light {
                 }
                 b += 1;
             }
-            Blocks { sets, emission: *emission }
+            Blocks {
+                sets,
+                emission: *emission,
+            }
         }
     }
 
@@ -188,7 +258,13 @@ pub mod light {
     impl Default for Scratch {
         fn default() -> Scratch {
             let planes = |n| vec![0; n * PLANE].into_boxed_slice();
-            Scratch { open: planes(4), layers: 0, level: planes(4), work: planes(7), lamps: Vec::new() }
+            Scratch {
+                open: planes(4),
+                layers: 0,
+                level: planes(4),
+                work: planes(7),
+                lamps: Vec::new(),
+            }
         }
     }
 
@@ -204,33 +280,79 @@ pub mod light {
                 return [(1 << RW) - 1, 0, 0, 0];
             }
             let i = (y as usize + 1) * STRIDE + z + 1;
-            let [air, leaves, water, clear]: [u64; 4] = std::array::from_fn(|k| self.open[k * PLANE + i]);
+            let [air, leaves, water, clear]: [u64; 4] =
+                std::array::from_fn(|k| self.open[k * PLANE + i]);
             [air & !clear, leaves, water, clear]
         }
     }
 
     /// Sky and lamp light (0..=15) of every cell; x fastest, then z, then y.
     pub fn compute(blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
-        compute_with(std::arch::is_x86_feature_detected!("avx2"), blocks, sky, blk, of, s);
+        compute_with(
+            std::arch::is_x86_feature_detected!("avx2"),
+            blocks,
+            sky,
+            blk,
+            of,
+            s,
+        );
     }
 
-    fn compute_with(avx2: bool, blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
+    fn compute_with(
+        avx2: bool,
+        blocks: &[u8],
+        sky: &mut [u8],
+        blk: &mut [u8],
+        of: &Blocks,
+        s: &mut Scratch,
+    ) {
         assert!(blocks.len() == RVOL && sky.len() == RVOL && blk.len() == RVOL);
-        assert!(avx2 || std::arch::is_x86_feature_detected!("sse4.1"), "Kebitx needs a CPU with SSE4.1");
+        assert!(
+            avx2 || std::arch::is_x86_feature_detected!("sse4.1"),
+            "Kebitx needs a CPU with SSE4.1"
+        );
         // One layer of sky over the highest block: all is lit from there on.
-        let layers = blocks.chunks_exact(LAYER).rposition(|l| l.iter().fold(0, |a, b| a | b) != 0).map_or(0, |y| y + 1);
+        let layers = blocks
+            .chunks_exact(LAYER)
+            .rposition(|l| l.iter().fold(0, |a, b| a | b) != 0)
+            .map_or(0, |y| y + 1);
         let sunny = (layers + 1).min(H);
         s.layers = sunny;
         // SAFETY: `open`, `level` and `work` have the planes the kernels
         // use, `layers` is at most `H`, and the CPU has the instructions.
         unsafe {
-            let rows = if avx2 { kbx_bits_rows_avx2 } else { kbx_bits_rows_sse41 };
-            let shines = rows(blocks.as_ptr(), sunny as i32, of.sets.as_ptr().cast(), s.open.as_mut_ptr()) != 0;
+            let rows = if avx2 {
+                kbx_bits_rows_avx2
+            } else {
+                kbx_bits_rows_sse41
+            };
+            let shines = rows(
+                blocks.as_ptr(),
+                sunny as i32,
+                of.sets.as_ptr().cast(),
+                s.open.as_mut_ptr(),
+            ) != 0;
             let light = |layers: usize, sun: bool, s: &mut Scratch, out: &mut [u8]| {
-                let flood = if avx2 { kbx_flood_avx2 } else { kbx_flood_sse41 };
-                let bytes = if avx2 { kbx_bits_bytes_avx2 } else { kbx_bits_bytes_sse41 };
+                let flood = if avx2 {
+                    kbx_flood_avx2
+                } else {
+                    kbx_flood_sse41
+                };
+                let bytes = if avx2 {
+                    kbx_bits_bytes_avx2
+                } else {
+                    kbx_bits_bytes_sse41
+                };
                 let n = if sun { 0 } else { s.lamps.len() };
-                flood(s.open.as_ptr(), layers as i32 - 1, sun as i32, s.lamps.as_ptr(), n as i32, s.level.as_mut_ptr(), s.work.as_mut_ptr());
+                flood(
+                    s.open.as_ptr(),
+                    layers as i32 - 1,
+                    sun as i32,
+                    s.lamps.as_ptr(),
+                    n as i32,
+                    s.level.as_mut_ptr(),
+                    s.work.as_mut_ptr(),
+                );
                 bytes(s.level.as_ptr(), layers as i32, out.as_mut_ptr());
                 out[layers * LAYER..].fill(if sun { 15 } else { 0 });
             };
@@ -240,12 +362,20 @@ pub mod light {
             }
             // Lamps are few. Their light climbs up to 14 cells, through air.
             s.lamps.clear();
-            let found = blocks[..layers * LAYER].iter().enumerate().filter(|(_, b)| of.emission[**b as usize] > 0);
-            s.lamps.extend(found.map(|(i, &b)| i as u32 | (of.emission[b as usize] as u32) << 24));
+            let found = blocks[..layers * LAYER]
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| of.emission[**b as usize] > 0);
+            s.lamps
+                .extend(found.map(|(i, &b)| i as u32 | (of.emission[b as usize] as u32) << 24));
             let high = (layers + 14).min(H);
             for y in sunny..high {
                 for (k, plane) in s.open.chunks_exact_mut(PLANE).enumerate() {
-                    plane[(y + 1) * STRIDE + 1..][..RW].fill(if k == 0 { (1 << RW) - 1 } else { 0 });
+                    plane[(y + 1) * STRIDE + 1..][..RW].fill(if k == 0 {
+                        (1 << RW) - 1
+                    } else {
+                        0
+                    });
                 }
             }
             light(high, false, s, blk);
@@ -260,7 +390,14 @@ pub mod light {
         fn spread(blocks: &[u8], opacity: &[u8; 256], light: &mut [u8], mut queue: Vec<usize>) {
             while let Some(i) = queue.pop() {
                 let (x, z, y) = (i % RW, i / RW % RW, i / LAYER);
-                let next = [(x > 0, i.wrapping_sub(1)), (x + 1 < RW, i + 1), (z > 0, i.wrapping_sub(RW)), (z + 1 < RW, i + RW), (y > 0, i.wrapping_sub(LAYER)), (y + 1 < H, i + LAYER)];
+                let next = [
+                    (x > 0, i.wrapping_sub(1)),
+                    (x + 1 < RW, i + 1),
+                    (z > 0, i.wrapping_sub(RW)),
+                    (z + 1 < RW, i + RW),
+                    (y > 0, i.wrapping_sub(LAYER)),
+                    (y + 1 < H, i + LAYER),
+                ];
                 for (_, n) in next.into_iter().filter(|n| n.0) {
                     let l = (light[i]).saturating_sub(1 + opacity[blocks[n] as usize]);
                     if l > light[n] {
@@ -275,7 +412,13 @@ pub mod light {
         fn light_is_that_of_a_flood() {
             // Blocks: of every kind, and two lamps.
             let (mut kind, mut emission) = ([OPAQUE; 256], [0u8; 256]);
-            for (b, k) in [(0, AIR), (200, CLEAR), (7, LEAVES), (16, WATER), (130, WATER)] {
+            for (b, k) in [
+                (0, AIR),
+                (200, CLEAR),
+                (7, LEAVES),
+                (16, WATER),
+                (130, WATER),
+            ] {
                 kind[b] = k;
             }
             (emission[14], emission[255]) = (15, 6);
@@ -290,7 +433,17 @@ pub mod light {
                 let height = [0, 128, 127, 50, 1, 120, 64, 30, 128, 90][case];
                 let kinds = if case % 3 == 0 { 10 } else { 12 };
                 let blocks: Vec<u8> = (0..RVOL)
-                    .map(|i| if i / LAYER >= height { 0 } else if rnd(100) < 30 + case * 5 { ids[8 + rnd(2)] } else if rnd(40) == 0 { ids[rnd(kinds)] } else { ids[rnd(8)] })
+                    .map(|i| {
+                        if i / LAYER >= height {
+                            0
+                        } else if rnd(100) < 30 + case * 5 {
+                            ids[8 + rnd(2)]
+                        } else if rnd(40) == 0 {
+                            ids[rnd(kinds)]
+                        } else {
+                            ids[rnd(8)]
+                        }
+                    })
                     .collect();
                 let (mut want_sky, mut want_blk) = (vec![0u8; RVOL], vec![0u8; RVOL]);
                 for c in 0..LAYER {
@@ -310,7 +463,11 @@ pub mod light {
                     }
                     compute_with(avx2, &blocks, &mut sky, &mut blk, &of, &mut s);
                     let wrong = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(x, y)| x != y);
-                    assert_eq!((wrong(&sky, &want_sky), wrong(&blk, &want_blk)), (None, None), "case {case}, AVX2 {avx2}");
+                    assert_eq!(
+                        (wrong(&sky, &want_sky), wrong(&blk, &want_blk)),
+                        (None, None),
+                        "case {case}, AVX2 {avx2}"
+                    );
                 }
             }
         }
@@ -322,7 +479,19 @@ pub mod post {
     unsafe extern "C" {
         fn kbx_c_grade_row(row: *mut u32, n: usize, lut: *const u32, vig_x: *const u16, vy: u32);
         #[allow(clippy::too_many_arguments)]
-        fn kbx_c_clouds_row(row: *mut u32, depth: *const f32, n: usize, cov: *const u8, size: usize, u: i32, w: i32, du: i32, dw: i32, k: u32, color: u32);
+        fn kbx_c_clouds_row(
+            row: *mut u32,
+            depth: *const f32,
+            n: usize,
+            cov: *const u8,
+            size: usize,
+            u: i32,
+            w: i32,
+            du: i32,
+            dw: i32,
+            k: u32,
+            color: u32,
+        );
     }
 
     /// Clouds over the sky pixels (depth 0) of one row. `(u, w)` are the
@@ -330,11 +499,34 @@ pub mod post {
     /// the step per pixel; `k` the row strength (0..=256); `cov` the `size *
     /// size` coverage map, `size` a power of two.
     #[allow(clippy::too_many_arguments)]
-    pub fn clouds_row(row: &mut [u32], depth: &[f32], cov: &[u8], size: usize, (u, w): (i32, i32), (du, dw): (i32, i32), k: u32, color: u32) {
+    pub fn clouds_row(
+        row: &mut [u32],
+        depth: &[f32],
+        cov: &[u8],
+        size: usize,
+        (u, w): (i32, i32),
+        (du, dw): (i32, i32),
+        k: u32,
+        color: u32,
+    ) {
         assert!(size.is_power_of_two() && cov.len() >= size * size);
         let n = row.len().min(depth.len());
         // SAFETY: lengths checked; every coverage index is masked into the map.
-        unsafe { kbx_c_clouds_row(row.as_mut_ptr(), depth.as_ptr(), n, cov.as_ptr(), size, u, w, du, dw, k, color) }
+        unsafe {
+            kbx_c_clouds_row(
+                row.as_mut_ptr(),
+                depth.as_ptr(),
+                n,
+                cov.as_ptr(),
+                size,
+                u,
+                w,
+                du,
+                dw,
+                k,
+                color,
+            )
+        }
     }
 
     /// Tone curve (three pre-shifted channel tables) and vignette over one
@@ -352,22 +544,48 @@ pub mod post {
         #[test]
         fn clouds_follow_their_formula() {
             let size = 64usize;
-            let cov: Vec<u8> = (0..size * size).map(|i| ((i * 2_654_435_761) >> 24) as u8 & if i % 3 == 0 { 0 } else { 255 }).collect();
-            let depth: Vec<f32> = (0..500).map(|i| if i % 7 < 4 { 0.0 } else { 1.0 }).collect();
-            for (u, w, du, dw) in [(0, 0, 23_000, -9_000), (-3 << 20, 5 << 18, -70_001, 40_000), (i32::MAX - 1_000_000, 0, 1_000_003, 3)] {
-                let mut row: Vec<u32> = (0..500u32).map(|i| i.wrapping_mul(0x9E37_79B9) & 0xFF_FFFF).collect();
+            let cov: Vec<u8> = (0..size * size)
+                .map(|i| ((i * 2_654_435_761) >> 24) as u8 & if i % 3 == 0 { 0 } else { 255 })
+                .collect();
+            let depth: Vec<f32> = (0..500)
+                .map(|i| if i % 7 < 4 { 0.0 } else { 1.0 })
+                .collect();
+            for (u, w, du, dw) in [
+                (0, 0, 23_000, -9_000),
+                (-3 << 20, 5 << 18, -70_001, 40_000),
+                (i32::MAX - 1_000_000, 0, 1_000_003, 3),
+            ] {
+                let mut row: Vec<u32> = (0..500u32)
+                    .map(|i| i.wrapping_mul(0x9E37_79B9) & 0xFF_FFFF)
+                    .collect();
                 let before = row.clone();
-                super::clouds_row(&mut row, &depth, &cov, size, (u, w), (du, dw), 200, 0xF4E8FF);
+                super::clouds_row(
+                    &mut row,
+                    &depth,
+                    &cov,
+                    size,
+                    (u, w),
+                    (du, dw),
+                    200,
+                    0xF4E8FF,
+                );
                 let (mut u, mut w) = (u, w);
                 for i in 0..500 {
-                    let at = |a: i32, b: i32| cov[((b as usize) & (size - 1)) * size + ((a as usize) & (size - 1))] as u32;
+                    let at = |a: i32, b: i32| {
+                        cov[((b as usize) & (size - 1)) * size + ((a as usize) & (size - 1))] as u32
+                    };
                     let (iu, iw) = (u >> 16, w >> 16);
                     let (tu, tw) = ((u >> 8 & 255) as u32, (w >> 8 & 255) as u32);
                     let top = at(iu, iw) * (256 - tu) + at(iu + 1, iw) * tu;
                     let bot = at(iu, iw + 1) * (256 - tu) + at(iu + 1, iw + 1) * tu;
                     let a = (((top * (256 - tw) + bot * tw) >> 16) * 200) >> 8;
-                    let mix = |s: u32, to: u32| (((before[i] >> s & 255) * (256 - a) + to * a) >> 8) << s;
-                    let want = if depth[i] == 0.0 { mix(16, 0xF4) | mix(8, 0xE8) | mix(0, 0xFF) } else { before[i] };
+                    let mix =
+                        |s: u32, to: u32| (((before[i] >> s & 255) * (256 - a) + to * a) >> 8) << s;
+                    let want = if depth[i] == 0.0 {
+                        mix(16, 0xF4) | mix(8, 0xE8) | mix(0, 0xFF)
+                    } else {
+                        before[i]
+                    };
                     assert_eq!(row[i], want, "pixel {i}");
                     (u, w) = (u.wrapping_add(du), w.wrapping_add(dw));
                 }
@@ -388,7 +606,10 @@ pub mod crc {
     pub fn available() -> bool {
         use std::sync::OnceLock;
         static OK: OnceLock<bool> = OnceLock::new();
-        *OK.get_or_init(|| std::arch::is_x86_feature_detected!("pclmulqdq") && std::arch::is_x86_feature_detected!("avx"))
+        *OK.get_or_init(|| {
+            std::arch::is_x86_feature_detected!("pclmulqdq")
+                && std::arch::is_x86_feature_detected!("avx")
+        })
     }
 
     /// Standard CRC-32 (IEEE, init / final inversion). The 16-byte multiple
@@ -409,36 +630,49 @@ pub mod crc {
     }
 }
 
-/// Smooth per-vertex light + ambient occlusion of one mesher face (Zig,
-/// round 7 winner: x1.2 over Rust, which was deleted; C was close behind
-/// and was deleted too).
+/// Smooth per-vertex light + ambient occlusion of one mesher face (Fortran,
+/// round 26 winner, tied with Rust; with its formula x5 over the Zig of
+/// round 7).
 pub mod vlight {
     /// Read-only view of a full-resolution 48 x 128 x 48 region, plus the
-    /// mesher's tables (passed in so the results match bit for bit).
+    /// mesher's tables.
     #[repr(C)]
     pub struct VlCtx {
         pub blocks: *const u8,
         pub sky: *const u8,
         pub blk: *const u8,
+        /// 256 entries: 1 if the block darkens corners, else 0.
         pub occludes: *const u8,
-        pub light_curve: *const f32,
-        pub ao_curve: *const f32,
+        /// 244 entries: brightness of n * 61 + light summed over the front
+        /// cell and the n others that count (0..=3); n is also the AO level.
+        pub table: *const u8,
     }
 
     unsafe extern "C" {
-        fn kbx_zig_vertex_light(g: *const VlCtx, fx: i32, fy: i32, fz: i32, ua: u32, va: u32, sky: *mut [u8; 4], blk: *mut [u8; 4]);
+        fn kbx_vertex_light(
+            g: *const VlCtx,
+            fx: i32,
+            fy: i32,
+            fz: i32,
+            ua: u32,
+            va: u32,
+            out: *mut [u8; 8],
+        );
     }
 
     /// (sky, block) brightness 0..=255 at the 4 corners of the face whose
     /// front cell is `f`, corners ordered (0,0) (1,0) (1,1) (0,1) in (ua, va).
     ///
     /// # Safety
-    /// `g` must point at valid arrays of a 48 x 128 x 48 region (tables of
-    /// 256 / 16 / 4 entries) and `f` +- 1 must lie inside it horizontally.
+    /// `g` must point at valid arrays of a 48 x 128 x 48 region and its
+    /// tables, and `f` +- 1 must lie inside it horizontally.
     pub unsafe fn vertex_light(g: &VlCtx, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]) {
-        let (mut s, mut b) = ([0u8; 4], [0u8; 4]);
-        unsafe { kbx_zig_vertex_light(g, f[0], f[1], f[2], ua as u32, va as u32, &mut s, &mut b) };
-        (s, b)
+        let mut out = [0u8; 8];
+        unsafe { kbx_vertex_light(g, f[0], f[1], f[2], ua as u32, va as u32, &mut out) };
+        (
+            [out[0], out[1], out[2], out[3]],
+            [out[4], out[5], out[6], out[7]],
+        )
     }
 }
 
@@ -515,17 +749,46 @@ pub mod blit {
 
         #[test]
         fn assembly_packing_matches_scalar() {
-            let src: Vec<u32> = (0..300u32).map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+            let src: Vec<u32> = (0..300u32)
+                .map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF)
+                .collect();
             let dither = |k: u32| std::array::from_fn(|i| (i as u32 * 5 % 8) * k);
             let formats = [
-                Pack { right: [8, 5, 3], left: [0; 3], mask: [0xF800, 0x7E0, 0x1F], dither: dither(0x01_0001), bytes: 2 },
-                Pack { right: [16, 8, 0], left: [22, 12, 2], mask: [0x3FC0_0000, 0xF_F000, 0x3FC], dither: [0; 8], bytes: 4 },
-                Pack { right: [0; 3], left: [0; 3], mask: [0xFF_0000, 0xFF00, 0xFF], dither: [0; 8], bytes: 3 },
-                Pack { right: [16, 11, 6], left: [0; 3], mask: [0xE0, 0x1C, 3], dither: dither(0x03_0303), bytes: 1 },
+                Pack {
+                    right: [8, 5, 3],
+                    left: [0; 3],
+                    mask: [0xF800, 0x7E0, 0x1F],
+                    dither: dither(0x01_0001),
+                    bytes: 2,
+                },
+                Pack {
+                    right: [16, 8, 0],
+                    left: [22, 12, 2],
+                    mask: [0x3FC0_0000, 0xF_F000, 0x3FC],
+                    dither: [0; 8],
+                    bytes: 4,
+                },
+                Pack {
+                    right: [0; 3],
+                    left: [0; 3],
+                    mask: [0xFF_0000, 0xFF00, 0xFF],
+                    dither: [0; 8],
+                    bytes: 3,
+                },
+                Pack {
+                    right: [16, 11, 6],
+                    left: [0; 3],
+                    mask: [0xE0, 0x1C, 3],
+                    dither: dither(0x03_0303),
+                    bytes: 1,
+                },
             ];
             for p in &formats {
                 for n in [0, 1, 7, 8, 9, 15, 16, 17, 33, 300] {
-                    let (mut a, mut b) = (vec![7u8; n * p.bytes as usize + 5], vec![7u8; n * p.bytes as usize + 5]);
+                    let (mut a, mut b) = (
+                        vec![7u8; n * p.bytes as usize + 5],
+                        vec![7u8; n * p.bytes as usize + 5],
+                    );
                     pack_row(&mut a, &src[..n], p);
                     pack_row_scalar(&mut b, &src[..n], p);
                     assert!(a == b, "{n} pixels of {} bytes", p.bytes);
@@ -535,7 +798,9 @@ pub mod blit {
 
         #[test]
         fn assembly_scaling_matches_scalar() {
-            let src: Vec<u32> = (0..1300u32).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+            let src: Vec<u32> = (0..1300u32)
+                .map(|i| i.wrapping_mul(2_654_435_761))
+                .collect();
             for sw in [1usize, 7, 8, 9, 31, 320, 960, 1277] {
                 for dw in [1, 5, sw, sw + 1, sw + 8, sw + 100, sw * 2, 1920] {
                     let (mut a, mut b) = (vec![0; dw], vec![0; dw]);
@@ -605,7 +870,15 @@ pub mod geom {
     }
 
     unsafe extern "C" {
-        fn kbx_geom(c: *const GeomCtx, q: *const [u8; 16], n: usize, o: *mut Tri, on: *mut usize, w: *mut Tri, wn: *mut usize) -> usize;
+        fn kbx_geom(
+            c: *const GeomCtx,
+            q: *const [u8; 16],
+            n: usize,
+            o: *mut Tri,
+            on: *mut usize,
+            w: *mut Tri,
+            wn: *mut usize,
+        ) -> usize;
     }
 
     /// Appends the triangles of `quads` (16-byte `kbx_voxel::Quad`s) in
@@ -615,7 +888,12 @@ pub mod geom {
     ///
     /// # Safety
     /// Every quad's face (byte 5) must be in 0..=5.
-    pub unsafe fn setup(c: &GeomCtx, quads: &[[u8; 16]], out: &mut Vec<Tri>, water: &mut Vec<Tri>) -> usize {
+    pub unsafe fn setup(
+        c: &GeomCtx,
+        quads: &[[u8; 16]],
+        out: &mut Vec<Tri>,
+        water: &mut Vec<Tri>,
+    ) -> usize {
         debug_assert!(quads.iter().all(|q| q[5] < 6));
         out.reserve(quads.len() * 2);
         water.reserve(quads.len() * 2);
@@ -623,7 +901,15 @@ pub mod geom {
         // SAFETY: a quad makes at most two triangles and both vectors have
         // room for them; the kernel initialises every triangle it counts.
         unsafe {
-            let done = kbx_geom(c, quads.as_ptr(), quads.len(), out.as_mut_ptr(), &mut no, water.as_mut_ptr(), &mut nw);
+            let done = kbx_geom(
+                c,
+                quads.as_ptr(),
+                quads.len(),
+                out.as_mut_ptr(),
+                &mut no,
+                water.as_mut_ptr(),
+                &mut nw,
+            );
             out.set_len(no);
             water.set_len(nw);
             done
@@ -752,9 +1038,20 @@ pub mod walk {
             if g.filled[col] >> y & 1 != 0 {
                 out.push(n);
             }
-            for (f, (dx, dy, dz)) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].into_iter().enumerate() {
+            for (f, (dx, dy, dz)) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let back = n.dirs >> (f ^ 1) & 1 != 0;
-                let joined = n.entered == START || g.conn[col * 8 + y] >> (n.entered as usize * 6 + f) & 1 != 0;
+                let joined = n.entered == START
+                    || g.conn[col * 8 + y] >> (n.entered as usize * 6 + f) & 1 != 0;
                 if back || !joined {
                     continue;
                 }
@@ -763,9 +1060,19 @@ pub mod walk {
                     continue;
                 }
                 let (x, z) = ((n.x as i32 + dx) as u8, (n.z as i32 + dz) as u8);
-                let (a, b, c) = (&g.px[x as usize], &g.py[at as usize & 15], &g.pz[z as usize]);
+                let (a, b, c) = (
+                    &g.px[x as usize],
+                    &g.py[at as usize & 15],
+                    &g.pz[z as usize],
+                );
                 if (0..5).all(|p| a[p] + b[p] + c[p] >= 0.0) {
-                    queue.push(Node { at, x, z, entered: f as u8 ^ 1, dirs: n.dirs | 1 << f });
+                    queue.push(Node {
+                        at,
+                        x,
+                        z,
+                        entered: f as u8 ^ 1,
+                        dirs: n.dirs | 1 << f,
+                    });
                 }
             }
         }
@@ -783,7 +1090,13 @@ pub mod walk {
             for side in [3usize, 4, 19, 67] {
                 for k in 0..30 {
                     let mut lanes = |scale: f32| -> [f32; 8] {
-                        std::array::from_fn(|p| if p < 5 { (rand() % 1000) as f32 * scale - 60.0 } else { 0.0 })
+                        std::array::from_fn(|p| {
+                            if p < 5 {
+                                (rand() % 1000) as f32 * scale - 60.0
+                            } else {
+                                0.0
+                            }
+                        })
                     };
                     let mut g = Grid {
                         side,
@@ -796,10 +1109,18 @@ pub mod walk {
                     };
                     g.conn = (0..side * side * 8).map(|_| rand() | rand()).collect();
                     g.filled = (0..side * side).map(|_| rand() as u8).collect();
-                    g.visited = (0..side * side * 16).map(|_| (rand() % 9 == 0) as u8).collect();
+                    g.visited = (0..side * side * 16)
+                        .map(|_| (rand() % 9 == 0) as u8)
+                        .collect();
                     let c = side / 2;
                     let seeds: Vec<Node> = (1..=1 + k % 3)
-                        .map(|y| Node { at: ((c * side + c) * 16 + y) as u32, x: c as u8, z: c as u8, entered: [START, 2, 5][k % 3], dirs: 0 })
+                        .map(|y| Node {
+                            at: ((c * side + c) * 16 + y) as u32,
+                            x: c as u8,
+                            z: c as u8,
+                            entered: [START, 2, 5][k % 3],
+                            dirs: 0,
+                        })
                         .collect();
                     seeds.iter().for_each(|n| g.visited[n.at as usize] = 1);
                     let before = g.visited.clone();
@@ -900,7 +1221,15 @@ pub mod vivid {
     unsafe impl Sync for Frame {}
 
     unsafe extern "C" {
-        fn kbx_vivid_row(c: *const Frame, color: *mut u32, mat: *const u32, depth: *const f32, y: u32, bloom: *mut f32, solids: *mut u8);
+        fn kbx_vivid_row(
+            c: *const Frame,
+            color: *mut u32,
+            mat: *const u32,
+            depth: *const f32,
+            y: u32,
+            bloom: *mut f32,
+            solids: *mut u8,
+        );
         #[allow(clippy::too_many_arguments)]
         fn kbx_vivid_water_row(
             c: *const Frame,
@@ -917,7 +1246,17 @@ pub mod vivid {
         ) -> i32;
         fn kbx_vivid_glow_row(color: *mut u32, w: usize, glow: *const f32);
         #[allow(clippy::too_many_arguments)]
-        fn kbx_vivid_shafts_row(open: *const f32, out: *mut f32, w: i32, h: i32, y: i32, sx: f32, sy: f32, strength: f32, glow: *const f32);
+        fn kbx_vivid_shafts_row(
+            open: *const f32,
+            out: *mut f32,
+            w: i32,
+            h: i32,
+            y: i32,
+            sx: f32,
+            sy: f32,
+            strength: f32,
+            glow: *const f32,
+        );
     }
 
     /// Lights row `y` in place; bright light is added to `bloom` (3 per 8
@@ -926,11 +1265,35 @@ pub mod vivid {
     /// # Safety
     /// AVX2; `c` with valid tables; row lengths a multiple of 8, at least
     /// `c.width`.
-    pub unsafe fn row(c: &Frame, color: &mut [u32], mat: &[u32], depth: &[f32], y: u32, bloom: &mut [f32], solids: &mut [u8]) {
+    pub unsafe fn row(
+        c: &Frame,
+        color: &mut [u32],
+        mat: &[u32],
+        depth: &[f32],
+        y: u32,
+        bloom: &mut [f32],
+        solids: &mut [u8],
+    ) {
         let w = c.width as usize;
         assert!(solids.len() >= w / 8);
-        assert!(w % 8 == 0 && color.len() >= w && mat.len() >= w && depth.len() >= w && bloom.len() >= w / 8 * 3);
-        unsafe { kbx_vivid_row(c, color.as_mut_ptr(), mat.as_ptr(), depth.as_ptr(), y, bloom.as_mut_ptr(), solids.as_mut_ptr()) }
+        assert!(
+            w % 8 == 0
+                && color.len() >= w
+                && mat.len() >= w
+                && depth.len() >= w
+                && bloom.len() >= w / 8 * 3
+        );
+        unsafe {
+            kbx_vivid_row(
+                c,
+                color.as_mut_ptr(),
+                mat.as_ptr(),
+                depth.as_ptr(),
+                y,
+                bloom.as_mut_ptr(),
+                solids.as_mut_ptr(),
+            )
+        }
     }
 
     /// The whole image a water row may mirror.
@@ -949,12 +1312,37 @@ pub mod vivid {
     /// As `row`; `all` must hold `c.height` rows of `stride` pixels, and no
     /// one may be writing its pixels without water.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn water_row(c: &Frame, color: *mut u32, depth: &[f32], water: &[f32], wmat: &[u32], all: Image, y: u32, bloom: &mut [f32]) -> i32 {
+    pub unsafe fn water_row(
+        c: &Frame,
+        color: *mut u32,
+        depth: &[f32],
+        water: &[f32],
+        wmat: &[u32],
+        all: Image,
+        y: u32,
+        bloom: &mut [f32],
+    ) -> i32 {
         let w = c.width as usize;
-        assert!(w % 8 == 0 && depth.len() >= w && water.len() >= w && wmat.len() >= w && bloom.len() >= w / 8 * 3);
+        assert!(
+            w % 8 == 0
+                && depth.len() >= w
+                && water.len() >= w
+                && wmat.len() >= w
+                && bloom.len() >= w / 8 * 3
+        );
         unsafe {
             kbx_vivid_water_row(
-                c, color, depth.as_ptr(), water.as_ptr(), wmat.as_ptr(), all.color, all.depth, all.water, all.stride, y, bloom.as_mut_ptr(),
+                c,
+                color,
+                depth.as_ptr(),
+                water.as_ptr(),
+                wmat.as_ptr(),
+                all.color,
+                all.depth,
+                all.water,
+                all.stride,
+                y,
+                bloom.as_mut_ptr(),
             )
         }
     }
@@ -962,10 +1350,29 @@ pub mod vivid {
     /// Adds to `row` (3 per tile, row `y` of `open`'s `w * h` tiles) the light
     /// of the sun at tile (sx, sy) that reaches it past the tiles that are not
     /// open sky.
-    pub fn shafts_row(open: &[f32], row: &mut [f32], (w, h, y): (usize, usize, usize), sun: (f32, f32), strength: f32, glow: [f32; 3]) {
+    pub fn shafts_row(
+        open: &[f32],
+        row: &mut [f32],
+        (w, h, y): (usize, usize, usize),
+        sun: (f32, f32),
+        strength: f32,
+        glow: [f32; 3],
+    ) {
         assert!(open.len() == w * h && row.len() == w * 3 && y < h && h < 1 << 20 && w < 1 << 20);
         // SAFETY: sizes checked; the kernel reads only inside `open`.
-        unsafe { kbx_vivid_shafts_row(open.as_ptr(), row.as_mut_ptr(), w as i32, h as i32, y as i32, sun.0, sun.1, strength, glow.as_ptr()) }
+        unsafe {
+            kbx_vivid_shafts_row(
+                open.as_ptr(),
+                row.as_mut_ptr(),
+                w as i32,
+                h as i32,
+                y as i32,
+                sun.0,
+                sun.1,
+                strength,
+                glow.as_ptr(),
+            )
+        }
     }
 
     /// Adds `glow` (3 per 8 pixels, one more at each end) to a row.
@@ -976,7 +1383,6 @@ pub mod vivid {
         assert!(color.len() % 8 == 0 && glow.len() >= (color.len() / 8 + 2) * 3);
         unsafe { kbx_vivid_glow_row(color.as_mut_ptr(), color.len(), glow.as_ptr()) }
     }
-
 }
 
 /// Where the light of a moving lamp arrives: not behind walls.
@@ -988,7 +1394,13 @@ pub mod lightvol {
 
     unsafe extern "C" {
         fn kbx_asm_light_sweep(vis: *mut u8, air: *const u8, frac: *const f32, reach: i32);
-        fn kbx_asm_light_merge(out: *mut u16, y: *const u8, z: *const u8, x: *const u8, air: *const u8);
+        fn kbx_asm_light_merge(
+            out: *mut u16,
+            y: *const u8,
+            z: *const u8,
+            x: *const u8,
+            air: *const u8,
+        );
     }
 
     /// The cells around a light that let it through (255) or not (0), in the
@@ -1001,7 +1413,10 @@ pub mod lightvol {
 
     impl Default for Cells {
         fn default() -> Cells {
-            Cells { air: Box::new([[0; CELLS]; 3]), vis: Box::new([[0; CELLS]; 3]) }
+            Cells {
+                air: Box::new([[0; CELLS]; 3]),
+                vis: Box::new([[0; CELLS]; 3]),
+            }
         }
     }
 
@@ -1033,11 +1448,26 @@ pub mod lightvol {
             for (k, f) in [[y, z, x], [z, y, x], [x, y, z]].iter().enumerate() {
                 self.vis[k].fill(0);
                 // SAFETY: both arrays have 32^3 cells; AVX2 by contract.
-                unsafe { kbx_asm_light_sweep(self.vis[k].as_mut_ptr(), self.air[k].as_ptr(), f.as_ptr(), reach) };
+                unsafe {
+                    kbx_asm_light_sweep(
+                        self.vis[k].as_mut_ptr(),
+                        self.air[k].as_ptr(),
+                        f.as_ptr(),
+                        reach,
+                    )
+                };
             }
             // The cell of the light itself belongs to no sweep.
             self.vis[0][(CENTRE * SIDE + CENTRE) * SIDE + CENTRE] = 255;
-            unsafe { kbx_asm_light_merge(out.as_mut_ptr(), self.vis[0].as_ptr(), self.vis[1].as_ptr(), self.vis[2].as_ptr(), self.air[0].as_ptr()) }
+            unsafe {
+                kbx_asm_light_merge(
+                    out.as_mut_ptr(),
+                    self.vis[0].as_ptr(),
+                    self.vis[1].as_ptr(),
+                    self.vis[2].as_ptr(),
+                    self.air[0].as_ptr(),
+                )
+            }
         }
     }
 
@@ -1053,20 +1483,33 @@ pub mod lightvol {
             let at = |p: [i32; 3]| ((p[1] * 32 + p[2]) * 32 + p[0]) as usize;
             for axis in [0usize, 2, 1] {
                 // x first and y last: on ties y wins, then z.
-                let (b, c) = match axis { 1 => (2, 0), 2 => (1, 0), _ => (1, 2) };
+                let (b, c) = match axis {
+                    1 => (2, 0),
+                    2 => (1, 0),
+                    _ => (1, 2),
+                };
                 let mut mine = vec![0u32; CELLS];
                 for i in 0..CELLS as i32 {
                     let p = [i % 32, i / 1024, i / 32 % 32];
-                    if p[axis] == c0 && air(p) { mine[at(p)] = 255; }
+                    if p[axis] == c0 && air(p) {
+                        mine[at(p)] = 255;
+                    }
                 }
                 // The slab of the light counts as lit: rays start there.
                 mine[at([c0; 3])] = 255;
                 for dir in [1i32, -1] {
                     for s in 1..=reach.min(if dir > 0 { 16 } else { 15 }) {
-                        let inv = 256.0 / (s as f32 + if dir > 0 { 0.5 - frac[axis] } else { frac[axis] - 0.5 });
+                        let inv = 256.0
+                            / (s as f32
+                                + if dir > 0 {
+                                    0.5 - frac[axis]
+                                } else {
+                                    frac[axis] - 0.5
+                                });
                         let side = |j: i32, a: usize| {
                             let far = if frac[a] < 0.5 { 15 } else { 16 };
-                            let w = (((j - 15) as f32 + 0.5 - frac[a]).abs() * inv).min(256.0) as u32;
+                            let w =
+                                (((j - 15) as f32 + 0.5 - frac[a]).abs() * inv).min(256.0) as u32;
                             (if j >= far { j - 1 } else { j + 1 }, w)
                         };
                         for i in 0..1024 {
@@ -1078,7 +1521,9 @@ pub mod lightvol {
                                 (q[axis], q[b], q[c]) = (p[axis] - dir, jb, jc);
                                 mine[at(q)]
                             };
-                            let row = |jb: i32| (old(jb, p[c]) * (256 - wc) + old(jb, nc) * wc + 128) >> 8;
+                            let row = |jb: i32| {
+                                (old(jb, p[c]) * (256 - wc) + old(jb, nc) * wc + 128) >> 8
+                            };
                             let v = (row(p[b]) * (256 - wb) + row(nb) * wb + 128) >> 8;
                             mine[at(p)] = if air(p) { v } else { 0 };
                         }
@@ -1087,10 +1532,21 @@ pub mod lightvol {
                 for i in 0..CELLS as i32 {
                     let p = [i % 32, i / 1024, i / 32 % 32];
                     let d = p.map(|v| (v - c0).abs());
-                    if d[axis] >= d[b].max(d[c]) { vis[at(p)] = if d[axis] == 0 { 255 } else { mine[at(p)] }; }
+                    if d[axis] >= d[b].max(d[c]) {
+                        vis[at(p)] = if d[axis] == 0 { 255 } else { mine[at(p)] };
+                    }
                 }
             }
-            (0..CELLS as i32).map(|i| vis[i as usize] as u16 | if air([i % 32, i / 1024, i / 32 % 32]) { 0xFF00 } else { 0 }).collect()
+            (0..CELLS as i32)
+                .map(|i| {
+                    vis[i as usize] as u16
+                        | if air([i % 32, i / 1024, i / 32 % 32]) {
+                            0xFF00
+                        } else {
+                            0
+                        }
+                })
+                .collect()
         }
 
         #[test]
@@ -1105,8 +1561,20 @@ pub mod lightvol {
                 &|[x, y, z]| x != 20 || ((13..17).contains(&y) && (14..18).contains(&z)),
                 &|[x, y, z]| (x * 7 + y * 13 + z * 5) % 11 != 0,
             ];
-            for (air, frac, reach) in [(walls[0], [0.3, 0.7, 0.2], 16), (walls[1], [0.5, 0.0, 0.99], 16), (walls[0], [0.0, 0.5, 0.5], 9)] {
-                cells.fill(|y, z, row| row.iter_mut().enumerate().for_each(|(x, c)| *c = if air([x as i32, y as i32, z as i32]) { 255 } else { 0 }));
+            for (air, frac, reach) in [
+                (walls[0], [0.3, 0.7, 0.2], 16),
+                (walls[1], [0.5, 0.0, 0.99], 16),
+                (walls[0], [0.0, 0.5, 0.5], 9),
+            ] {
+                cells.fill(|y, z, row| {
+                    row.iter_mut().enumerate().for_each(|(x, c)| {
+                        *c = if air([x as i32, y as i32, z as i32]) {
+                            255
+                        } else {
+                            0
+                        }
+                    })
+                });
                 // SAFETY: AVX2 was checked.
                 unsafe { cells.light(frac, reach, &mut out) };
                 let want = by_hand(air, frac, reach);
@@ -1114,8 +1582,14 @@ pub mod lightvol {
                 assert!(wrong.is_none(), "cell {wrong:?}");
                 if frac[0] == 0.3 {
                     let at = |x: usize, y: usize, z: usize| out[(y * 32 + z) * 32 + x] & 255;
-                    assert!(at(19, 25, 15) == 255 && at(25, 15, 16) == 255, "in the room, through the hole");
-                    assert!(at(22, 25, 15) == 0 && at(24, 15, 25) == 0, "behind the wall");
+                    assert!(
+                        at(19, 25, 15) == 255 && at(25, 15, 16) == 255,
+                        "in the room, through the hole"
+                    );
+                    assert!(
+                        at(22, 25, 15) == 0 && at(24, 15, 25) == 0,
+                        "behind the wall"
+                    );
                 }
             }
         }
@@ -1192,8 +1666,20 @@ pub mod fall {
     }
 
     unsafe extern "C" {
-        fn kbx_fall_avx2(q: *const Fall, color: *mut u32, depth: *const f32, seed: *const f32, n: i32);
-        fn kbx_fall_sse41(q: *const Fall, color: *mut u32, depth: *const f32, seed: *const f32, n: i32);
+        fn kbx_fall_avx2(
+            q: *const Fall,
+            color: *mut u32,
+            depth: *const f32,
+            seed: *const f32,
+            n: i32,
+        );
+        fn kbx_fall_sse41(
+            q: *const Fall,
+            color: *mut u32,
+            depth: *const f32,
+            seed: *const f32,
+            n: i32,
+        );
     }
 
     /// Draws the drops of `seed` (three runs of numbers in 0..1: x, y, z)
@@ -1208,7 +1694,10 @@ pub mod fall {
         assert!(top.len() >= GRID * GRID && q.w > 0 && q.h > 0 && seed.len() == 3 * n);
         assert!(0 <= q.y0 && q.y0 <= q.y1 && q.y1 <= q.h);
         assert!((0.0..=256.0).contains(&q.alpha) && q.w < 32_000);
-        let q = Fall { top: top.as_ptr(), ..q.clone() };
+        let q = Fall {
+            top: top.as_ptr(),
+            ..q.clone()
+        };
         // SAFETY: sizes checked; pixels are clipped to the image and columns
         // to the grid; the CPU has what each version needs.
         unsafe {
@@ -1233,19 +1722,52 @@ pub mod fall {
             let mut r = kbx_math::Rng::new(7);
             let seed: Vec<f32> = (0..3 * 2048).map(|_| r.unit()).collect();
             let q = Fall {
-                r: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0], f: [0.0, 0.0, 1.0], fpx: 160.0, cx: 160.0, cy: 100.0,
-                shift: [0.1, 0.2, 0.3], size: [30.0, 20.0, 30.0], step: [0.05, -0.8, 0.0], sway: 0.0, phase: 0.0, width: 0.02,
-                org: [-16.0, -16.0], w: w as i32, h: h as i32, y0: 0, y1: h as i32, color: 0xFF_FFFF, alpha: 200.0, top: std::ptr::null(),
+                r: [1.0, 0.0, 0.0],
+                u: [0.0, 1.0, 0.0],
+                f: [0.0, 0.0, 1.0],
+                fpx: 160.0,
+                cx: 160.0,
+                cy: 100.0,
+                shift: [0.1, 0.2, 0.3],
+                size: [30.0, 20.0, 30.0],
+                step: [0.05, -0.8, 0.0],
+                sway: 0.0,
+                phase: 0.0,
+                width: 0.02,
+                org: [-16.0, -16.0],
+                w: w as i32,
+                h: h as i32,
+                y0: 0,
+                y1: h as i32,
+                color: 0xFF_FFFF,
+                alpha: 200.0,
+                top: std::ptr::null(),
             };
             let count = |q: &Fall, roof: f32, near: f32| {
                 let (mut img, mut parts) = (vec![0u32; w * h], vec![0u32; w * h]);
                 let depth = vec![near; w * h];
                 // SAFETY: both have the size of the image.
                 unsafe {
-                    draw(q, &[roof; GRID * GRID], img.as_mut_ptr(), depth.as_ptr(), &seed);
+                    draw(
+                        q,
+                        &[roof; GRID * GRID],
+                        img.as_mut_ptr(),
+                        depth.as_ptr(),
+                        &seed,
+                    );
                     for y0 in (0..h as i32).step_by(37) {
-                        let part = Fall { y0, y1: (y0 + 37).min(h as i32), ..q.clone() };
-                        draw(&part, &[roof; GRID * GRID], parts.as_mut_ptr(), depth.as_ptr(), &seed);
+                        let part = Fall {
+                            y0,
+                            y1: (y0 + 37).min(h as i32),
+                            ..q.clone()
+                        };
+                        draw(
+                            &part,
+                            &[roof; GRID * GRID],
+                            parts.as_mut_ptr(),
+                            depth.as_ptr(),
+                            &seed,
+                        );
                     }
                 }
                 assert!(img == parts, "in parts it is the same");
@@ -1256,12 +1778,25 @@ pub mod fall {
             assert_eq!(count(&q, 100.0, 0.0), 0, "under a roof");
             assert_eq!(count(&q, -100.0, 10.0), 0, "behind a wall at the nose");
             let wall = count(&q, -100.0, 0.2);
-            assert!(wall > 0 && wall < open, "only the drops before a wall at 5 blocks: {wall}");
+            assert!(
+                wall > 0 && wall < open,
+                "only the drops before a wall at 5 blocks: {wall}"
+            );
             // Wild values stay inside the image.
             for k in 0..200 {
                 let s = k as f32 * 0.37;
                 let (a, b) = (s.sin(), s.cos());
-                let wild = Fall { r: [b, 0.0, -a], f: [a * b, a, b * b], u: [0.0, b, a], fpx: 10.0 + s * 900.0, shift: [s * 1e3, -s, s], step: [a * 3.0, -2.0, b], sway: s, width: 1.0, ..q.clone() };
+                let wild = Fall {
+                    r: [b, 0.0, -a],
+                    f: [a * b, a, b * b],
+                    u: [0.0, b, a],
+                    fpx: 10.0 + s * 900.0,
+                    shift: [s * 1e3, -s, s],
+                    step: [a * 3.0, -2.0, b],
+                    sway: s,
+                    width: 1.0,
+                    ..q.clone()
+                };
                 count(&wild, -100.0, 0.0);
             }
         }
@@ -1308,7 +1843,9 @@ pub mod pockets {
                 let mut stack = vec![[start % 16, start / 256, start / 16 % 16]];
                 let mut faces = 0u64;
                 while let Some([x, y, z]) = stack.pop() {
-                    if !is_open(x, y, z) || std::mem::replace(&mut seen[(y * 16 + z) * 16 + x], true) {
+                    if !is_open(x, y, z)
+                        || std::mem::replace(&mut seen[(y * 16 + z) * 16 + x], true)
+                    {
                         continue;
                     }
                     for (axis, v) in [x, y, z].into_iter().enumerate() {
@@ -1323,7 +1860,9 @@ pub mod pockets {
                         }
                     }
                 }
-                (0..6).filter(|f| faces >> f & 1 != 0).for_each(|f| out |= faces << (f * 6));
+                (0..6)
+                    .filter(|f| faces >> f & 1 != 0)
+                    .for_each(|f| out |= faces << (f * 6));
             }
             out
         }
@@ -1334,13 +1873,19 @@ pub mod pockets {
             let mut seen = std::collections::HashSet::new();
             for case in 0..300u32 {
                 let open: [u16; 256] = std::array::from_fn(|_| {
-                    (0..16).fold(0, |row, x| row | ((r.below(100) < case % 60 + 5) as u16) << x)
+                    (0..16).fold(0, |row, x| {
+                        row | ((r.below(100) < case % 60 + 5) as u16) << x
+                    })
                 });
                 let want = by_hand(&open);
                 assert_eq!(super::joined(&open), want, "case {case}");
                 seen.insert(want);
             }
-            assert!(seen.len() > 20 && super::joined(&[0; 256]) == 0 && super::joined(&[!0; 256]) == (1 << 36) - 1);
+            assert!(
+                seen.len() > 20
+                    && super::joined(&[0; 256]) == 0
+                    && super::joined(&[!0; 256]) == (1 << 36) - 1
+            );
         }
     }
 }

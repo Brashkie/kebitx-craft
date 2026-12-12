@@ -98,8 +98,16 @@ pub fn placeable(b: Block) -> bool {
 /// `Server::events`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Broken { player: u32, pos: [i32; 3], block: Block },
-    Placed { player: u32, pos: [i32; 3], block: Block },
+    Broken {
+        player: u32,
+        pos: [i32; 3],
+        block: Block,
+    },
+    Placed {
+        player: u32,
+        pos: [i32; 3],
+        block: Block,
+    },
     /// A chat line starting with `/`.
     Command { player: u32, line: String },
 }
@@ -148,7 +156,10 @@ impl Server {
 
     /// (id, name, position) of every player in the game.
     pub fn players(&self) -> Vec<(u32, String, [f32; 3])> {
-        self.peers.iter().filter_map(|p| Some((p.id, p.name.clone()?, p.pos))).collect()
+        self.peers
+            .iter()
+            .filter_map(|p| Some((p.id, p.name.clone()?, p.pos)))
+            .collect()
     }
 
     /// One server step. Call ~20 times per second with the elapsed time.
@@ -163,7 +174,12 @@ impl Server {
         self.drop_closed();
 
         // Keep the world loaded around every player (or the spawn).
-        let mut centres: Vec<(i32, i32)> = self.peers.iter().filter(|p| p.name.is_some()).map(Peer::chunk).collect();
+        let mut centres: Vec<(i32, i32)> = self
+            .peers
+            .iter()
+            .filter(|p| p.name.is_some())
+            .map(Peer::chunk)
+            .collect();
         if centres.is_empty() {
             centres.push((0, 0));
         }
@@ -194,16 +210,25 @@ impl Server {
         self.send_columns();
 
         // Creatures live around the players in the game.
-        let players: Vec<Vec3> =
-            self.peers.iter().filter(|p| p.name.is_some()).map(|p| Vec3::new(p.pos[0], p.pos[1], p.pos[2])).collect();
+        let players: Vec<Vec3> = self
+            .peers
+            .iter()
+            .filter(|p| p.name.is_some())
+            .map(|p| Vec3::new(p.pos[0], p.pos[1], p.pos[2]))
+            .collect();
         let daylight = fauna::daylight(self.time);
-        self.calls.extend(self.herd.update(&self.world, &players, daylight, dt));
+        self.calls
+            .extend(self.herd.update(&self.world, &players, daylight, dt));
 
         self.players_timer += dt;
         if self.players_timer >= PLAYERS_TICK {
             self.players_timer = 0.0;
-            let list: Vec<_> =
-                self.peers.iter().filter(|p| p.name.is_some()).map(|p| (p.id, p.pos, p.yaw, p.pitch)).collect();
+            let list: Vec<_> = self
+                .peers
+                .iter()
+                .filter(|p| p.name.is_some())
+                .map(|p| (p.id, p.pos, p.yaw, p.pitch))
+                .collect();
             let msg = ServerMsg::Players(list).encode();
             for p in self.peers.iter_mut().filter(|p| p.name.is_some()) {
                 p.conn.send(&msg);
@@ -216,7 +241,15 @@ impl Server {
                     .mobs
                     .iter()
                     .filter(|m| (m.pos.x - p.pos[0]).hypot(m.pos.z - p.pos[2]) < MOB_RANGE)
-                    .map(|m| (m.id, m.kind.0, [m.pos.x, m.pos.y, m.pos.z], m.yaw, calls.contains(&m.id) as u8))
+                    .map(|m| {
+                        (
+                            m.id,
+                            m.kind.0,
+                            [m.pos.x, m.pos.y, m.pos.z],
+                            m.yaw,
+                            calls.contains(&m.id) as u8,
+                        )
+                    })
                     .collect();
                 p.send(&ServerMsg::Mobs(near));
             }
@@ -237,15 +270,26 @@ impl Server {
 
     /// Where a player is and looks: feet, eyes and the unit vector of the look.
     pub fn view_of(&self, player: u32) -> Option<(Vec3, Vec3, Vec3)> {
-        let p = self.peers.iter().find(|p| p.id == player && p.name.is_some())?;
+        let p = self
+            .peers
+            .iter()
+            .find(|p| p.id == player && p.name.is_some())?;
         let feet = Vec3::new(p.pos[0], p.pos[1], p.pos[2]);
-        let dir = Vec3::new(p.pitch.cos() * p.yaw.sin(), p.pitch.sin(), p.pitch.cos() * p.yaw.cos());
+        let dir = Vec3::new(
+            p.pitch.cos() * p.yaw.sin(),
+            p.pitch.sin(),
+            p.pitch.cos() * p.yaw.cos(),
+        );
         Some((feet, feet + Vec3::new(0.0, EYE, 0.0), dir))
     }
 
     /// Sends one player a message.
     pub fn send_to(&mut self, player: u32, m: &ServerMsg) {
-        if let Some(p) = self.peers.iter_mut().find(|p| p.id == player && p.name.is_some()) {
+        if let Some(p) = self
+            .peers
+            .iter_mut()
+            .find(|p| p.id == player && p.name.is_some())
+        {
             p.send(m);
         }
     }
@@ -268,7 +312,9 @@ impl Server {
     /// Disconnects everyone (the caller saves the world).
     pub fn shutdown(&mut self) {
         for p in &mut self.peers {
-            p.send(&ServerMsg::Reject { reason: "server closed".into() });
+            p.send(&ServerMsg::Reject {
+                reason: "server closed".into(),
+            });
             p.conn.close();
         }
         self.peers.clear();
@@ -309,7 +355,8 @@ impl Server {
                     Some(msg) => self.handle(i, msg),
                     None => {
                         let p = &mut self.peers[i];
-                        self.log.push(format!("player #{}: malformed message, disconnected", p.id));
+                        self.log
+                            .push(format!("player #{}: malformed message, disconnected", p.id));
                         p.conn.close();
                     }
                 }
@@ -323,12 +370,22 @@ impl Server {
     fn handle(&mut self, i: usize, msg: ClientMsg) {
         let joined = self.peers[i].name.is_some();
         match msg {
-            ClientMsg::Hello { protocol, name, view } if !joined => {
+            ClientMsg::Hello {
+                protocol,
+                name,
+                view,
+            } if !joined => {
                 let reject = if protocol != PROTOCOL {
-                    Some(format!("protocol {protocol} not supported (server: {PROTOCOL})"))
+                    Some(format!(
+                        "protocol {protocol} not supported (server: {PROTOCOL})"
+                    ))
                 } else if !valid_name(&name) {
                     Some("invalid name (1-16 letters, digits, _ or -)".to_string())
-                } else if self.peers.iter().any(|p| p.name.as_deref() == Some(name.as_str())) {
+                } else if self
+                    .peers
+                    .iter()
+                    .any(|p| p.name.as_deref() == Some(name.as_str()))
+                {
                     Some(format!("the name {name} is already in use"))
                 } else {
                     None
@@ -340,21 +397,41 @@ impl Server {
                     p.conn.close();
                     return;
                 }
-                let (id, seed, time, spawn) = (self.peers[i].id, self.world.generator.seed, self.time, self.spawn);
+                let (id, seed, time, spawn) = (
+                    self.peers[i].id,
+                    self.world.generator.seed,
+                    self.time,
+                    self.spawn,
+                );
                 // Tell the newcomer about everyone already here, and them about it.
-                let others: Vec<(u32, String)> =
-                    self.peers.iter().filter_map(|p| Some((p.id, p.name.clone()?))).collect();
+                let others: Vec<(u32, String)> = self
+                    .peers
+                    .iter()
+                    .filter_map(|p| Some((p.id, p.name.clone()?)))
+                    .collect();
                 let p = &mut self.peers[i];
                 p.name = Some(name.clone());
                 p.view = view.clamp(2, 32) as i32;
-                p.send(&ServerMsg::Welcome { id, seed, time, spawn });
+                p.send(&ServerMsg::Welcome {
+                    id,
+                    seed,
+                    time,
+                    spawn,
+                });
                 if let Some(c) = &self.content {
                     p.send(c);
                 }
                 for (oid, oname) in others {
-                    p.send(&ServerMsg::Join { id: oid, name: oname });
+                    p.send(&ServerMsg::Join {
+                        id: oid,
+                        name: oname,
+                    });
                 }
-                let join = ServerMsg::Join { id, name: name.clone() }.encode();
+                let join = ServerMsg::Join {
+                    id,
+                    name: name.clone(),
+                }
+                .encode();
                 for (j, o) in self.peers.iter_mut().enumerate() {
                     if j != i && o.name.is_some() {
                         o.conn.send(&join);
@@ -370,10 +447,16 @@ impl Server {
             }
             ClientMsg::Edit { pos, block } if joined => {
                 let before = self.world.get_block(pos[0], pos[1], pos[2]);
-                if self.edit_allowed(i, pos, block) && self.world.set_block(pos[0], pos[1], pos[2], block) {
+                if self.edit_allowed(i, pos, block)
+                    && self.world.set_block(pos[0], pos[1], pos[2], block)
+                {
                     let player = self.peers[i].id;
                     self.events.push(if block == AIR {
-                        Event::Broken { player, pos, block: before }
+                        Event::Broken {
+                            player,
+                            pos,
+                            block: before,
+                        }
                     } else {
                         Event::Placed { player, pos, block }
                     });
@@ -392,7 +475,10 @@ impl Server {
                 p.chat_tokens -= 1.0;
                 if let Some(text) = clean_chat(&text) {
                     if text.starts_with('/') {
-                        self.events.push(Event::Command { player: p.id, line: text });
+                        self.events.push(Event::Command {
+                            player: p.id,
+                            line: text,
+                        });
                         return;
                     }
                     let (from, name) = (p.id, p.name.clone().unwrap_or_default());
@@ -404,7 +490,10 @@ impl Server {
                 // Accepted only within reach of the hitter's eyes.
                 let p = &self.peers[i];
                 let eye = Vec3::new(p.pos[0], p.pos[1] + EYE, p.pos[2]);
-                let close = self.herd.get(mob).is_some_and(|m| (m.pos + Vec3::new(0.0, m.kind.species().height * 0.5, 0.0) - eye).length() <= HIT_REACH);
+                let close = self.herd.get(mob).is_some_and(|m| {
+                    (m.pos + Vec3::new(0.0, m.kind.species().height * 0.5, 0.0) - eye).length()
+                        <= HIT_REACH
+                });
                 let d = Vec3::new(dir[0], dir[1], dir[2]);
                 if close && d.length() > 0.01 {
                     self.herd.knock(mob, d.normalize(), eye);
@@ -415,7 +504,10 @@ impl Server {
             _ => {
                 // Hello twice, or anything before Hello: protocol violation.
                 let p = &mut self.peers[i];
-                self.log.push(format!("player #{}: protocol violation, disconnected", p.id));
+                self.log.push(format!(
+                    "player #{}: protocol violation, disconnected",
+                    p.id
+                ));
                 p.conn.close();
             }
         }
@@ -423,7 +515,11 @@ impl Server {
 
     fn edit_allowed(&self, i: usize, pos: [i32; 3], b: Block) -> bool {
         let p = &self.peers[i];
-        let centre = [pos[0] as f32 + 0.5, pos[1] as f32 + 0.5, pos[2] as f32 + 0.5];
+        let centre = [
+            pos[0] as f32 + 0.5,
+            pos[1] as f32 + 0.5,
+            pos[2] as f32 + 0.5,
+        ];
         let eye = [p.pos[0], p.pos[1] + EYE, p.pos[2]];
         let d2: f32 = (0..3).map(|k| (centre[k] - eye[k]).powi(2)).sum();
         if d2 > (REACH + 1.0) * (REACH + 1.0) || !self.world.is_loaded(pos[0], pos[2]) {
@@ -472,12 +568,15 @@ impl Server {
             let mut todo: Vec<(i32, (i32, i32))> = world
                 .columns
                 .values()
-                .filter(|c| c.custom && !p.sent.contains(&(c.cx, c.cz)) && d2(c.cx, c.cz) <= load * load)
+                .filter(|c| {
+                    c.custom && !p.sent.contains(&(c.cx, c.cz)) && d2(c.cx, c.cz) <= load * load
+                })
                 .map(|c| (d2(c.cx, c.cz), (c.cx, c.cz)))
                 .collect();
             todo.sort_unstable();
             for (_, (cx, cz)) in todo.into_iter().take(COLUMNS_PER_TICK) {
-                let data = kbx_voxel::persist::encode_column(cx, cz, &world.columns[&(cx, cz)].blocks);
+                let data =
+                    kbx_voxel::persist::encode_column(cx, cz, &world.columns[&(cx, cz)].blocks);
                 p.send(&ServerMsg::Column { cx, cz, data });
                 p.sent.insert((cx, cz));
             }

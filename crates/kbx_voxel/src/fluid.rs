@@ -15,7 +15,14 @@ use std::collections::{HashSet, VecDeque};
 use crate::block::{AIR, FLOW_1, FLOW_7, WATER, flow_block, is_solid, is_water, water_level};
 use crate::world::World;
 
-const NEIGHBOURS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+const NEIGHBOURS: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
 
 #[derive(Default)]
 pub struct FluidQueue {
@@ -53,15 +60,30 @@ impl World {
     pub(crate) fn wake_water(&mut self) {
         let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         let here = |w: &World, (x, z): (i32, i32)| w.columns.contains_key(&(x, z));
-        let ready: Vec<(i32, i32)> =
-            self.asleep.iter().copied().filter(|&k| !here(self, k) || sides.iter().all(|d| here(self, (k.0 + d.0, k.1 + d.1)))).collect();
+        let ready: Vec<(i32, i32)> = self
+            .asleep
+            .iter()
+            .copied()
+            .filter(|&k| !here(self, k) || sides.iter().all(|d| here(self, (k.0 + d.0, k.1 + d.1))))
+            .collect();
         for k in ready {
             self.asleep.remove(&k);
-            let Some(col) = self.columns.get(&k) else { continue };
+            let Some(col) = self.columns.get(&k) else {
+                continue;
+            };
             let w = crate::chunk::CHUNK_W;
-            for (i, _) in col.blocks.iter().enumerate().filter(|(_, b)| (FLOW_1..=FLOW_7).contains(b)) {
+            for (i, _) in col
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| (FLOW_1..=FLOW_7).contains(b))
+            {
                 let (x, y, z) = (i % w, i / (w * w), i / w % w);
-                self.fluid.schedule_around([k.0 * w as i32 + x as i32, y as i32, k.1 * w as i32 + z as i32]);
+                self.fluid.schedule_around([
+                    k.0 * w as i32 + x as i32,
+                    y as i32,
+                    k.1 * w as i32 + z as i32,
+                ]);
             }
         }
     }
@@ -92,7 +114,9 @@ impl World {
         let n = self.fluid.len().min(max);
         let mut changed = 0;
         for _ in 0..n {
-            let Some(p) = self.fluid.queue.pop_front() else { break };
+            let Some(p) = self.fluid.queue.pop_front() else {
+                break;
+            };
             self.fluid.queued.remove(&p);
             if !self.is_loaded(p[0], p[2]) {
                 continue;
@@ -101,7 +125,11 @@ impl World {
             let w = crate::chunk::CHUNK_W as i32;
             let (lx, lz) = (p[0].rem_euclid(w), p[2].rem_euclid(w));
             let edge = lx == 0 || lz == 0 || lx == w - 1 || lz == w - 1;
-            if edge && ![(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| self.is_loaded(p[0] + d.0, p[2] + d.1)) {
+            if edge
+                && ![(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .all(|d| self.is_loaded(p[0] + d.0, p[2] + d.1))
+            {
                 self.asleep.insert((p[0].div_euclid(w), p[2].div_euclid(w)));
                 continue;
             }
@@ -192,7 +220,9 @@ mod tests {
             }
             w.tick_fluids(10_000);
             w.set_block(14, y, 0, WATER);
-            (0..2).for_each(|_| { w.tick_fluids(10_000); });
+            (0..2).for_each(|_| {
+                w.tick_fluids(10_000);
+            });
             assert!(is_water(w.get_block(15, y, 0)) && w.get_block(19, y, 0) == AIR);
             w.save_all().unwrap();
         }
@@ -202,7 +232,12 @@ mod tests {
             w.tick_fluids(10_000);
         }
         // Across the border between two columns (x = 16) too.
-        assert_eq!((15..=20).map(|x| water_level(w.get_block(x, y, 0))).collect::<Vec<_>>(), [7, 6, 5, 4, 3, 2]);
+        assert_eq!(
+            (15..=20)
+                .map(|x| water_level(w.get_block(x, y, 0)))
+                .collect::<Vec<_>>(),
+            [7, 6, 5, 4, 3, 2]
+        );
         drop(w);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -228,7 +263,10 @@ mod tests {
         // Falls from the edge at x = 1.
         assert_eq!(water_level(w.get_block(1, y, 0)), 7);
         for dy in 1..=6 {
-            assert!(is_water(w.get_block(1, y - dy, 0)), "gap in waterfall at dy={dy}");
+            assert!(
+                is_water(w.get_block(1, y - dy, 0)),
+                "gap in waterfall at dy={dy}"
+            );
         }
         // Above the ground row (y - 6) nothing may spread sideways.
         for dy in 1..=5 {

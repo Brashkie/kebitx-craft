@@ -22,7 +22,12 @@ pub struct Weather {
 impl Weather {
     /// A fine day.
     pub fn new(seed: u32) -> Weather {
-        let mut w = Weather { rain: 0.0, raining: false, left: 0.0, rng: Rng::new(seed ^ 0x7A11) };
+        let mut w = Weather {
+            rain: 0.0,
+            raining: false,
+            left: 0.0,
+            rng: Rng::new(seed ^ 0x7A11),
+        };
         w.set(false);
         w
     }
@@ -49,7 +54,11 @@ impl Weather {
             self.set(!self.raining);
         }
         let step = dt / CHANGE;
-        self.rain = if self.raining { (self.rain + step).min(1.0) } else { (self.rain - step).max(0.0) };
+        self.rain = if self.raining {
+            (self.rain + step).min(1.0)
+        } else {
+            (self.rain - step).max(0.0)
+        };
     }
 
     /// For the save file: raining, and for how long still.
@@ -59,7 +68,9 @@ impl Weather {
 
     /// Takes up what `to_text` gave.
     pub fn resume(&mut self, text: &str) {
-        let Some((raining, left)) = text.split_once(',') else { return };
+        let Some((raining, left)) = text.split_once(',') else {
+            return;
+        };
         if let Ok(left) = left.trim().parse::<u32>() {
             self.raining = raining.trim() == "1";
             self.rain = self.raining as u8 as f32;
@@ -79,12 +90,18 @@ mod tests {
         for _ in 0..40_000 {
             let before = w.rain;
             w.update(0.5);
-            assert!((0.0..=1.0).contains(&w.rain) && (w.rain - before).abs() < 0.04, "no jumps");
+            assert!(
+                (0.0..=1.0).contains(&w.rain) && (w.rain - before).abs() < 0.04,
+                "no jumps"
+            );
             wet += (w.rain > 0.5) as u32;
             changes += (w.raining() != last) as u32;
             last = w.raining();
         }
-        assert!((4_000..20_000).contains(&wet) && changes > 20, "{wet} of 40000 wet, {changes} changes");
+        assert!(
+            (4_000..20_000).contains(&wet) && changes > 20,
+            "{wet} of 40000 wet, {changes} changes"
+        );
         w.set(true);
         w.update(60.0);
         let mut again = Weather::new(1);

@@ -6,6 +6,49 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.14.0] - 2026-12-12
+
+**Las rondas antiguas, otra vez y con los cinco lenguajes.** Tres rutas que se habían decidido sin Fortran o sin ASM vuelven a competir, cada una con una fórmula mejor antes de la carrera. El mundo carga hasta un 30% más rápido, y genera y malla exactamente igual que antes.
+
+### Rendimiento
+Binarios portables de la 1.13 y la 1.14 alternados, 1280×720, mediana de 5 ejecuciones:
+
+| Cargar el mundo | 1.13 | 1.14 | |
+|---|---:|---:|---:|
+| 960×540 · 8 chunks | 56 ms | **40 ms** | **−29%** |
+| 16 chunks | 156 ms | **122 ms** | **−22%** |
+| 24 chunks | 357 ms | **251 ms** | **−30%** |
+| 32 chunks | 592 ms | **462 ms** | **−22%** |
+
+| Por columna | 1.13 | 1.14 | |
+|---|---:|---:|---:|
+| Mallar, con la luz | 485 µs | **297 µs** | ×1,6 |
+| Mallar lejos (media resolución), con la luz | 410 µs | **316 µs** | ×1,3 |
+| Reducción a LOD | 131 µs | **24 µs** | **×5,5** |
+| Generar | 109 µs | **72 µs** | ×1,5 |
+
+Los FPS no cambian.
+
+- **Mallado:** se visitan solo las caras visibles, no las 256 celdas de cada capa (la mitad del coste se iba ahí).
+- **Luz por vértice:** las 9 celdas alrededor de una cara se leen una sola vez para sus 4 esquinas, y el brillo sale de una tabla; el nivel de AO es siempre el número de celdas que entran en la media, así que basta una tabla de 244 bytes. Cero operaciones en coma flotante.
+- **Reducción a LOD:** se calculaban las 36.864 celdas de la región de 3×3 columnas; el mallador solo lee 6.400 (la columna y un borde).
+- **Árboles:** cada bola de hojas, pino y roca recorre solo lo que cae en la columna, y no se calcula el clima de las plantas vecinas que no pueden llegar a ella (de su tamaño máximo, deducido de su código).
+- **Cuevas:** cada fila de 16 bloques cae en una o dos celdas de ruido, así que cada carril elige entre dos esquinas con una máscara en vez de copiarlas una a una.
+
+### Competición de lenguajes
+- **Ronda 26, luz por vértice → Fortran:** ×5 sobre el Zig de la ronda 7. Rust empata (a un 1–2%), ASM queda a un 6%, Zig a un 14% y C a un 26%.
+- **Ronda 27, reducción a LOD → ASM:** ×5,7 sobre el Zig de la ronda 3. Zig queda a un 11%, C a un 23%, Rust a un 34% y Fortran ×14.
+- **Ronda 28, cuevas → Zig se queda:** ASM a un 21%, C a un 39%, Rust ×2 y Fortran ×2,7.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Corregido
+- Una prueba de los add-ons fallaba de vez en cuando: otras pruebas, en paralelo, registraban bloques con los mismos números. Ahora se esperan entre ellas. En el juego no pasaba, porque solo se abre un mundo a la vez.
+
+### Cambiado
+- El terreno y las mallas son idénticos a los de la 1.13, comprobado bit a bit. La 1.14 se conecta con servidores de la 1.13 y al revés.
+
+---
+
 ## [1.13.0] - 2026-12-12
 
 **Ya no hay dos árboles iguales.** Seis criaturas nuevas, construcciones en los add-ons, y el mundo carga el doble de rápido otra vez.

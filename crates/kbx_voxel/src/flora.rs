@@ -68,6 +68,12 @@ struct Brush<'a> {
 }
 
 impl Brush<'_> {
+    /// The part of `lo..=hi` inside this column along x (`axis` 0) or z (1):
+    /// what lies outside would only be thrown away.
+    fn clip(&self, axis: usize, lo: i32, hi: i32) -> std::ops::RangeInclusive<i32> {
+        lo.max(self.corner[axis])..=hi.min(self.corner[axis] + CHUNK_W as i32 - 1)
+    }
+
     /// The block at a place of this column, to be changed.
     fn at(&mut self, x: i32, y: i32, z: i32) -> Option<&mut Block> {
         let w = CHUNK_W as i32;
@@ -108,10 +114,18 @@ impl Brush<'_> {
     fn ball(&mut self, [cx, cy, cz]: [f32; 3], r: f32, tall: f32, b: Block, seed: u32) {
         let low = |c: f32, r: f32| (c - r).floor() as i32;
         let high = |c: f32, r: f32| (c + r).ceil() as i32;
+        let (xs, zs) = (
+            self.clip(0, low(cx, r), high(cx, r)),
+            self.clip(1, low(cz, r), high(cz, r)),
+        );
         for y in low(cy, tall)..=high(cy, tall) {
-            for z in low(cz, r)..=high(cz, r) {
-                for x in low(cx, r)..=high(cx, r) {
-                    let (dx, dy, dz) = ((x as f32 - cx) / r, (y as f32 - cy) / tall, (z as f32 - cz) / r);
+            for z in zs.clone() {
+                for x in xs.clone() {
+                    let (dx, dy, dz) = (
+                        (x as f32 - cx) / r,
+                        (y as f32 - cy) / tall,
+                        (z as f32 - cz) / r,
+                    );
                     let d = dx * dx + dy * dy + dz * dz;
                     let ragged = (hash3(x, y, z, seed) & 255) as f32 / 255.0;
                     if d < 1.0 - 0.35 * ragged {
@@ -163,7 +177,11 @@ fn choose(d: &mut Dice, g: &WorldGen, biome: Biome, h: i32, ground: Block) -> Op
         return None;
     }
     // Woods of one kind, a hundred blocks or so each, with soft borders.
-    let wood = hash2((x + d.upto(40)) >> 7, (z + d.upto(40)) >> 7, g.seed ^ 0x3A11) % 8;
+    let wood = hash2(
+        (x + d.upto(40)) >> 7,
+        (z + d.upto(40)) >> 7,
+        g.seed ^ 0x3A11,
+    ) % 8;
     // Groves in the open.
     let grove = hash2((x + d.upto(12)) >> 5, (z + d.upto(12)) >> 5, g.seed ^ 0x960) % 100 < 14;
     let by_water = h <= SEA_LEVEL + 3;
@@ -217,9 +235,22 @@ pub fn grow(g: &WorldGen, col: &mut Column, heights: &[i32], biomes: &[Biome]) {
     for pz in plots(corner[1]) {
         for px in plots(corner[0]) {
             let spot = hash2(px, pz, g.seed ^ 0x1234);
-            let (x, z) = (px * PLOT + (spot % 5) as i32, pz * PLOT + (spot >> 8) as i32 % 5);
+            let (x, z) = (
+                px * PLOT + (spot % 5) as i32,
+                pz * PLOT + (spot >> 8) as i32 % 5,
+            );
             let (lx, lz) = (x - corner[0], z - corner[1]);
             if !(-REACH..w + REACH).contains(&lx) || !(-REACH..w + REACH).contains(&lz) {
+                continue;
+            }
+            let mut dice = Dice {
+                place: [x, z],
+                seed: g.seed ^ 0x77EE,
+                thrown: 0,
+            };
+            // How far the column is from the place (0 inside).
+            let away = |l: i32| (-l).max(l - (w - 1)).max(0);
+            if !may_reach(&dice, g, away(lx).max(away(lz))) {
                 continue;
             }
             let (h, biome) = if (0..w).contains(&lx) && (0..w).contains(&lz) {
@@ -231,12 +262,37 @@ pub fn grow(g: &WorldGen, col: &mut Column, heights: &[i32], biomes: &[Biome]) {
                 (h[0], b[0])
             };
             let ground = g.ground(h, biome, x, z).0;
-            let mut dice = Dice { place: [x, z], seed: g.seed ^ 0x77EE, thrown: 0 };
             if let Some(plant) = choose(&mut dice, g, biome, h, ground) {
                 draw(&mut brush, &mut dice, plant, biome, h);
             }
         }
     }
+}
+
+/// Whether the plant of a place could reach `far` blocks from it, before
+/// knowing its ground (which needs the climate). The first die says much:
+/// from 800 nothing grows, and beyond 6 blocks only a great oak (rolls 60-65
+/// or 135-184) or an umbrella tree (below 560, in woods 2 or 3) reach. The
+/// most each kind reaches follows from `draw`: bushes 2, cacti 1, dead trees
+/// and boulders 3, birches, pines and willows 4, oaks 6, umbrellas 8, great
+/// oaks 9 (`REACH`).
+fn may_reach(dice: &Dice, g: &WorldGen, far: i32) -> bool {
+    let mut d = Dice { ..*dice };
+    let roll = d.upto(1000);
+    if roll >= 800 {
+        return false;
+    }
+    if far <= 6 {
+        return true;
+    }
+    let [x, z] = d.place;
+    // The same dice `choose` throws for the wood.
+    let wood = hash2(
+        (x + d.upto(40)) >> 7,
+        (z + d.upto(40)) >> 7,
+        g.seed ^ 0x3A11,
+    ) % 8;
+    (60..66).contains(&roll) || (135..185).contains(&roll) || roll < 560 && (2..=3).contains(&wood)
 }
 
 fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
@@ -250,7 +306,13 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
         Plant::Oak => {
             let top = h + 4 + d.upto(5);
             let ball = d.between(1.9, 2.9);
-            b.ball([fx, top as f32 + 0.6, fz], ball, ball * d.between(0.75, 1.0), broad, seed);
+            b.ball(
+                [fx, top as f32 + 0.6, fz],
+                ball,
+                ball * d.between(0.75, 1.0),
+                broad,
+                seed,
+            );
             let first = d.upto(16);
             for k in 0..2 + d.upto(4) {
                 let from = [fx, h as f32 + d.between(0.55, 0.95) * (top - h) as f32, fz];
@@ -266,14 +328,24 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
             let first = d.upto(16);
             let n = 5 + d.upto(4);
             for k in 0..n {
-                let from = [fx + 0.5, h as f32 + (0.45 + 0.5 * k as f32 / n as f32) * (top - h) as f32, fz + 0.5];
+                let from = [
+                    fx + 0.5,
+                    h as f32 + (0.45 + 0.5 * k as f32 / n as f32) * (top - h) as f32,
+                    fz + 0.5,
+                ];
                 let (long, rise) = (d.between(3.0, 5.2), d.between(0.15, 0.6));
                 let end = b.branch(from, (first + k * 6 + d.upto(3)) as usize, long, rise, LOG);
                 let r = d.between(2.0, 3.0);
                 b.ball(end, r, r * 0.75, broad, seed ^ k as u32);
             }
             let r = d.between(2.6, 3.6);
-            b.ball([fx + 0.5, top as f32 + 0.5, fz + 0.5], r, r * 0.8, broad, seed);
+            b.ball(
+                [fx + 0.5, top as f32 + 0.5, fz + 0.5],
+                r,
+                r * 0.8,
+                broad,
+                seed,
+            );
             for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 b.trunk(x + dx, h, z + dz, top - (dx ^ dz), LOG);
             }
@@ -289,29 +361,50 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
             let (top, r) = (h + tall, d.between(1.5, 2.2));
             let crown = tall as f32 * d.between(0.28, 0.38);
             let leaves = if autumn { AUTUMN_LEAVES } else { BIRCH_LEAVES };
-            b.ball([fx, top as f32 + 1.0 - crown, fz], r, crown + 0.8, leaves, seed);
+            b.ball(
+                [fx, top as f32 + 1.0 - crown, fz],
+                r,
+                crown + 0.8,
+                leaves,
+                seed,
+            );
             for k in 0..d.upto(3) {
                 let from = [fx, top as f32 - crown * d.between(0.8, 2.0), fz];
-                let end = b.branch(from, d.upto(16) as usize, d.between(1.0, 2.0), 0.7, BIRCH_LOG);
+                let end = b.branch(
+                    from,
+                    d.upto(16) as usize,
+                    d.between(1.0, 2.0),
+                    0.7,
+                    BIRCH_LOG,
+                );
                 b.ball(end, 1.4, 1.2, leaves, seed ^ k as u32);
             }
             b.trunk(x, h, z, top, BIRCH_LOG);
         }
         Plant::Pine => {
             // A young one, or one above the rest.
-            let tall = if d.upto(5) == 0 { 13 + d.upto(7) } else { 6 + d.upto(6) };
+            let tall = if d.upto(5) == 0 {
+                13 + d.upto(7)
+            } else {
+                6 + d.upto(6)
+            };
             let top = h + tall;
             let (bare, slope) = (1 + d.upto(2) + tall / 6, d.between(0.24, 0.40));
             let widest = d.between(1.8, 3.4);
-            let leaves = if biome == Biome::Tundra { FROST_NEEDLES } else { NEEDLES };
+            let leaves = if biome == Biome::Tundra {
+                FROST_NEEDLES
+            } else {
+                NEEDLES
+            };
             for y in (h + bare..=top + 1).rev() {
                 let below = (top + 1 - y) as f32;
                 // Whorls: wide, narrower, wide...
                 let whorl = if (top - y) % 2 == 0 { 1.0 } else { 0.62 };
                 let r = ((0.5 + below * slope) * whorl).min(widest);
                 let reach = r.ceil() as i32;
-                for dz in -reach..=reach {
-                    for dx in -reach..=reach {
+                for z1 in b.clip(1, z - reach, z + reach) {
+                    for x1 in b.clip(0, x - reach, x + reach) {
+                        let (dx, dz) = (x1 - x, z1 - z);
                         let ragged = (hash3(x + dx, y, z + dz, seed) & 255) as f32 / 255.0;
                         if ((dx * dx + dz * dz) as f32) < (r + 0.35 - 0.5 * ragged) * (r + 0.35) {
                             b.leaf(x + dx, y, z + dz, leaves);
@@ -326,8 +419,20 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
             let first = d.upto(16);
             b.trunk(x, h, z, top, LOG);
             for k in 0..2 + d.upto(2) {
-                let end = b.branch([fx, top as f32, fz], (first + k * 6) as usize, d.between(2.4, 4.0), d.between(0.5, 0.9), LOG);
-                b.ball([end[0], end[1] + 0.8, end[2]], d.between(2.4, 3.6), 1.1, broad, seed ^ k as u32);
+                let end = b.branch(
+                    [fx, top as f32, fz],
+                    (first + k * 6) as usize,
+                    d.between(2.4, 4.0),
+                    d.between(0.5, 0.9),
+                    LOG,
+                );
+                b.ball(
+                    [end[0], end[1] + 0.8, end[2]],
+                    d.between(2.4, 3.6),
+                    1.1,
+                    broad,
+                    seed ^ k as u32,
+                );
             }
         }
         Plant::Willow => {
@@ -337,7 +442,10 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
             // Hanging to the ground, or almost.
             for k in 0..16 {
                 let a = AROUND[k];
-                let (px, pz) = ((fx + a[0] * r * 0.82 + 0.5).floor() as i32, (fz + a[1] * r * 0.82 + 0.5).floor() as i32);
+                let (px, pz) = (
+                    (fx + a[0] * r * 0.82 + 0.5).floor() as i32,
+                    (fz + a[1] * r * 0.82 + 0.5).floor() as i32,
+                );
                 let long = 1 + d.upto(5);
                 (0..long).for_each(|y| b.leaf(px, (top - y).max(h + 1), pz, LEAVES));
             }
@@ -345,7 +453,11 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
         }
         Plant::Dead => {
             let top = h + 3 + d.upto(4);
-            let wood = if biome == Biome::Tundra { PINE_LOG } else { LOG };
+            let wood = if biome == Biome::Tundra {
+                PINE_LOG
+            } else {
+                LOG
+            };
             b.trunk(x, h, z, top, wood);
             for _ in 0..1 + d.upto(3) {
                 let from = [fx, h as f32 + d.between(0.5, 1.0) * (top - h) as f32, fz];
@@ -355,14 +467,21 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
         }
         Plant::Bush => {
             let r = d.between(1.0, 1.9);
-            b.ball([fx, h as f32 + 0.9, fz], r, d.between(0.9, 1.5), broad, seed);
+            b.ball(
+                [fx, h as f32 + 0.9, fz],
+                r,
+                d.between(0.9, 1.5),
+                broad,
+                seed,
+            );
         }
         Plant::Cactus => {
             let tall = 2 + d.upto(4);
             b.trunk(x, h, z, h + tall, CACTUS);
             for k in 0..d.upto(3) {
                 // An arm: out, and up.
-                let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(seed as usize + k as usize * 2) % 4];
+                let (dx, dz) =
+                    [(1, 0), (0, 1), (-1, 0), (0, -1)][(seed as usize + k as usize * 2) % 4];
                 let from = h + 2 + d.upto((tall - 1).max(1));
                 (0..1 + d.upto(3)).for_each(|y| b.wood([x + dx, from + y, z + dz], CACTUS));
             }
@@ -376,11 +495,13 @@ fn draw(b: &mut Brush, d: &mut Dice, plant: Plant, biome: Biome, h: i32) {
                 _ => MOSSY,
             };
             let reach = r.ceil() as i32;
-            for dz in -reach..=reach {
-                for dx in -reach..=reach {
+            for z1 in b.clip(1, z - reach, z + reach) {
+                for x1 in b.clip(0, x - reach, x + reach) {
+                    let (dx, dz) = (x1 - x, z1 - z);
                     for dy in -2..=reach + 1 {
                         let ragged = (hash3(x + dx, h + dy, z + dz, seed) & 255) as f32 / 255.0;
-                        let q = ((dx * dx + dz * dz) as f32) / (r * r) + (dy * dy) as f32 / (tall * tall);
+                        let q = ((dx * dx + dz * dz) as f32) / (r * r)
+                            + (dy * dy) as f32 / (tall * tall);
                         if q < 1.15 - 0.3 * ragged {
                             let own = if ragged > 0.75 { STONE } else { stone };
                             b.wood([x + dx, h + dy, z + dz], own);
@@ -404,14 +525,38 @@ mod tests {
         let g = WorldGen::new(1337);
         // A wood.
         let full = |x: i32, z: i32| g.biomes(x, z).iter().all(|&b| b == Biome::Forest);
-        let (cx, cz) = (0..10_000).map(|i| (i % 100 - 50, i / 100 - 50)).find(|&(x, z)| (0..16).all(|k| full(x + k % 4, z + k / 4) && g.generate(x + k % 4, z + k / 4).get(8, 46, 8) != AIR)).expect("a forest");
-        let cols: Vec<Column> = (0..16).map(|k| g.generate(cx + k % 4, cz + k / 4)).collect();
+        let (cx, cz) = (0..10_000)
+            .map(|i| (i % 100 - 50, i / 100 - 50))
+            .find(|&(x, z)| {
+                (0..16).all(|k| {
+                    full(x + k % 4, z + k / 4)
+                        && g.generate(x + k % 4, z + k / 4).get(8, 46, 8) != AIR
+                })
+            })
+            .expect("a forest");
+        let cols: Vec<Column> = (0..16)
+            .map(|k| g.generate(cx + k % 4, cz + k / 4))
+            .collect();
         let block = |x: usize, y: usize, z: usize| cols[z / 16 * 4 + x / 16].get(x % 16, y, z % 16);
         // Along a border there are as many leaves joined across it as between
         // any other two rows.
-        let joined = |x: usize| (40..120).map(|y| (0..64).filter(|&z| is_leaves(block(x, y, z)) && is_leaves(block(x + 1, y, z))).count()).sum::<usize>();
-        let (borders, inside) = (joined(15) + joined(31) + joined(47), joined(7) + joined(23) + joined(39));
-        assert!(borders * 2 > inside && borders > 100, "{borders} across borders, {inside} elsewhere");
+        let joined = |x: usize| {
+            (40..120)
+                .map(|y| {
+                    (0..64)
+                        .filter(|&z| is_leaves(block(x, y, z)) && is_leaves(block(x + 1, y, z)))
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        let (borders, inside) = (
+            joined(15) + joined(31) + joined(47),
+            joined(7) + joined(23) + joined(39),
+        );
+        assert!(
+            borders * 2 > inside && borders > 100,
+            "{borders} across borders, {inside} elsewhere"
+        );
 
         // Every kind grows somewhere, and the trees of a kind are different.
         let mut kinds = std::collections::HashMap::<String, usize>::new();
@@ -420,13 +565,20 @@ mod tests {
             let (x, z) = ((i % 200) * 37 - 3000, (i / 200) * 41 - 4000);
             let (mut h, mut b) = ([0], [Biome::Plains]);
             g.climate((x, z), (1, 1), &mut h, &mut b);
-            let mut d = Dice { place: [x, z], seed: g.seed ^ 0x77EE, thrown: 0 };
+            let mut d = Dice {
+                place: [x, z],
+                seed: g.seed ^ 0x77EE,
+                thrown: 0,
+            };
             if let Some(p) = choose(&mut d, &g, b[0], h[0], g.ground(h[0], b[0], x, z).0) {
                 *kinds.entry(format!("{p:?}")).or_default() += 1;
                 heights.insert(d.next());
             }
         }
         assert_eq!(kinds.len(), 10, "{kinds:?}");
-        assert!(kinds.values().all(|&n| n > 20) && heights.len() > 3000, "{kinds:?}");
+        assert!(
+            kinds.values().all(|&n| n > 20) && heights.len() > 3000,
+            "{kinds:?}"
+        );
     }
 }

@@ -10,7 +10,9 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::block::{AIR, Block, DIRT, GRASS, falls, is_leaves, is_log, is_solid, is_water, opacity};
+use crate::block::{
+    AIR, Block, DIRT, GRASS, falls, is_leaves, is_log, is_solid, is_water, opacity,
+};
 use crate::chunk::CHUNK_W;
 use crate::world::World;
 use kbx_math::Rng;
@@ -108,7 +110,14 @@ impl World {
     /// changing the world.
     pub fn show_fall(&mut self, [x, y, z]: [i32; 3], block: Block) {
         if self.living.falling.len() < MAX_FALLING {
-            self.living.falling.push(Falling { block, x, z, y: y as f32, vel: 0.0, ghost: true });
+            self.living.falling.push(Falling {
+                block,
+                x,
+                z,
+                y: y as f32,
+                vel: 0.0,
+                ghost: true,
+            });
         }
     }
 
@@ -122,13 +131,26 @@ impl World {
                 if self.living.falling.len() >= MAX_FALLING {
                     break;
                 }
-                let Some(p) = self.living.loose.pop_front() else { break };
+                let Some(p) = self.living.loose.pop_front() else {
+                    break;
+                };
                 self.living.queued.remove(&p);
                 let [x, y, z] = p;
                 let b = self.get_block(x, y, z);
-                if y >= 1 && falls(b) && self.is_loaded(x, z) && !is_solid(self.get_block(x, y - 1, z)) {
+                if y >= 1
+                    && falls(b)
+                    && self.is_loaded(x, z)
+                    && !is_solid(self.get_block(x, y - 1, z))
+                {
                     self.set_block(x, y, z, AIR);
-                    self.living.falling.push(Falling { block: b, x, z, y: y as f32, vel: 0.0, ghost: false });
+                    self.living.falling.push(Falling {
+                        block: b,
+                        x,
+                        z,
+                        y: y as f32,
+                        vel: 0.0,
+                        ghost: false,
+                    });
                     self.living.started.push((p, b));
                 }
             }
@@ -220,7 +242,10 @@ impl World {
 
     /// Whether a trunk is near enough to hold the leaves at a cell.
     fn held(&self, x: i32, y: i32, z: i32) -> bool {
-        (-HOLD..=HOLD).any(|dy| (-HOLD..=HOLD).any(|dz| (-HOLD..=HOLD).any(|dx| is_log(self.get_block(x + dx, y + dy, z + dz)))))
+        (-HOLD..=HOLD).any(|dy| {
+            (-HOLD..=HOLD)
+                .any(|dz| (-HOLD..=HOLD).any(|dx| is_log(self.get_block(x + dx, y + dy, z + dz))))
+        })
     }
 
     /// Grass grows and dies around `centres` (chunks), slowly: a few random
@@ -234,7 +259,10 @@ impl World {
         self.living.grow_timer = (self.living.grow_timer - 0.5).min(0.5);
         let mut near: Vec<(i32, i32)> = centres
             .iter()
-            .flat_map(|&(cx, cz)| (-RADIUS..=RADIUS).flat_map(move |dz| (-RADIUS..=RADIUS).map(move |dx| (cx + dx, cz + dz))))
+            .flat_map(|&(cx, cz)| {
+                (-RADIUS..=RADIUS)
+                    .flat_map(move |dz| (-RADIUS..=RADIUS).map(move |dx| (cx + dx, cz + dz)))
+            })
             .filter(|c| self.columns.contains_key(c))
             .collect();
         near.sort_unstable();
@@ -242,13 +270,22 @@ impl World {
         let w = CHUNK_W as i32;
         for (cx, cz) in near {
             for _ in 0..3 {
-                let (x, z) = (cx * w + self.living.rand(w as u32) as i32, cz * w + self.living.rand(w as u32) as i32);
-                let Some(y) = self.surface_y(x, z) else { continue };
+                let (x, z) = (
+                    cx * w + self.living.rand(w as u32) as i32,
+                    cz * w + self.living.rand(w as u32) as i32,
+                );
+                let Some(y) = self.surface_y(x, z) else {
+                    continue;
+                };
                 let (here, above) = (self.get_block(x, y, z), self.get_block(x, y + 1, z));
                 let open = opacity(above) == 0;
                 if here == DIRT && open {
                     // From a neighbour, a step up or down at most.
-                    let (dx, dy, dz) = (self.living.rand(3) as i32 - 1, self.living.rand(3) as i32 - 1, self.living.rand(3) as i32 - 1);
+                    let (dx, dy, dz) = (
+                        self.living.rand(3) as i32 - 1,
+                        self.living.rand(3) as i32 - 1,
+                        self.living.rand(3) as i32 - 1,
+                    );
                     if self.get_block(x + dx, y + dy, z + dz) == GRASS {
                         self.set_block(x, y, z, GRASS);
                     }
@@ -313,7 +350,11 @@ mod tests {
             assert!(w.falling().is_empty());
             let sand = (0..128).filter(|&y| w.get_block(1, y, 5) == SAND).count();
             run(&mut w, 10.0, dt);
-            assert_eq!(sand, (0..128).filter(|&y| w.get_block(1, y, 5) == SAND).count(), "none lost");
+            assert_eq!(
+                sand,
+                (0..128).filter(|&y| w.get_block(1, y, 5) == SAND).count(),
+                "none lost"
+            );
             let top = w.surface_y(1, 5).unwrap();
             assert!(top < 100, "still at {top}");
         }
@@ -325,7 +366,11 @@ mod tests {
         w.simulate = false;
         w.set_block(1, 110, 5, SAND);
         run(&mut w, 2.0, 0.05);
-        assert_eq!(w.get_block(1, 110, 5), SAND, "a client waits for its server");
+        assert_eq!(
+            w.get_block(1, 110, 5),
+            SAND,
+            "a client waits for its server"
+        );
         w.show_fall([3, 110, 5], SAND);
         let top = w.surface_y(3, 5);
         run(&mut w, 0.2, 0.05);
@@ -364,7 +409,11 @@ mod tests {
             }
         }
         w.set_block(0, 111, 0, STONE);
-        let count = |w: &World| (0..64).filter(|i| w.get_block(i % 8, 110, i / 8) == GRASS).count();
+        let count = |w: &World| {
+            (0..64)
+                .filter(|i| w.get_block(i % 8, 110, i / 8) == GRASS)
+                .count()
+        };
         for _ in 0..6000 {
             w.tick_growth(&[(0, 0)], 0.5);
         }

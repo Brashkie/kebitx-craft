@@ -12,7 +12,9 @@ pub enum Device {
 
 impl Device {
     pub fn open(rate: u32, count: usize, len: usize) -> Option<Device> {
-        pulse::Device::open(rate, count, len).map(Device::Pulse).or_else(|| alsa::Device::open(rate, count, len).map(Device::Alsa))
+        pulse::Device::open(rate, count, len)
+            .map(Device::Pulse)
+            .or_else(|| alsa::Device::open(rate, count, len).map(Device::Alsa))
     }
 
     pub fn name(&self) -> &'static str {

@@ -43,7 +43,11 @@ pub fn crc32_update(state: u32, data: &[u8]) -> u32 {
             let mut c = i as u32;
             let mut k = 0;
             while k < 8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
                 k += 1;
             }
             t[i] = c;
@@ -51,7 +55,9 @@ pub fn crc32_update(state: u32, data: &[u8]) -> u32 {
         }
         t
     };
-    data.iter().fold(state, |c, &b| TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+    data.iter().fold(state, |c, &b| {
+        TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8)
+    })
 }
 
 /// Run-length encoding with LEB128 varint lengths: `[value][run - 1]...`.
@@ -156,7 +162,12 @@ pub fn decode_column(bytes: &[u8], cx: i32, cz: i32) -> Option<Column> {
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
     let (fx, fz) = (u32_at(6) as i32, u32_at(10) as i32);
     let (raw_len, crc, data_len) = (u32_at(14) as usize, u32_at(18), u32_at(22) as usize);
-    if version != VERSION || fx != cx || fz != cz || raw_len != COLUMN_VOLUME || bytes.len() != HEADER + data_len {
+    if version != VERSION
+        || fx != cx
+        || fz != cz
+        || raw_len != COLUMN_VOLUME
+        || bytes.len() != HEADER + data_len
+    {
         return None;
     }
     let blocks = decompress(&bytes[HEADER..], raw_len)?;
@@ -181,9 +192,12 @@ pub fn save_column(dir: &Path, cx: i32, cz: i32, blocks: &[u8]) -> io::Result<()
 /// `Ok(None)` if the column was never saved. A corrupt file is an error.
 pub fn load_column(dir: &Path, cx: i32, cz: i32) -> io::Result<Option<Column>> {
     match std::fs::read(column_path(dir, cx, cz)) {
-        Ok(bytes) => decode_column(&bytes, cx, cz)
-            .map(Some)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("corrupt column {cx},{cz}"))),
+        Ok(bytes) => decode_column(&bytes, cx, cz).map(Some).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt column {cx},{cz}"),
+            )
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -215,13 +229,23 @@ mod tests {
             }
             out
         };
-        let mut inputs: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1; 7], vec![1; 8], vec![1; 9], vec![2; 40_000]];
+        let mut inputs: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![3],
+            vec![1; 7],
+            vec![1; 8],
+            vec![1; 9],
+            vec![2; 40_000],
+        ];
         let mut rng = kbx_math::Rng::new(12345);
         for _ in 0..300 {
             let mut v = Vec::new();
             while v.len() < 500 {
                 let x = rng.next();
-                v.extend(std::iter::repeat_n((x % 3) as u8, 1 + (x >> 8) as usize % 20));
+                v.extend(std::iter::repeat_n(
+                    (x % 3) as u8,
+                    1 + (x >> 8) as usize % 20,
+                ));
             }
             inputs.push(v);
         }
@@ -236,15 +260,25 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         // The assembly path agrees with the byte table at every length
         // around its 64-byte / 16-byte boundaries.
-        let data: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
-        for n in [0, 1, 15, 16, 63, 64, 65, 79, 80, 127, 128, 129, 1000, 4097, 5000] {
+        let data: Vec<u8> = (0..5000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        for n in [
+            0, 1, 15, 16, 63, 64, 65, 79, 80, 127, 128, 129, 1000, 4097, 5000,
+        ] {
             assert_eq!(crc32(&data[..n]), !crc32_update(!0, &data[..n]), "n = {n}");
         }
     }
 
     #[test]
     fn rle_roundtrip_edge_cases() {
-        for data in [vec![], vec![7], vec![1, 2, 3], vec![9; 200_000], (0..=255u8).cycle().take(5000).collect()] {
+        for data in [
+            vec![],
+            vec![7],
+            vec![1, 2, 3],
+            vec![9; 200_000],
+            (0..=255u8).cycle().take(5000).collect(),
+        ] {
             let c = compress(&data);
             assert_eq!(decompress(&c, data.len()).as_deref(), Some(&data[..]));
         }
@@ -262,15 +296,27 @@ mod tests {
             total += bytes.len();
             let back = decode_column(&bytes, cx, cz).expect("decode");
             assert_eq!(back.blocks, col.blocks);
-            assert!(decode_column(&bytes, cx + 1, cz).is_none(), "wrong coordinates accepted");
+            assert!(
+                decode_column(&bytes, cx + 1, cz).is_none(),
+                "wrong coordinates accepted"
+            );
             let mut bad = bytes.clone();
             let last = bad.len() - 2;
             bad[last] ^= 0x01;
-            assert!(decode_column(&bad, cx, cz).is_none(), "corruption not detected");
+            assert!(
+                decode_column(&bad, cx, cz).is_none(),
+                "corruption not detected"
+            );
         }
         let avg = total / 4;
         // 32 KiB raw; expect at least 8x smaller.
-        assert!(avg < COLUMN_VOLUME / 8, "average compressed column: {avg} bytes");
-        println!("average compressed column: {avg} bytes ({:.1}x)", COLUMN_VOLUME as f32 / avg as f32);
+        assert!(
+            avg < COLUMN_VOLUME / 8,
+            "average compressed column: {avg} bytes"
+        );
+        println!(
+            "average compressed column: {avg} bytes ({:.1}x)",
+            COLUMN_VOLUME as f32 / avg as f32
+        );
     }
 }

@@ -21,8 +21,15 @@ pub enum Material {
 }
 
 impl Material {
-    pub const ALL: [Material; 7] =
-        [Material::Stone, Material::Dirt, Material::Sand, Material::Wood, Material::Glass, Material::Leaves, Material::Snow];
+    pub const ALL: [Material; 7] = [
+        Material::Stone,
+        Material::Dirt,
+        Material::Sand,
+        Material::Wood,
+        Material::Glass,
+        Material::Leaves,
+        Material::Snow,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,7 +61,19 @@ impl Sound {
         for m in Material::ALL {
             v.extend([Sound::Break(m), Sound::Place(m), Sound::Step(m)]);
         }
-        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Rain, Sound::Chirp, Sound::Bark]);
+        v.extend([
+            Sound::Splash,
+            Sound::Pickup,
+            Sound::Click,
+            Sound::Chat,
+            Sound::Critter,
+            Sound::Yip,
+            Sound::Horn,
+            Sound::Chime,
+            Sound::Rain,
+            Sound::Chirp,
+            Sound::Bark,
+        ]);
         v
     }
 }
@@ -79,7 +98,11 @@ fn noise_burst(out: &mut [f32], rng: &mut Rng, lo: f32, hi: f32, tau: f32, grain
     let mut on = 1.0;
     for (i, s) in out.iter_mut().enumerate() {
         if grain < 1.0 && i % grain_len == 0 {
-            on = if (rng.signed() * 0.5 + 0.5) < grain { 1.0 } else { 0.15 };
+            on = if (rng.signed() * 0.5 + 0.5) < grain {
+                1.0
+            } else {
+                0.15
+            };
         }
         let x = rng.signed();
         low += kl * (x - low);
@@ -103,7 +126,8 @@ fn tone(out: &mut [f32], f0: f32, f1: f32, tau: f32, gain: f32) {
 
 /// Renders one variant of a sound (variants differ in noise and pitch).
 pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
-    let mut rng = Rng::new(0x9E37_79B9 ^ variant.wrapping_mul(0x85EB_CA6B) ^ (sound_id(sound) << 8));
+    let mut rng =
+        Rng::new(0x9E37_79B9 ^ variant.wrapping_mul(0x85EB_CA6B) ^ (sound_id(sound) << 8));
     let pitch = 1.0 + (variant % 3) as f32 * 0.06 - 0.06;
     let secs = |s: f32| (s * RATE as f32) as usize;
     let (len, volume) = match sound {
@@ -134,16 +158,36 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             };
             match m {
                 Material::Stone => {
-                    noise_burst(b, &mut rng, 300.0, 3200.0 * dark * pitch, 0.05 * t, 0.85, 1.0);
+                    noise_burst(
+                        b,
+                        &mut rng,
+                        300.0,
+                        3200.0 * dark * pitch,
+                        0.05 * t,
+                        0.85,
+                        1.0,
+                    );
                     tone(b, 120.0 * pitch, 80.0, 0.04 * t, 0.6);
                 }
                 Material::Dirt => {
                     noise_burst(b, &mut rng, 60.0, 900.0 * dark * pitch, 0.055 * t, 0.9, 1.2);
                     tone(b, 85.0 * pitch, 60.0, 0.035 * t, 0.5);
                 }
-                Material::Sand => noise_burst(b, &mut rng, 1400.0, 7000.0 * dark, 0.06 * t, 0.55, 1.0),
-                Material::Snow => noise_burst(b, &mut rng, 700.0, 3500.0 * dark, 0.06 * t, 0.6, 0.9),
-                Material::Leaves => noise_burst(b, &mut rng, 900.0, 4500.0 * dark * pitch, 0.05 * t, 0.4, 1.1),
+                Material::Sand => {
+                    noise_burst(b, &mut rng, 1400.0, 7000.0 * dark, 0.06 * t, 0.55, 1.0)
+                }
+                Material::Snow => {
+                    noise_burst(b, &mut rng, 700.0, 3500.0 * dark, 0.06 * t, 0.6, 0.9)
+                }
+                Material::Leaves => noise_burst(
+                    b,
+                    &mut rng,
+                    900.0,
+                    4500.0 * dark * pitch,
+                    0.05 * t,
+                    0.4,
+                    1.1,
+                ),
                 Material::Wood => {
                     noise_burst(b, &mut rng, 200.0, 2000.0 * dark, 0.012 * t, 1.0, 0.9);
                     tone(b, 190.0 * pitch, 175.0 * pitch, 0.07 * t, 0.55);
@@ -153,7 +197,13 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
                     noise_burst(b, &mut rng, 2500.0, 9000.0, 0.02 * t, 0.7, 0.5);
                     for (k, f) in [1700.0, 2650.0, 3900.0, 5200.0].iter().enumerate() {
                         let detune = 1.0 + rng.signed() * 0.03;
-                        tone(b, f * pitch * detune, f * pitch * detune, (0.12 - 0.02 * k as f32) * t, 0.3 * dark);
+                        tone(
+                            b,
+                            f * pitch * detune,
+                            f * pitch * detune,
+                            (0.12 - 0.02 * k as f32) * t,
+                            0.3 * dark,
+                        );
                     }
                 }
             }
@@ -181,9 +231,18 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             // A few notes that slide, of different heights.
             let mut at = 0;
             for _ in 0..4 {
-                let (long, f) = (secs(0.05 + (rng.signed() + 1.0) * 0.03), 2600.0 + rng.signed() * 900.0);
+                let (long, f) = (
+                    secs(0.05 + (rng.signed() + 1.0) * 0.03),
+                    2600.0 + rng.signed() * 900.0,
+                );
                 let end = (at + long).min(b.len());
-                tone(&mut b[at..end], f * pitch, f * pitch * (1.0 + rng.signed() * 0.35), 0.02, 0.9);
+                tone(
+                    &mut b[at..end],
+                    f * pitch,
+                    f * pitch * (1.0 + rng.signed() * 0.35),
+                    0.02,
+                    0.9,
+                );
                 at = (end + secs(0.03)).min(b.len());
             }
         }
@@ -226,8 +285,13 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             let mut phase = 0.0f32;
             for (i, s) in b.iter_mut().enumerate() {
                 let t = i as f32 / RATE as f32;
-                let syl = if i < n / 2 { t } else { t - n as f32 / 2.0 / RATE as f32 };
-                let f = (520.0 + 380.0 * (syl * 9.0).min(1.0)) * pitch + (t * 40.0 * TAU).sin() * 25.0;
+                let syl = if i < n / 2 {
+                    t
+                } else {
+                    t - n as f32 / 2.0 / RATE as f32
+                };
+                let f =
+                    (520.0 + 380.0 * (syl * 9.0).min(1.0)) * pitch + (t * 40.0 * TAU).sin() * 25.0;
                 phase += TAU * f / RATE as f32;
                 let e = (syl / 0.015).min(1.0) * (-syl / 0.05).exp();
                 *s += (phase.sin() + 0.25 * (2.0 * phase).sin()) * e;
@@ -245,10 +309,15 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             let (mut phase, mut breath) = (0.0f32, 0.0f32);
             for (i, s) in b.iter_mut().enumerate() {
                 let k = i as f32 / n;
-                phase += TAU * (92.0 + 34.0 * (k * std::f32::consts::PI).sin()) * pitch / RATE as f32;
+                phase +=
+                    TAU * (92.0 + 34.0 * (k * std::f32::consts::PI).sin()) * pitch / RATE as f32;
                 breath += lp_k(500.0) * (rng.signed() - breath);
                 let e = (k / 0.18).min(1.0) * (1.0 - k).powf(1.4);
-                *s += (phase.sin() + 0.5 * (2.0 * phase).sin() + 0.22 * (3.0 * phase).sin() + breath * 0.8) * e;
+                *s += (phase.sin()
+                    + 0.5 * (2.0 * phase).sin()
+                    + 0.22 * (3.0 * phase).sin()
+                    + breath * 0.8)
+                    * e;
             }
         }
         Sound::Chime => {
@@ -268,7 +337,11 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
     buf.iter()
         .enumerate()
         .map(|(i, s)| {
-            let tail = if i + fade >= n { (n - i) as f32 / fade as f32 } else { 1.0 };
+            let tail = if i + fade >= n {
+                (n - i) as f32 / fade as f32
+            } else {
+                1.0
+            };
             (s / peak * volume * tail * 32767.0) as i16
         })
         .collect()

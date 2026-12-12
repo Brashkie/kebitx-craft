@@ -19,34 +19,67 @@ pub const MAX_CHAT: usize = 120;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientMsg {
     /// First message: who I am and how far I see (in chunks).
-    Hello { protocol: u16, name: String, view: u8 },
+    Hello {
+        protocol: u16,
+        name: String,
+        view: u8,
+    },
     /// Player position (feet) and look, sent ~20 times per second.
-    State { pos: [f32; 3], yaw: f32, pitch: f32 },
+    State {
+        pos: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+    },
     /// Request to set a block (break = AIR).
-    Edit { pos: [i32; 3], block: u8 },
+    Edit {
+        pos: [i32; 3],
+        block: u8,
+    },
     Bye,
     /// A chat line typed by the player.
     Chat(String),
     /// The player hit creature `mob` along `dir` (the server checks reach).
-    Hit { mob: u32, dir: [f32; 3] },
+    Hit {
+        mob: u32,
+        dir: [f32; 3],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerMsg {
-    Welcome { id: u32, seed: u32, time: f32, spawn: [f32; 3] },
-    Reject { reason: String },
+    Welcome {
+        id: u32,
+        seed: u32,
+        time: f32,
+        spawn: [f32; 3],
+    },
+    Reject {
+        reason: String,
+    },
     /// A column that differs from what the seed generates (`.kbxc` bytes).
-    Column { cx: i32, cz: i32, data: Vec<u8> },
+    Column {
+        cx: i32,
+        cz: i32,
+        data: Vec<u8>,
+    },
     /// Authoritative block changes.
     Blocks(Vec<([i32; 3], u8)>),
-    Join { id: u32, name: String },
-    Leave { id: u32 },
+    Join {
+        id: u32,
+        name: String,
+    },
+    Leave {
+        id: u32,
+    },
     /// Positions of every player: (id, feet, yaw, pitch).
     Players(Vec<(u32, [f32; 3], f32, f32)>),
     /// Time of day, and whether it rains.
     Time(f32, bool),
     /// A chat line; `from` is a player id, or 0 for the server itself.
-    Chat { from: u32, text: String },
+    Chat {
+        from: u32,
+        text: String,
+    },
     /// Creatures near this player: (id, kind, feet, yaw, flags); flag 1 = it
     /// called since the last update. Ids not listed are gone.
     Mobs(Vec<(u32, u8, [f32; 3], f32, u8)>),
@@ -54,9 +87,17 @@ pub enum ServerMsg {
     /// come in `Blocks`.
     Falls(Vec<([i32; 3], u8)>),
     /// What the server's add-ons bring, sent once after `Welcome`.
-    Content { blocks: Vec<NetBlock>, recipes: Vec<NetRecipe>, creatures: Vec<(u8, Species)>, textures: Vec<(u8, Box<[[u32; 256]; 3]>)> },
+    Content {
+        blocks: Vec<NetBlock>,
+        recipes: Vec<NetRecipe>,
+        creatures: Vec<(u8, Species)>,
+        textures: Vec<(u8, Box<[[u32; 256]; 3]>)>,
+    },
     /// Items a mod or add-on gave this player.
-    Give { block: u8, count: u16 },
+    Give {
+        block: u8,
+        count: u16,
+    },
     /// A sound for this player only (the sounds of the mod API).
     Sound(u8),
 }
@@ -185,7 +226,11 @@ impl ClientMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
         let kind = match self {
-            ClientMsg::Hello { protocol, name, view } => {
+            ClientMsg::Hello {
+                protocol,
+                name,
+                view,
+            } => {
                 w.u16(*protocol).str(name).u8(*view);
                 1
             }
@@ -213,12 +258,26 @@ impl ClientMsg {
     pub fn decode(kind: u8, payload: &[u8]) -> Option<ClientMsg> {
         let mut r = R(payload);
         let m = match kind {
-            1 => ClientMsg::Hello { protocol: r.u16()?, name: r.str()?, view: r.u8()? },
-            2 => ClientMsg::State { pos: r.vec3()?, yaw: r.f32()?, pitch: r.f32()? },
-            3 => ClientMsg::Edit { pos: r.ivec3()?, block: r.u8()? },
+            1 => ClientMsg::Hello {
+                protocol: r.u16()?,
+                name: r.str()?,
+                view: r.u8()?,
+            },
+            2 => ClientMsg::State {
+                pos: r.vec3()?,
+                yaw: r.f32()?,
+                pitch: r.f32()?,
+            },
+            3 => ClientMsg::Edit {
+                pos: r.ivec3()?,
+                block: r.u8()?,
+            },
             4 => ClientMsg::Bye,
             5 => ClientMsg::Chat(r.str()?),
-            6 => ClientMsg::Hit { mob: r.u32()?, dir: r.vec3()? },
+            6 => ClientMsg::Hit {
+                mob: r.u32()?,
+                dir: r.vec3()?,
+            },
             _ => return None,
         };
         r.end(m)
@@ -229,7 +288,12 @@ impl ServerMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
         let kind = match self {
-            ServerMsg::Welcome { id, seed, time, spawn } => {
+            ServerMsg::Welcome {
+                id,
+                seed,
+                time,
+                spawn,
+            } => {
                 w.u32(*id).u32(*seed).f32(*time).vec3(*spawn);
                 1
             }
@@ -285,10 +349,19 @@ impl ServerMsg {
                 }
                 11
             }
-            ServerMsg::Content { blocks, recipes, creatures, textures } => {
+            ServerMsg::Content {
+                blocks,
+                recipes,
+                creatures,
+                textures,
+            } => {
                 w.u32(blocks.len() as u32);
                 for b in blocks {
-                    w.u8(b.id).str(&b.name).u8(b.sounds_like).u8(b.drops.is_some() as u8).u8(b.drops.unwrap_or(0));
+                    w.u8(b.id)
+                        .str(&b.name)
+                        .u8(b.sounds_like)
+                        .u8(b.drops.is_some() as u8)
+                        .u8(b.drops.unwrap_or(0));
                     b.faces.iter().flatten().for_each(|&t| {
                         w.u32(t);
                     });
@@ -303,8 +376,23 @@ impl ServerMsg {
                 }
                 w.u32(creatures.len() as u32);
                 for (id, s) in creatures {
-                    w.u8(*id).str(&s.name).u8(s.behaviour as u8).u8(s.night as u8 | (s.glows as u8) << 1).u8(s.voice);
-                    for v in [s.half_width, s.height, s.walk, s.run, s.jump, s.knock, s.flee, s.call[0], s.call[1], s.stride] {
+                    w.u8(*id)
+                        .str(&s.name)
+                        .u8(s.behaviour as u8)
+                        .u8(s.night as u8 | (s.glows as u8) << 1)
+                        .u8(s.voice);
+                    for v in [
+                        s.half_width,
+                        s.height,
+                        s.walk,
+                        s.run,
+                        s.jump,
+                        s.knock,
+                        s.flee,
+                        s.call[0],
+                        s.call[1],
+                        s.stride,
+                    ] {
                         w.f32(v);
                     }
                     w.u8(s.lives_on.len() as u8);
@@ -313,7 +401,12 @@ impl ServerMsg {
                     });
                     w.u8(s.parts.len() as u8);
                     for p in &s.parts {
-                        w.vec3(p.at).vec3(p.size).u8(p.texture).u8(p.face.is_some() as u8).u8(p.face.unwrap_or(0)).u8(p.motion as u8);
+                        w.vec3(p.at)
+                            .vec3(p.size)
+                            .u8(p.texture)
+                            .u8(p.face.is_some() as u8)
+                            .u8(p.face.unwrap_or(0))
+                            .u8(p.motion as u8);
                     }
                 }
                 w.u32(textures.len() as u32);
@@ -340,9 +433,18 @@ impl ServerMsg {
     pub fn decode(kind: u8, payload: &[u8]) -> Option<ServerMsg> {
         let mut r = R(payload);
         let m = match kind {
-            1 => ServerMsg::Welcome { id: r.u32()?, seed: r.u32()?, time: r.f32()?, spawn: r.vec3()? },
+            1 => ServerMsg::Welcome {
+                id: r.u32()?,
+                seed: r.u32()?,
+                time: r.f32()?,
+                spawn: r.vec3()?,
+            },
             2 => ServerMsg::Reject { reason: r.str()? },
-            3 => ServerMsg::Column { cx: r.i32()?, cz: r.i32()?, data: r.bytes()? },
+            3 => ServerMsg::Column {
+                cx: r.i32()?,
+                cz: r.i32()?,
+                data: r.bytes()?,
+            },
             4 | 11 => {
                 let n = r.u32()? as usize;
                 // Each entry is 13 bytes: refuse counts the payload cannot hold.
@@ -353,9 +455,16 @@ impl ServerMsg {
                 for _ in 0..n {
                     v.push((r.ivec3()?, r.u8()?));
                 }
-                if kind == 4 { ServerMsg::Blocks(v) } else { ServerMsg::Falls(v) }
+                if kind == 4 {
+                    ServerMsg::Blocks(v)
+                } else {
+                    ServerMsg::Falls(v)
+                }
             }
-            5 => ServerMsg::Join { id: r.u32()?, name: r.str()? },
+            5 => ServerMsg::Join {
+                id: r.u32()?,
+                name: r.str()?,
+            },
             6 => ServerMsg::Leave { id: r.u32()? },
             7 => {
                 let n = r.u32()? as usize;
@@ -369,7 +478,10 @@ impl ServerMsg {
                 ServerMsg::Players(v)
             }
             8 => ServerMsg::Time(r.f32()?, r.u8()? != 0),
-            9 => ServerMsg::Chat { from: r.u32()?, text: r.str()? },
+            9 => ServerMsg::Chat {
+                from: r.u32()?,
+                text: r.str()?,
+            },
             10 => {
                 let n = r.u32()? as usize;
                 // Each entry is 22 bytes: refuse counts the payload cannot hold.
@@ -389,12 +501,19 @@ impl ServerMsg {
                 }
                 let mut blocks = Vec::with_capacity(n);
                 for _ in 0..n {
-                    let (id, name, sounds_like, has, drops) = (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
+                    let (id, name, sounds_like, has, drops) =
+                        (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
                     let mut faces = Box::new([[0u32; 256]; 3]);
                     for t in faces.iter_mut().flatten() {
                         *t = r.u32()?;
                     }
-                    blocks.push(NetBlock { id, name, sounds_like, drops: (has != 0).then_some(drops), faces });
+                    blocks.push(NetBlock {
+                        id,
+                        name,
+                        sounds_like,
+                        drops: (has != 0).then_some(drops),
+                        faces,
+                    });
                 }
                 let n = r.u32()? as usize;
                 if n > MAX_CONTENT {
@@ -403,7 +522,9 @@ impl ServerMsg {
                 let mut recipes = Vec::with_capacity(n);
                 for _ in 0..n {
                     let k = r.u8()?;
-                    let inputs = (0..k).map(|_| Some((r.u8()?, r.u16()?))).collect::<Option<Vec<_>>>()?;
+                    let inputs = (0..k)
+                        .map(|_| Some((r.u8()?, r.u16()?)))
+                        .collect::<Option<Vec<_>>>()?;
                     recipes.push((inputs, (r.u8()?, r.u16()?)));
                 }
                 let n = r.u32()? as usize;
@@ -412,7 +533,8 @@ impl ServerMsg {
                 }
                 let mut creatures = Vec::with_capacity(n);
                 for _ in 0..n {
-                    let (id, name, behaviour, flags, voice) = (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
+                    let (id, name, behaviour, flags, voice) =
+                        (r.u8()?, r.str()?, r.u8()?, r.u8()?, r.u8()?);
                     let mut v = [0f32; 10];
                     for x in &mut v {
                         *x = r.f32()?;
@@ -420,14 +542,18 @@ impl ServerMsg {
                     let lives_on = (0..r.u8()?).map(|_| r.u8()).collect::<Option<Vec<_>>>()?;
                     let parts = (0..r.u8()?)
                         .map(|_| {
-                            let (at, size, texture, has, face) = (r.vec3()?, r.vec3()?, r.u8()?, r.u8()?, r.u8()?);
-                            Some(Part { at, size, texture, face: (has != 0).then_some(face), motion: *Motion::ALL.get(r.u8()? as usize)? })
+                            let (at, size, texture, has, face) =
+                                (r.vec3()?, r.vec3()?, r.u8()?, r.u8()?, r.u8()?);
+                            Some(Part {
+                                at,
+                                size,
+                                texture,
+                                face: (has != 0).then_some(face),
+                                motion: *Motion::ALL.get(r.u8()? as usize)?,
+                            })
                         })
                         .collect::<Option<Vec<_>>>()?;
-                    let [half_width, height, walk, run, jump, knock, flee, c0, c1, stride] = v;
-                    creatures.push((id, Species {
-                        name,
-                        behaviour: *Behaviour::ALL.get(behaviour as usize)?,
+                    let [
                         half_width,
                         height,
                         walk,
@@ -435,14 +561,31 @@ impl ServerMsg {
                         jump,
                         knock,
                         flee,
-                        call: [c0, c1],
+                        c0,
+                        c1,
                         stride,
-                        lives_on,
-                        night: flags & 1 != 0,
-                        glows: flags & 2 != 0,
-                        voice,
-                        parts,
-                    }));
+                    ] = v;
+                    creatures.push((
+                        id,
+                        Species {
+                            name,
+                            behaviour: *Behaviour::ALL.get(behaviour as usize)?,
+                            half_width,
+                            height,
+                            walk,
+                            run,
+                            jump,
+                            knock,
+                            flee,
+                            call: [c0, c1],
+                            stride,
+                            lives_on,
+                            night: flags & 1 != 0,
+                            glows: flags & 2 != 0,
+                            voice,
+                            parts,
+                        },
+                    ));
                 }
                 let n = r.u32()? as usize;
                 if n > MAX_CONTENT {
@@ -457,9 +600,17 @@ impl ServerMsg {
                     }
                     textures.push((id, faces));
                 }
-                ServerMsg::Content { blocks, recipes, creatures, textures }
+                ServerMsg::Content {
+                    blocks,
+                    recipes,
+                    creatures,
+                    textures,
+                }
             }
-            13 => ServerMsg::Give { block: r.u8()?, count: r.u16()? },
+            13 => ServerMsg::Give {
+                block: r.u8()?,
+                count: r.u16()?,
+            },
             14 => ServerMsg::Sound(r.u8()?),
             _ => return None,
         };
@@ -493,7 +644,10 @@ pub fn split_frames(buf: &mut Vec<u8>) -> Result<Vec<(u8, Vec<u8>)>, ()> {
 
 /// A player name: 1..=16 chars of letters, digits, `_` or `-`.
 pub fn valid_name(name: &str) -> bool {
-    (1..=MAX_NAME).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    (1..=MAX_NAME).contains(&name.chars().count())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Cleans a chat line: control characters removed, surrounding spaces
@@ -525,42 +679,99 @@ mod tests {
 
     #[test]
     fn every_message_roundtrips() {
-        roundtrip_client(ClientMsg::Hello { protocol: PROTOCOL, name: "Brashkie".into(), view: 8 });
-        roundtrip_client(ClientMsg::State { pos: [1.5, 70.0, -3.25], yaw: 1.0, pitch: -0.5 });
-        roundtrip_client(ClientMsg::Edit { pos: [-100, 64, 7], block: 13 });
+        roundtrip_client(ClientMsg::Hello {
+            protocol: PROTOCOL,
+            name: "Brashkie".into(),
+            view: 8,
+        });
+        roundtrip_client(ClientMsg::State {
+            pos: [1.5, 70.0, -3.25],
+            yaw: 1.0,
+            pitch: -0.5,
+        });
+        roundtrip_client(ClientMsg::Edit {
+            pos: [-100, 64, 7],
+            block: 13,
+        });
         roundtrip_client(ClientMsg::Bye);
         roundtrip_client(ClientMsg::Chat("¡Hola, señor!".into()));
-        roundtrip_client(ClientMsg::Hit { mob: 7, dir: [0.0, -0.5, 0.8] });
-        roundtrip_server(ServerMsg::Welcome { id: 3, seed: 1337, time: 0.25, spawn: [8.5, 70.0, 8.5] });
-        roundtrip_server(ServerMsg::Reject { reason: "nombre en uso".into() });
-        roundtrip_server(ServerMsg::Column { cx: -2, cz: 5, data: vec![1, 2, 3, 250] });
+        roundtrip_client(ClientMsg::Hit {
+            mob: 7,
+            dir: [0.0, -0.5, 0.8],
+        });
+        roundtrip_server(ServerMsg::Welcome {
+            id: 3,
+            seed: 1337,
+            time: 0.25,
+            spawn: [8.5, 70.0, 8.5],
+        });
+        roundtrip_server(ServerMsg::Reject {
+            reason: "nombre en uso".into(),
+        });
+        roundtrip_server(ServerMsg::Column {
+            cx: -2,
+            cz: 5,
+            data: vec![1, 2, 3, 250],
+        });
         roundtrip_server(ServerMsg::Blocks(vec![([1, 2, 3], 4), ([-5, 100, 9], 0)]));
-        roundtrip_server(ServerMsg::Join { id: 9, name: "Ana".into() });
+        roundtrip_server(ServerMsg::Join {
+            id: 9,
+            name: "Ana".into(),
+        });
         roundtrip_server(ServerMsg::Leave { id: 9 });
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));
         roundtrip_server(ServerMsg::Time(0.75, true));
-        roundtrip_server(ServerMsg::Chat { from: 3, text: "buen día".into() });
-        let faces = Box::new(std::array::from_fn(|f| std::array::from_fn(|i| (f * 256 + i) as u32 * 7919)));
+        roundtrip_server(ServerMsg::Chat {
+            from: 3,
+            text: "buen día".into(),
+        });
+        let faces = Box::new(std::array::from_fn(|f| {
+            std::array::from_fn(|i| (f * 256 + i) as u32 * 7919)
+        }));
         roundtrip_server(ServerMsg::Content {
-            blocks: vec![NetBlock { id: 64, name: "rubí".into(), sounds_like: 1, drops: None, faces }],
+            blocks: vec![NetBlock {
+                id: 64,
+                name: "rubí".into(),
+                sounds_like: 1,
+                drops: None,
+                faces,
+            }],
             recipes: vec![(vec![(4, 2), (64, 1)], (65, 3))],
             creatures: vec![(4, {
                 let mut s = kbx_life::species::get(1).unwrap().clone();
-                s.parts.push(Part { at: [0.1, 0.5, -0.2], size: [0.3, 0.4, 0.5], texture: 230, face: Some(231), motion: Motion::Tail });
+                s.parts.push(Part {
+                    at: [0.1, 0.5, -0.2],
+                    size: [0.3, 0.4, 0.5],
+                    texture: 230,
+                    face: Some(231),
+                    motion: Motion::Tail,
+                });
                 s
             })],
             textures: vec![(230, Box::new([[7; 256]; 3]))],
         });
-        roundtrip_server(ServerMsg::Give { block: 64, count: 9 });
+        roundtrip_server(ServerMsg::Give {
+            block: 64,
+            count: 9,
+        });
         roundtrip_server(ServerMsg::Sound(3));
         roundtrip_server(ServerMsg::Falls(vec![([1, -2, 3], 4)]));
-        roundtrip_server(ServerMsg::Mobs(vec![(1, 0, [1.5, 70.0, -3.5], 0.5, 1), (2, 3, [0.0, 64.0, 9.0], -2.0, 0)]));
+        roundtrip_server(ServerMsg::Mobs(vec![
+            (1, 0, [1.5, 70.0, -3.5], 0.5, 1),
+            (2, 3, [0.0, 64.0, 9.0], -2.0, 0),
+        ]));
     }
 
     #[test]
     fn partial_and_multiple_frames() {
         let mut stream = ClientMsg::Bye.encode();
-        stream.extend(ClientMsg::Edit { pos: [1, 2, 3], block: 5 }.encode());
+        stream.extend(
+            ClientMsg::Edit {
+                pos: [1, 2, 3],
+                block: 5,
+            }
+            .encode(),
+        );
         let tail = stream.split_off(stream.len() - 3);
         let mut buf = stream;
         let first = split_frames(&mut buf).unwrap();
@@ -608,6 +819,9 @@ mod tests {
         assert_eq!(clean_chat(" \t\r\n "), None);
         let long = "x".repeat(500);
         assert_eq!(clean_chat(&long).unwrap().chars().count(), MAX_CHAT);
-        assert_eq!(clean_chat(&"ñ".repeat(200)).unwrap().chars().count(), MAX_CHAT);
+        assert_eq!(
+            clean_chat(&"ñ".repeat(200)).unwrap().chars().count(),
+            MAX_CHAT
+        );
     }
 }

@@ -16,8 +16,8 @@ pub const LW: usize = RW / 2;
 /// Grid height in cells.
 pub const LH: usize = CHUNK_H / 2;
 
-/// Ids the Zig kernel needs, taken from the block registry.
-const ZIG_IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
+/// Ids the kernel needs, taken from the block registry.
+const IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
     water: WATER,
     flow_lo: crate::block::FLOW_1,
     flow_hi: crate::block::FLOW_7,
@@ -29,17 +29,25 @@ const ZIG_IDS: kbx_native::lod::LodIds = kbx_native::lod::LodIds {
     leaf_hi: crate::block::OTHER_LEAVES.end - 1,
 };
 
-// The Zig kernel assumes: water = WATER or FLOW_1..=FLOW_7, and the blocks
+// The kernel assumes: water = WATER or FLOW_1..=FLOW_7, and the blocks
 // light can be in are exactly air, water, glass, clear add-on blocks and leaves. If the block
 // rules change, this stops the build instead of silently diverging.
 const _: () = {
     let mut i = 0;
     while i < 256 {
         let b = i as u8;
-        let water = b == WATER || (b >= ZIG_IDS.flow_lo && b <= ZIG_IDS.flow_hi);
-        let open = b == AIR || water || b == ZIG_IDS.glass || (b >= ZIG_IDS.clear_lo && b <= ZIG_IDS.clear_hi) || b == ZIG_IDS.leaves || (b >= ZIG_IDS.leaf_lo && b <= ZIG_IDS.leaf_hi);
-        assert!(water == is_water(b), "water rule changed: update zig/lod.zig");
-        assert!(open == (KIND[i] != kbx_native::light::OPAQUE), "opacity rule changed: update zig/lod.zig");
+        let water = b == WATER || (b >= IDS.flow_lo && b <= IDS.flow_hi);
+        let open = b == AIR
+            || water
+            || b == IDS.glass
+            || (b >= IDS.clear_lo && b <= IDS.clear_hi)
+            || b == IDS.leaves
+            || (b >= IDS.leaf_lo && b <= IDS.leaf_hi);
+        assert!(water == is_water(b), "water rule changed: update asm/lod.S");
+        assert!(
+            open == (KIND[i] != kbx_native::light::OPAQUE),
+            "opacity rule changed: update asm/lod.S"
+        );
         i += 1;
     }
 };
@@ -62,7 +70,12 @@ impl Default for LodGrid {
 impl LodGrid {
     pub fn new() -> LodGrid {
         let n = LW * LW * LH;
-        LodGrid { blocks: vec![AIR; n], cover: vec![AIR; n], sky: vec![0; n], blk: vec![0; n] }
+        LodGrid {
+            blocks: vec![AIR; n],
+            cover: vec![AIR; n],
+            sky: vec![0; n],
+            blk: vec![0; n],
+        }
     }
 
     #[inline]
@@ -70,19 +83,24 @@ impl LodGrid {
         (y * LW + z) * LW + x
     }
 
-    /// Downsamples a region whose light has already been computed.
+    /// Downsamples a region whose light has already been computed: only the
+    /// cells the mesher reads (the centre column and a 1-cell border).
     ///
-    /// Zig kernel (`kbx_native/zig/lod.zig`), 24 cells per step with
-    /// @Vector: it beat the Rust version x10.6 with identical meshes, so the
-    /// Rust version was removed.
+    /// ASM kernel (`kbx_native/asm/lod.S`), round 27 winner: x1.11 over Zig,
+    /// which was removed with C, Rust and Fortran.
     pub fn build(&mut self, r: &Region) {
         let (sky, blk) = r.light_arrays();
         kbx_native::lod::build(
             &r.blocks,
             sky,
             blk,
-            [&mut self.blocks, &mut self.cover, &mut self.sky, &mut self.blk],
-            &ZIG_IDS,
+            [
+                &mut self.blocks,
+                &mut self.cover,
+                &mut self.sky,
+                &mut self.blk,
+            ],
+            &IDS,
         );
     }
 }

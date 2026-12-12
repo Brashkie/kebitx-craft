@@ -20,14 +20,14 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use kbx_jobs::{JobPool, SyncPtr};
 use kbx_math::Vec3;
-use kbx_voxel::Quad;
 use kbx_native::geom::{GLOW, GeomCtx, Tri, Vert};
+use kbx_voxel::Quad;
 use kbx_voxel::mesh::FACE_NORMALS;
 
 use crate::cull::{BoxRect, HiddenSet};
-use crate::vivid::{Vivid, tag_of};
 use crate::span::{Attr, LightColors, Shading, span_blend, span_scalar};
 use crate::texture::{Slot, TEX_STRIDE, Textures};
+use crate::vivid::{Vivid, tag_of};
 
 pub(crate) const NEAR: f32 = 0.05;
 /// Screen bands per thread (measured: 3 balances best on 12 threads).
@@ -188,7 +188,12 @@ impl View {
         };
         let ([x0, x1], [y0, y1]) = (span(x), span(y));
         // (Rows go down.)
-        let b = [self.cx + x0 * self.fpx, self.cx + x1 * self.fpx, self.cy - y1 * self.fpx, self.cy - y0 * self.fpx];
+        let b = [
+            self.cx + x0 * self.fpx,
+            self.cx + x1 * self.fpx,
+            self.cy - y1 * self.fpx,
+            self.cy - y0 * self.fpx,
+        ];
         (b[0] < self.w && b[1] > 0.0 && b[2] < self.h && b[3] > 0.0).then_some(b)
     }
 
@@ -241,7 +246,10 @@ impl TaskOut {
     /// Records every band each triangle touches, so a band only visits its
     /// own triangles.
     fn bin(&mut self, band_h: usize) {
-        for (tris, bins) in [(&self.tris, &mut self.bins), (&self.water, &mut self.water_bins)] {
+        for (tris, bins) in [
+            (&self.tris, &mut self.bins),
+            (&self.water, &mut self.water_bins),
+        ] {
             for (i, tri) in tris.iter().enumerate() {
                 for b in tri.y0 as usize / band_h..=tri.y1 as usize / band_h {
                     bins[b].push(i as u32);
@@ -345,7 +353,11 @@ impl Renderer {
             sky_horizon: 0xA8C8EC,
             fog_start: 60.0,
             fog_end: 100.0,
-            light: LightColors { sun: [225, 195, 145], sky: [50, 70, 110], lamp: [256, 168, 86] },
+            light: LightColors {
+                sun: [225, 195, 145],
+                sky: [50, 70, 110],
+                lamp: [256, 168, 86],
+            },
             face_shade: DEFAULT_FACE_SHADE,
             clouds: None,
             grading: true,
@@ -412,7 +424,10 @@ impl Renderer {
         if z <= 0.01 {
             return None;
         }
-        Some((v.cx + dir.dot(v.r) * v.fpx / z, v.cy - dir.dot(v.u) * v.fpx / z))
+        Some((
+            v.cx + dir.dot(v.r) * v.fpx / z,
+            v.cy - dir.dot(v.u) * v.fpx / z,
+        ))
     }
 
     /// Projects a world point to the screen (None if behind the camera).
@@ -427,7 +442,9 @@ impl Renderer {
 
     /// Draws a disc on sky pixels only (sun, moon), with a soft edge.
     pub fn draw_sky_disc(&mut self, cam: &Camera, dir: Vec3, radius: f32, color: u32) {
-        let Some((sx, sy)) = self.project_dir(cam, dir) else { return };
+        let Some((sx, sy)) = self.project_dir(cam, dir) else {
+            return;
+        };
         let r_out = radius + 1.5;
         let x0 = (sx - r_out).floor().max(0.0) as usize;
         let x1 = (sx + r_out).ceil().min(self.width as f32 - 1.0);
@@ -454,7 +471,10 @@ impl Renderer {
     /// Whether a light may light anything in the image, or in the one that
     /// water mirrors.
     pub fn light_matters(&self, cam: &Camera, l: &crate::vivid::PointLight) -> bool {
-        self.wet || View::new(cam, self.width, self.height).ball(l.pos, l.radius).is_some()
+        self.wet
+            || View::new(cam, self.width, self.height)
+                .ball(l.pos, l.radius)
+                .is_some()
     }
 
     /// Whether `render_mirror` would draw anything: there is water in sight.
@@ -465,15 +485,30 @@ impl Renderer {
     /// Vivid mode, before `render`: draws what the water of the view will
     /// mirror, whether it is on the screen or not. `near`: every item around
     /// the camera, seen or not, the nearest first.
-    pub fn render_mirror(&mut self, cam: &Camera, near: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
+    pub fn render_mirror(
+        &mut self,
+        cam: &Camera,
+        near: &[DrawItem],
+        free: &[FreeQuad],
+        textures: &Textures,
+        pool: &JobPool,
+    ) {
         self.mirrored = false;
         if !self.wants_mirror() {
             return;
         }
         let view = View::new(cam, self.width, self.height);
-        let Some(plane) = crate::vivid::mirror_height(near.iter().filter(|it| view.aabb_visible(it.min, it.max)), cam.pos) else { return };
+        let Some(plane) = crate::vivid::mirror_height(
+            near.iter().filter(|it| view.aabb_visible(it.min, it.max)),
+            cam.pos,
+        ) else {
+            return;
+        };
         // Half the pixels each way: waves blur it anyway.
-        let size = ((self.width / MIRROR_SCALE).next_multiple_of(8), (self.height / MIRROR_SCALE).max(2));
+        let size = (
+            (self.width / MIRROR_SCALE).next_multiple_of(8),
+            (self.height / MIRROR_SCALE).max(2),
+        );
         let (mut m, _) = match self.mirror.take() {
             Some(m) if (m.0.width, m.0.height) == size => m,
             _ => (Box::new(Renderer::new(size.0, size.1)), 0.0),
@@ -485,7 +520,18 @@ impl Renderer {
         v.cast_moving(free);
         v.lend(w);
         let under = Vec3::new(cam.pos.x, 2.0 * plane - cam.pos.y, cam.pos.z);
-        m.render(&Camera { pos: under, yaw: cam.yaw, pitch: -cam.pitch, fov_y: cam.fov_y }, near, free, textures, pool);
+        m.render(
+            &Camera {
+                pos: under,
+                yaw: cam.yaw,
+                pitch: -cam.pitch,
+                fov_y: cam.fov_y,
+            },
+            near,
+            free,
+            textures,
+            pool,
+        );
         self.vivid.as_mut().unwrap().lend(m.vivid.as_mut().unwrap());
         // `lend` copies the moment too: both have the same one.
         self.mirror = Some((m, plane));
@@ -494,7 +540,14 @@ impl Renderer {
 
     /// Draws rain or snow over the finished image, behind what is nearer.
     /// `q` says which and how; the camera and the screen are filled in here.
-    pub fn draw_fall(&mut self, cam: &Camera, q: &kbx_native::fall::Fall, top: &[f32], seed: &[f32], pool: &JobPool) {
+    pub fn draw_fall(
+        &mut self,
+        cam: &Camera,
+        q: &kbx_native::fall::Fall,
+        top: &[f32],
+        seed: &[f32],
+        pool: &JobPool,
+    ) {
         let v = View::new(cam, self.width, self.height);
         let xyz = |v: Vec3| [v.x, v.y, v.z];
         let q = kbx_native::fall::Fall {
@@ -511,10 +564,17 @@ impl Renderer {
         // Every band places all the drops (cheap) and draws its part.
         let bands = pool.threads();
         let rows = self.height.div_ceil(bands);
-        let (color, depth) = (SyncPtr(self.color.as_mut_ptr()), SyncPtr(self.depth.as_mut_ptr()));
+        let (color, depth) = (
+            SyncPtr(self.color.as_mut_ptr()),
+            SyncPtr(self.depth.as_mut_ptr()),
+        );
         let h = self.height;
         pool.run(bands, |b| {
-            let part = kbx_native::fall::Fall { y0: (b * rows).min(h) as i32, y1: ((b + 1) * rows).min(h) as i32, ..q.clone() };
+            let part = kbx_native::fall::Fall {
+                y0: (b * rows).min(h) as i32,
+                y1: ((b + 1) * rows).min(h) as i32,
+                ..q.clone()
+            };
             // SAFETY: the buffers have the size of the image; bands cover
             // disjoint rows.
             unsafe { kbx_native::fall::draw(&part, top, color.get(), depth.get(), seed) };
@@ -523,22 +583,43 @@ impl Renderer {
 
     /// Draws `items`. Pass them sorted near to far: the order is preserved
     /// through the pipeline, so the depth test rejects hidden pixels early.
-    pub fn render(&mut self, cam: &Camera, items: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
+    pub fn render(
+        &mut self,
+        cam: &Camera,
+        items: &[DrawItem],
+        free: &[FreeQuad],
+        textures: &Textures,
+        pool: &JobPool,
+    ) {
         let mut view = View::new(cam, self.width, self.height);
         view.clip = self.clip.unwrap_or(f32::NEG_INFINITY);
         let lighting = Lighting {
-            mip_scale: if self.mipmaps { 16.0 / view.fpx * MIP_BIAS } else { 0.0 },
+            mip_scale: if self.mipmaps {
+                16.0 / view.fpx * MIP_BIAS
+            } else {
+                0.0
+            },
             // Vivid mode lights each pixel later: here, which face it is.
-            face_shade: if self.vivid_on() { [0, 1, 2, 3, 4, 5] } else { self.face_shade },
+            face_shade: if self.vivid_on() {
+                [0, 1, 2, 3, 4, 5]
+            } else {
+                self.face_shade
+            },
             vivid: self.vivid_on(),
         };
         self.update_sky_rows(&view);
 
         // 1. Frustum culling.
-        let visible: Vec<&DrawItem> = items.iter().filter(|it| view.aabb_visible(it.min, it.max)).collect();
+        let visible: Vec<&DrawItem> = items
+            .iter()
+            .filter(|it| view.aabb_visible(it.min, it.max))
+            .collect();
 
         // 2. Screen bands: whole rows of 8x8 depth tiles.
-        let band_h = self.height.div_ceil(pool.threads() * BANDS_PER_THREAD).next_multiple_of(TILE);
+        let band_h = self
+            .height
+            .div_ceil(pool.threads() * BANDS_PER_THREAD)
+            .next_multiple_of(TILE);
         let bands = self.height.div_ceil(band_h);
         let tiles_x = self.width.div_ceil(TILE);
         let tasks = pool.threads() * 4;
@@ -553,13 +634,24 @@ impl Renderer {
         let total_quads: usize = visible.iter().map(|it| it.quads.len()).sum();
         // What was hidden in the last frame most likely still is: those items
         // wait until the rest is drawn (see `cull`).
-        let (now, later): (Vec<&DrawItem>, Vec<&DrawItem>) =
-            if self.simd { visible.iter().partition(|it| !self.hidden.contains(it.origin)) } else { (visible.clone(), Vec::new()) };
+        let (now, later): (Vec<&DrawItem>, Vec<&DrawItem>) = if self.simd {
+            visible
+                .iter()
+                .partition(|it| !self.hidden.contains(it.origin))
+        } else {
+            (visible.clone(), Vec::new())
+        };
         let mut rects: Vec<BoxRect> = Vec::new();
         #[cfg(target_arch = "x86_64")]
         if self.simd {
             // SAFETY: `simd` is only true when AVX2 was detected.
-            unsafe { crate::cull::box_rects(&view, now.iter().chain(&later).map(|it| (it.min, it.max)), &mut rects) };
+            unsafe {
+                crate::cull::box_rects(
+                    &view,
+                    now.iter().chain(&later).map(|it| (it.min, it.max)),
+                    &mut rects,
+                )
+            };
         }
         let seen: Vec<AtomicBool> = rects.iter().map(|_| AtomicBool::new(false)).collect();
         let redo: Vec<AtomicBool> = (0..bands).map(|_| AtomicBool::new(false)).collect();
@@ -576,7 +668,16 @@ impl Renderer {
         });
         let mirror = self.mirror.as_ref().filter(|_| mirrored).map(|(m, plane)| {
             let under = Vec3::new(cam.pos.x, 2.0 * plane - cam.pos.y, cam.pos.z);
-            let v = View::new(&Camera { pos: under, yaw: cam.yaw, pitch: -cam.pitch, fov_y: cam.fov_y }, m.width, m.height);
+            let v = View::new(
+                &Camera {
+                    pos: under,
+                    yaw: cam.yaw,
+                    pitch: -cam.pitch,
+                    fov_y: cam.fov_y,
+                },
+                m.width,
+                m.height,
+            );
             crate::vivid::mirror_of(&v, plane - cam.pos.y, &m.color)
         });
         let Renderer {
@@ -605,11 +706,20 @@ impl Renderer {
         let (width, height, simd, light, grading) = (*width, *height, *simd, *light, *grading);
         let (clouds, lut, vig_x, vig_y, row_sky) = (&*clouds, &*lut, &*vig_x, &*vig_y, &*row_sky);
         let (lists, view, lighting) = (&*lists, &view, &lighting);
-        let fog = Fog { start: *fog_start, scale: 256.0 / (*fog_end - *fog_start).max(1.0), color: *sky_horizon };
+        let fog = Fog {
+            start: *fog_start,
+            scale: 256.0 / (*fog_end - *fog_start).max(1.0),
+            color: *sky_horizon,
+        };
         let (cptr, dptr) = (SyncPtr(color.as_mut_ptr()), SyncPtr(depth.as_mut_ptr()));
-        let (tmin, tdirty) = (SyncPtr(tile_min.as_mut_ptr()), SyncPtr(tile_dirty.as_mut_ptr()));
+        let (tmin, tdirty) = (
+            SyncPtr(tile_min.as_mut_ptr()),
+            SyncPtr(tile_dirty.as_mut_ptr()),
+        );
 
-        let vivid = frame.as_ref().map(|f| (f, vivid_state.as_mut().unwrap().buffers()));
+        let vivid = frame
+            .as_ref()
+            .map(|f| (f, vivid_state.as_mut().unwrap().buffers()));
 
         // Transforms and bins a run of items. Each task takes a contiguous
         // run with about the same number of quads: list order == item order.
@@ -635,7 +745,15 @@ impl Renderer {
                 }
                 for item in &items[bounds[t]..bounds[t + 1]] {
                     let origin = [item.origin.x, item.origin.y, item.origin.z];
-                    setup_batch(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
+                    setup_batch(
+                        view,
+                        lighting,
+                        item.quads,
+                        origin,
+                        item.scale,
+                        &mut out.tris,
+                        &mut out.water,
+                    );
                 }
                 if reflection {
                     out.water.clear();
@@ -646,14 +764,23 @@ impl Renderer {
         // Draws one pass, band by band: the second only touches the bands the
         // first left open.
         let raster = |pass: usize, bands: &[usize]| {
-            let done: Vec<_> = lists[..=pass].iter().map(|l| l.iter().map(|m| m.lock().unwrap()).collect::<Vec<_>>()).collect();
-            let done: Vec<Vec<&TaskOut>> = done.iter().map(|l| l.iter().map(|g| &**g).collect()).collect();
+            let done: Vec<_> = lists[..=pass]
+                .iter()
+                .map(|l| l.iter().map(|m| m.lock().unwrap()).collect::<Vec<_>>())
+                .collect();
+            let done: Vec<Vec<&TaskOut>> = done
+                .iter()
+                .map(|l| l.iter().map(|g| &**g).collect())
+                .collect();
             pool.run(bands.len(), |i| {
                 let b = bands[i];
                 let y_lo = b * band_h;
                 let y_hi = (y_lo + band_h).min(height);
                 let len = (y_hi - y_lo) * width;
-                let (tile0, tiles) = (y_lo / TILE * tiles_x, (y_hi - y_lo).div_ceil(TILE) * tiles_x);
+                let (tile0, tiles) = (
+                    y_lo / TILE * tiles_x,
+                    (y_hi - y_lo).div_ceil(TILE) * tiles_x,
+                );
                 // SAFETY: bands cover disjoint row ranges of the buffers,
                 // and whole rows of tiles.
                 let (color, depth, tile_min, tile_dirty) = unsafe {
@@ -689,9 +816,15 @@ impl Renderer {
                         lamp: light.lamp,
                         tile_min: tile_min.as_mut_ptr(),
                         tile_dirty: tile_dirty.as_mut_ptr(),
-                        mat: vivid.map_or(std::ptr::null_mut(), |(_, v)| v.mat.get().wrapping_add(y_lo * width)),
-                        water: vivid.map_or(std::ptr::null_mut(), |(_, v)| v.water.get().wrapping_add(y_lo * width)),
-                        water_mat: vivid.map_or(std::ptr::null_mut(), |(_, v)| v.water_mat.get().wrapping_add(y_lo * width)),
+                        mat: vivid.map_or(std::ptr::null_mut(), |(_, v)| {
+                            v.mat.get().wrapping_add(y_lo * width)
+                        }),
+                        water: vivid.map_or(std::ptr::null_mut(), |(_, v)| {
+                            v.water.get().wrapping_add(y_lo * width)
+                        }),
+                        water_mat: vivid.map_or(std::ptr::null_mut(), |(_, v)| {
+                            v.water_mat.get().wrapping_add(y_lo * width)
+                        }),
                     };
                     if let (Some((_, v)), 0) = (vivid, pass) {
                         // SAFETY: this band's rows.
@@ -703,9 +836,17 @@ impl Renderer {
                     unsafe {
                         for out in &done[pass] {
                             if vivid.is_some() {
-                                crate::band::draw::<{ crate::band::SURFACE }>(&band, &out.tris, &out.bins[b]);
+                                crate::band::draw::<{ crate::band::SURFACE }>(
+                                    &band,
+                                    &out.tris,
+                                    &out.bins[b],
+                                );
                             } else {
-                                crate::band::draw::<{ crate::band::OPAQUE }>(&band, &out.tris, &out.bins[b]);
+                                crate::band::draw::<{ crate::band::OPAQUE }>(
+                                    &band,
+                                    &out.tris,
+                                    &out.bins[b],
+                                );
                             }
                         }
                         if pass == 0 {
@@ -715,7 +856,10 @@ impl Renderer {
                             let mut open = false;
                             for (i, r) in rects.iter().enumerate() {
                                 let postponed = i >= now.len();
-                                if r.ty0 > *rows.end() || r.ty1 < *rows.start() || (!postponed && seen[i].load(Relaxed)) {
+                                if r.ty0 > *rows.end()
+                                    || r.ty1 < *rows.start()
+                                    || (!postponed && seen[i].load(Relaxed))
+                                {
                                     continue;
                                 }
                                 if !crate::band::hidden(&band, r) {
@@ -731,9 +875,17 @@ impl Renderer {
                         // Translucent water over the finished opaque image.
                         for out in done.iter().flatten() {
                             if vivid.is_some() {
-                                crate::band::draw::<{ crate::band::WATER_SURFACE }>(&band, &out.water, &out.water_bins[b]);
+                                crate::band::draw::<{ crate::band::WATER_SURFACE }>(
+                                    &band,
+                                    &out.water,
+                                    &out.water_bins[b],
+                                );
                             } else {
-                                crate::band::draw::<{ crate::band::WATER }>(&band, &out.water, &out.water_bins[b]);
+                                crate::band::draw::<{ crate::band::WATER }>(
+                                    &band,
+                                    &out.water,
+                                    &out.water_bins[b],
+                                );
                             }
                         }
                         if let Some((f, v)) = vivid {
@@ -746,14 +898,36 @@ impl Renderer {
                         for &i in &out.bins[b] {
                             let t = &out.tris[i as usize];
                             let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                            raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Opaque);
+                            raster_tri(
+                                t,
+                                y_lo,
+                                y_hi,
+                                width,
+                                color,
+                                depth,
+                                tex,
+                                &fog,
+                                &light,
+                                Mode::Opaque,
+                            );
                         }
                     }
                     for out in done.iter().flatten() {
                         for &i in &out.water_bins[b] {
                             let t = &out.water[i as usize];
                             let tex = &textures.data[t.tex as usize * TEX_STRIDE..][..TEX_STRIDE];
-                            raster_tri(t, y_lo, y_hi, width, color, depth, tex, &fog, &light, Mode::Blend);
+                            raster_tri(
+                                t,
+                                y_lo,
+                                y_hi,
+                                width,
+                                color,
+                                depth,
+                                tex,
+                                &fog,
+                                &light,
+                                Mode::Blend,
+                            );
                         }
                     }
                 }
@@ -773,7 +947,9 @@ impl Renderer {
             *ms += t.elapsed().as_secs_f32() * 1000.0;
         };
         timed(&mut geometry_ms, &|| geometry(0, &now, free));
-        timed(&mut raster_ms, &|| raster(0, &(0..bands).collect::<Vec<_>>()));
+        timed(&mut raster_ms, &|| {
+            raster(0, &(0..bands).collect::<Vec<_>>())
+        });
         if simd {
             let mut late: Vec<&DrawItem> = Vec::new();
             for (i, it) in now.iter().chain(&later).enumerate() {
@@ -789,14 +965,24 @@ impl Renderer {
             (skipped, wrong) = (later.len() - late.len(), late.len());
             if !late.is_empty() {
                 timed(&mut geometry_ms, &|| geometry(1, &late, &[]));
-                timed(&mut raster_ms, &|| raster(1, &(0..bands).filter(|&b| redo[b].load(Relaxed)).collect::<Vec<_>>()));
+                timed(&mut raster_ms, &|| {
+                    raster(
+                        1,
+                        &(0..bands)
+                            .filter(|&b| redo[b].load(Relaxed))
+                            .collect::<Vec<_>>(),
+                    )
+                });
             }
         }
 
         // Vivid mode: water needs the whole lit image, and the glow the water.
         let surface = std::sync::atomic::AtomicU32::new(0);
         if let Some((f, v)) = vivid.filter(|_| !reflection) {
-            let wet = lists.iter().flatten().any(|l| !l.lock().unwrap().water.is_empty());
+            let wet = lists
+                .iter()
+                .flatten()
+                .any(|l| !l.lock().unwrap().water.is_empty());
             timed(&mut raster_ms, &|| {
                 let image = (cptr, dptr);
                 if wet {
@@ -808,7 +994,16 @@ impl Renderer {
                     pool.run(bands, |b| {
                         // SAFETY: each band writes its own rows, and only
                         // pixels with water, which are never mirrored.
-                        let n = unsafe { crate::vivid::water_rows(f, v, b * band_h..((b + 1) * band_h).min(height), width, height, image) };
+                        let n = unsafe {
+                            crate::vivid::water_rows(
+                                f,
+                                v,
+                                b * band_h..((b + 1) * band_h).min(height),
+                                width,
+                                height,
+                                image,
+                            )
+                        };
                         surface.fetch_add(n as u32, Relaxed);
                     });
                 }
@@ -816,7 +1011,12 @@ impl Renderer {
                 pool.run(bands, |b| {
                     let rows = b * band_h..((b + 1) * band_h).min(height);
                     // SAFETY: bands cover disjoint rows.
-                    let color = unsafe { std::slice::from_raw_parts_mut(cptr.get().add(rows.start * width), rows.len() * width) };
+                    let color = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            cptr.get().add(rows.start * width),
+                            rows.len() * width,
+                        )
+                    };
                     crate::vivid::add_glow(&glow, rows.clone(), width, color);
                     if grading {
                         grade_rows(color, rows, width, lut, vig_x, vig_y);
@@ -832,7 +1032,13 @@ impl Renderer {
             items_hidden: skipped,
             items_late: wrong,
             quads: total_quads,
-            triangles: self.lists.iter().flatten().map(|l| l.lock().unwrap()).map(|l| l.tris.len() + l.water.len()).sum(),
+            triangles: self
+                .lists
+                .iter()
+                .flatten()
+                .map(|l| l.lock().unwrap())
+                .map(|l| l.tris.len() + l.water.len())
+                .sum(),
             geometry_ms,
             raster_ms,
         };
@@ -858,8 +1064,8 @@ fn grading_lut() -> [[u32; 256]; 3] {
         let s = x * x * (3.0 - 2.0 * x);
         let y = x + (s - x) * 0.35;
         let ch = [
-            y * 1.04 - 0.01,              // red: warmer highlights
-            y,                            // green
+            y * 1.04 - 0.01,             // red: warmer highlights
+            y,                           // green
             y * 0.95 + 0.04 * (1.0 - y), // blue: cooler, lifted shadows
         ];
         for k in 0..3 {
@@ -882,10 +1088,22 @@ fn vignette(n: usize, strength: f32) -> Vec<u16> {
 /// Tone curve and vignette over rows `ys` (the band starts at `ys.start`).
 /// Exact per channel: `(lut[c] * v) >> 8`, done on r and b at once (the
 /// products never overlap: b * v < 2^16) and g on its own.
-fn grade_rows(color: &mut [u32], ys: std::ops::Range<usize>, width: usize, lut: &[[u32; 256]; 3], vig_x: &[u16], vig_y: &[u16]) {
+fn grade_rows(
+    color: &mut [u32],
+    ys: std::ops::Range<usize>,
+    width: usize,
+    lut: &[[u32; 256]; 3],
+    vig_x: &[u16],
+    vig_y: &[u16],
+) {
     let y0 = ys.start;
     for y in ys {
-        kbx_native::post::grade_row(&mut color[(y - y0) * width..][..width], lut, vig_x, vig_y[y] as u32);
+        kbx_native::post::grade_row(
+            &mut color[(y - y0) * width..][..width],
+            lut,
+            vig_x,
+            vig_y[y] as u32,
+        );
     }
 }
 
@@ -893,7 +1111,15 @@ fn grade_rows(color: &mut [u32], ys: std::ops::Range<usize>, width: usize, lut: 
 /// roll, a row's view rays share their vertical component, so the cloud
 /// plane distance is per row and the hit point moves linearly along it:
 /// 16.16 fixed point, and texels whose 2x2 footprint is clear are skipped.
-fn draw_clouds(cl: &Clouds, v: &View, y_lo: usize, y_hi: usize, width: usize, color: &mut [u32], depth: &[f32]) {
+fn draw_clouds(
+    cl: &Clouds,
+    v: &View,
+    y_lo: usize,
+    y_hi: usize,
+    width: usize,
+    color: &mut [u32],
+    depth: &[f32],
+) {
     let size_f = cl.size as f32;
     let cov = &cl.coverage[..];
     for y in y_lo..y_hi {
@@ -913,7 +1139,10 @@ fn draw_clouds(cl: &Clouds, v: &View, y_lo: usize, y_hi: usize, width: usize, co
         let drow = &depth[(y - y_lo) * width..][..width];
         let dir_at = |x: f32| {
             let ax = (x + 0.5 - v.cx) / v.fpx;
-            (v.f.x + v.r.x * ax + v.u.x * ay, v.f.z + v.r.z * ax + v.u.z * ay)
+            (
+                v.f.x + v.r.x * ax + v.u.x * ay,
+                v.f.z + v.r.z * ax + v.u.z * ay,
+            )
         };
         let (dx0, dz0) = dir_at(0.0);
         let (dx1, dz1) = dir_at(1.0);
@@ -1021,7 +1250,8 @@ fn setup_batch(
         face_shade: lighting.face_shade,
     };
     // SAFETY: `Quad` is `repr(C)`, made of 16 `u8`s.
-    let raw: &[[u8; 16]] = unsafe { std::slice::from_raw_parts(quads.as_ptr() as *const [u8; 16], quads.len()) };
+    let raw: &[[u8; 16]] =
+        unsafe { std::slice::from_raw_parts(quads.as_ptr() as *const [u8; 16], quads.len()) };
     let mut i = 0;
     loop {
         // SAFETY: the mesher only makes faces 0..=5.
@@ -1055,11 +1285,21 @@ fn setup_quads(
         let mut q = quad.corners(origin, scale);
         let kind = KIND[lighting.vivid as usize][quad.block as usize];
         // (As in the C kernel.)
-        let n = [quad.x, quad.y, quad.z].iter().zip(origin).zip([0x9E37_79B1u32, 0x85EB_CA77, 0xC2B2_AE3D]).fold(0, |n, ((&p, o), k)| n ^ (o as i32 + p as i32).wrapping_mul(k as i32)) as u32;
+        let n = [quad.x, quad.y, quad.z]
+            .iter()
+            .zip(origin)
+            .zip([0x9E37_79B1u32, 0x85EB_CA77, 0xC2B2_AE3D])
+            .fold(0, |n, ((&p, o), k)| {
+                n ^ (o as i32 + p as i32).wrapping_mul(k as i32)
+            }) as u32;
         let n = n ^ n >> 15;
         for uv in &mut q.uv {
             uv[0] += if kind & 4 != 0 { (n & 15) as f32 } else { 0.0 };
-            uv[1] += if kind & 8 != 0 { (n >> 4 & 15) as f32 } else { 0.0 };
+            uv[1] += if kind & 8 != 0 {
+                (n >> 4 & 15) as f32
+            } else {
+                0.0
+            };
         }
         let sky: [f32; 4] = q.sky.map(|v| v as f32);
         let blk: [f32; 4] = q.blk.map(|v| v as f32);
@@ -1069,8 +1309,27 @@ fn setup_quads(
             _ => Slot::Side,
         };
         let tex = Textures::index(quad.block, slot) as u16;
-        let target = if kbx_voxel::block::is_water(quad.block) { &mut *water } else { &mut *out };
-        emit(view, lighting, &q.pos, &q.uv, &sky, &blk, FACE_NORMALS[face], tex, if kind & 2 != 0 { GLOW } else { lighting.face_shade[face] }, target);
+        let target = if kbx_voxel::block::is_water(quad.block) {
+            &mut *water
+        } else {
+            &mut *out
+        };
+        emit(
+            view,
+            lighting,
+            &q.pos,
+            &q.uv,
+            &sky,
+            &blk,
+            FACE_NORMALS[face],
+            tex,
+            if kind & 2 != 0 {
+                GLOW
+            } else {
+                lighting.face_shade[face]
+            },
+            target,
+        );
     }
 }
 
@@ -1090,15 +1349,36 @@ pub struct FreeQuad {
     pub glow: f32,
 }
 
-fn setup_free_quads(view: &View, lighting: &Lighting, quads: &[FreeQuad], vivid: bool, out: &mut Vec<Tri>) {
+fn setup_free_quads(
+    view: &View,
+    lighting: &Lighting,
+    quads: &[FreeQuad],
+    vivid: bool,
+    out: &mut Vec<Tri>,
+) {
     for q in quads {
-        let (p0, p1, p3) = (Vec3::from(q.pos[0]), Vec3::from(q.pos[1]), Vec3::from(q.pos[3]));
+        let (p0, p1, p3) = (
+            Vec3::from(q.pos[0]),
+            Vec3::from(q.pos[1]),
+            Vec3::from(q.pos[3]),
+        );
         let n = (p1 - p0).cross(p3 - p0).normalize();
         // Cull faces pointing away (corners are counter-clockwise seen from outside).
         if n.dot(view.pos - p0) <= 0.0 {
             continue;
         }
-        emit(view, lighting, &q.pos, &q.uv, &[q.light; 4], &[q.glow; 4], [n.x, n.y, n.z], q.tex, if vivid { tag_of(n) as u16 } else { q.shade }, out);
+        emit(
+            view,
+            lighting,
+            &q.pos,
+            &q.uv,
+            &[q.light; 4],
+            &[q.glow; 4],
+            [n.x, n.y, n.z],
+            q.tex,
+            if vivid { tag_of(n) as u16 } else { q.shade },
+            out,
+        );
     }
 }
 
@@ -1130,7 +1410,15 @@ fn emit(
         let (x, y, z) = view.to_view(Vec3::from(pos[c]));
         all_out &= view.outcode(x, y, z);
         all_front &= z >= NEAR;
-        cv[c] = ClipVert { x, y, z, u: uv[c][0], v: uv[c][1], ls: sky[c], lb: blk[c] };
+        cv[c] = ClipVert {
+            x,
+            y,
+            z,
+            u: uv[c][0],
+            v: uv[c][1],
+            ls: sky[c],
+            lb: blk[c],
+        };
     }
     if all_out != 0 {
         return;
@@ -1145,7 +1433,8 @@ fn emit(
             (pos[0][2] + pos[2][2]) * 0.5,
         );
         let to = centre - view.pos;
-        let cos = (to.x * normal[0] + to.y * normal[1] + to.z * normal[2]).abs() / to.length().max(1e-4);
+        let cos =
+            (to.x * normal[0] + to.y * normal[1] + to.z * normal[2]).abs() / to.length().max(1e-4);
         lighting.mip_scale / cos.max(MIN_COS)
     } else {
         0.0
@@ -1178,7 +1467,14 @@ fn emit(
         if y0 > y1 || max_x < 0.0 || min_x > view.w {
             continue;
         }
-        out.push(Tri { v, lod_k, tex, shade, y0: y0 as i16, y1: y1 as i16 });
+        out.push(Tri {
+            v,
+            lod_k,
+            tex,
+            shade,
+            y0: y0 as i16,
+            y1: y1 as i16,
+        });
     }
 }
 struct Fog {
@@ -1231,7 +1527,13 @@ fn raster_tri(
     let (dvw_dx, dvw_dy) = grad(a.vw, b.vw, c.vw);
     let (dsw_dx, dsw_dy) = grad(a.sw, b.sw, c.sw);
     let (dbw_dx, dbw_dy) = grad(a.bw, b.bw, c.bw);
-    let step = Attr { iw: diw_dx, uw: duw_dx, vw: dvw_dx, sw: dsw_dx, bw: dbw_dx };
+    let step = Attr {
+        iw: diw_dx,
+        uw: duw_dx,
+        vw: dvw_dx,
+        sw: dsw_dx,
+        bw: dbw_dx,
+    };
 
     let min_x = a.x.min(b.x).min(c.x);
     let max_x = a.x.max(b.x).max(c.x);
@@ -1267,7 +1569,11 @@ fn raster_tri(
         // Exact span of this row: solve e_k(px + n) = e_k + s_k * n >= 0 for
         // each edge, instead of testing every pixel of the bounding box.
         let (mut lo, mut hi) = (0.0f32, width_n);
-        for (e, s, inv) in [(edge(b, c, px, py), s0, inv_s[0]), (edge(c, a, px, py), s1, inv_s[1]), (edge(a, b, px, py), s2, inv_s[2])] {
+        for (e, s, inv) in [
+            (edge(b, c, px, py), s0, inv_s[0]),
+            (edge(c, a, px, py), s1, inv_s[1]),
+            (edge(a, b, px, py), s2, inv_s[2]),
+        ] {
             if s > 0.0 {
                 lo = lo.max((-e * inv).ceil());
             } else if s < 0.0 {
@@ -1311,8 +1617,8 @@ mod tests {
         if !Renderer::simd_supported() {
             return;
         }
-        use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
         use kbx_voxel::block::{AIR, LAMP, WATER};
+        use kbx_voxel::{mesh::mesh_column, worldgen::WorldGen};
         let g = WorldGen::new(1337);
         // Terrain with a lake up to height 52.
         let flooded = |cx, cz| {
@@ -1330,15 +1636,37 @@ mod tests {
             c
         };
         let mut meshes = Vec::new();
-        for (cx, cz) in [(0, 0), (0, 1), (1, 0), (-1, 0), (0, -1), (1, 1), (-1, -1), (2, 1), (1, 2)] {
-            let cols: Vec<_> = (0..9).map(|n| flooded(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
-            meshes.push((cx, cz, mesh_column(std::array::from_fn(|i| &cols[i]), (cx == 2) as u8)));
+        for (cx, cz) in [
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (-1, -1),
+            (2, 1),
+            (1, 2),
+        ] {
+            let cols: Vec<_> = (0..9)
+                .map(|n| flooded(cx + n % 3 - 1, cz + n / 3 - 1))
+                .collect();
+            meshes.push((
+                cx,
+                cz,
+                mesh_column(std::array::from_fn(|i| &cols[i]), (cx == 2) as u8),
+            ));
         }
         let mut items = Vec::new();
         for (cx, cz, m) in &meshes {
             for (sy, quads) in m.sections.iter().enumerate() {
                 let min = Vec3::new(*cx as f32 * 16.0, sy as f32 * 16.0, *cz as f32 * 16.0);
-                items.push(DrawItem { quads, origin: min, scale: (1 << m.lod) as f32, min, max: min + Vec3::new(16.0, 16.0, 16.0) });
+                items.push(DrawItem {
+                    quads,
+                    origin: min,
+                    scale: (1 << m.lod) as f32,
+                    min,
+                    max: min + Vec3::new(16.0, 16.0, 16.0),
+                });
             }
         }
         let (textures, pool) = (Textures::generate(), JobPool::new(2));
@@ -1354,22 +1682,46 @@ mod tests {
             for k in 0..120 {
                 let cam = if k < 20 {
                     let pos = Vec3::new(8.3, [50.9, 75.0, 57.0, 30.0][k % 4], 7.9);
-                    Camera { pos, yaw: k as f32 * 0.7, pitch: (k % 5) as f32 * 0.3 - 0.8, fov_y: 1.2 }
+                    Camera {
+                        pos,
+                        yaw: k as f32 * 0.7,
+                        pitch: (k % 5) as f32 * 0.3 - 0.8,
+                        fov_y: 1.2,
+                    }
                 } else {
                     let t = k as f32;
-                    Camera { pos: Vec3::new(t * 0.2, 46.0 + t * 0.12, 24.0 - t * 0.3), yaw: t * 0.13, pitch: -0.1, fov_y: 1.2 }
+                    Camera {
+                        pos: Vec3::new(t * 0.2, 46.0 + t * 0.12, 24.0 - t * 0.3),
+                        yaw: t * 0.13,
+                        pitch: -0.1,
+                        fov_y: 1.2,
+                    }
                 };
                 (a.mipmaps, b.mipmaps) = (k % 3 != 0, k % 3 != 0);
                 a.render(&cam, &items, &[], &textures, &pool);
                 b.render(&cam, &items, &[], &textures, &pool);
                 hidden += a.stats.items_hidden;
                 late += a.stats.items_late;
-                wet += a.lists.iter().flatten().map(|l| l.lock().unwrap().water.len()).sum::<usize>();
+                wet += a
+                    .lists
+                    .iter()
+                    .flatten()
+                    .map(|l| l.lock().unwrap().water.len())
+                    .sum::<usize>();
                 assert!(a.color == b.color, "{w}x{h}, camera {k}: colour");
-                assert!(a.depth.iter().zip(&b.depth).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}, camera {k}: depth");
+                assert!(
+                    a.depth
+                        .iter()
+                        .zip(&b.depth)
+                        .all(|(x, y)| x.to_bits() == y.to_bits()),
+                    "{w}x{h}, camera {k}: depth"
+                );
             }
         }
-        assert!(hidden > 100 && late > 10 && wet > 5_000, "not exercised: {hidden} hidden, {late} late, {wet} water");
+        assert!(
+            hidden > 100 && late > 10 && wet > 5_000,
+            "not exercised: {hidden} hidden, {late} late, {wet} water"
+        );
     }
 
     /// Every point of a ball that is on the screen is inside what `ball`
@@ -1379,7 +1731,12 @@ mod tests {
         let mut r = kbx_math::Rng::new(3);
         let (mut seen, mut close, mut none) = (0, 0, 0);
         for k in 0..3000 {
-            let cam = Camera { pos: Vec3::new(1.0, 2.0, 3.0), yaw: k as f32, pitch: r.signed() * 1.5, fov_y: 1.2 };
+            let cam = Camera {
+                pos: Vec3::new(1.0, 2.0, 3.0),
+                yaw: k as f32,
+                pitch: r.signed() * 1.5,
+                fov_y: 1.2,
+            };
             let v = View::new(&cam, 320, 200);
             let mut at = |m: f32| Vec3::new(r.signed(), r.signed(), r.signed()) * m;
             let (centre, radius) = (cam.pos + at(20.0), 0.5 + (k % 13) as f32);
@@ -1390,15 +1747,29 @@ mod tests {
                 let (sx, sy) = (v.cx + x * v.fpx / z, v.cy - y * v.fpx / z);
                 if z > NEAR && (0.0..320.0).contains(&sx) && (0.0..200.0).contains(&sy) {
                     let b = b.expect("on the screen");
-                    assert!(b[0] <= sx + 0.1 && sx <= b[1] + 0.1 && b[2] <= sy + 0.1 && sy <= b[3] + 0.1, "{b:?} {sx} {sy}");
-                    edge = [edge[0].min(sx), edge[1].max(sx), edge[2].min(sy), edge[3].max(sy)];
+                    assert!(
+                        b[0] <= sx + 0.1
+                            && sx <= b[1] + 0.1
+                            && b[2] <= sy + 0.1
+                            && sy <= b[3] + 0.1,
+                        "{b:?} {sx} {sy}"
+                    );
+                    edge = [
+                        edge[0].min(sx),
+                        edge[1].max(sx),
+                        edge[2].min(sy),
+                        edge[3].max(sy),
+                    ];
                     seen += 1;
                 }
             }
             none += b.is_none() as u32;
             close += b.is_some_and(|b| edge[0] - b[0] < 15.0 && b[1] - edge[1] < 15.0) as u32;
         }
-        assert!(seen > 10_000 && none > 500 && close > 100, "{seen} {none} {close}");
+        assert!(
+            seen > 10_000 && none > 500 && close > 100,
+            "{seen} {none} {close}"
+        );
     }
 
     /// The C kernel gives exactly the triangles of the scalar path, in
@@ -1415,10 +1786,23 @@ mod tests {
             }
             let mesh = mesh_column(std::array::from_fn(|i| &cols[i]), lod);
             for k in 0..40 {
-                let pos = Vec3::new(1.3 + (k % 7) as f32 * 2.0, 44.2 + (k % 9) as f32, 3.1 + (k % 5) as f32 * 2.3);
-                let cam = Camera { pos, yaw: k as f32 * 0.8, pitch: (k % 6) as f32 * 0.4 - 1.0, fov_y: 1.2 };
+                let pos = Vec3::new(
+                    1.3 + (k % 7) as f32 * 2.0,
+                    44.2 + (k % 9) as f32,
+                    3.1 + (k % 5) as f32 * 2.3,
+                );
+                let cam = Camera {
+                    pos,
+                    yaw: k as f32 * 0.8,
+                    pitch: (k % 6) as f32 * 0.4 - 1.0,
+                    fov_y: 1.2,
+                };
                 let view = View::new(&cam, 960, 540);
-                let lighting = Lighting { mip_scale: if k % 4 == 0 { 0.0 } else { 0.03 }, face_shade: DEFAULT_FACE_SHADE, vivid: k % 5 == 0 };
+                let lighting = Lighting {
+                    mip_scale: if k % 4 == 0 { 0.0 } else { 0.03 },
+                    face_shade: DEFAULT_FACE_SHADE,
+                    vivid: k % 5 == 0,
+                };
                 for (sy, quads) in mesh.sections.iter().enumerate() {
                     let o = [0.0, sy as f32 * 16.0, 0.0];
                     let scale = (1 << lod) as f32;
@@ -1427,11 +1811,17 @@ mod tests {
                     setup_batch(&view, &lighting, quads, o, scale, &mut c, &mut d);
                     assert!(a == c && b == d, "lod {lod}, camera {k}, section {sy}");
                     wet += b.len();
-                    clipped += a.iter().filter(|t| t.v.iter().any(|v| v.iw == 1.0 / NEAR)).count();
+                    clipped += a
+                        .iter()
+                        .filter(|t| t.v.iter().any(|v| v.iw == 1.0 / NEAR))
+                        .count();
                 }
             }
         }
-        assert!(clipped > 0 && wet > 0, "not exercised: clipped {clipped}, water {wet}");
+        assert!(
+            clipped > 0 && wet > 0,
+            "not exercised: clipped {clipped}, water {wet}"
+        );
     }
 
     /// The packed grading pass equals the plain per-channel formula for every
@@ -1442,13 +1832,21 @@ mod tests {
         let vig_x: Vec<u16> = (0..=255).collect();
         let vig_y = vec![256u16];
         for c in 0..256u32 {
-            let mut row: Vec<u32> = (0..256).map(|_| c << 16 | (255 - c) << 8 | (c * 7 & 255)).collect();
+            let mut row: Vec<u32> = (0..256)
+                .map(|_| c << 16 | (255 - c) << 8 | (c * 7 & 255))
+                .collect();
             let src = row.clone();
             grade_rows(&mut row, 0..1, 256, &lut, &vig_x, &vig_y);
             for (x, (&got, &p)) in row.iter().zip(&src).enumerate() {
                 let v = x as u32;
-                let ch = |k: usize, s: u32| (((lut[k][(p >> s & 255) as usize] >> (16 - 8 * k)) * v) >> 8) << s;
-                assert_eq!(got, ch(0, 16) | ch(1, 8) | ch(2, 0), "pixel {p:06x}, vignette {v}");
+                let ch = |k: usize, s: u32| {
+                    (((lut[k][(p >> s & 255) as usize] >> (16 - 8 * k)) * v) >> 8) << s
+                };
+                assert_eq!(
+                    got,
+                    ch(0, 16) | ch(1, 8) | ch(2, 0),
+                    "pixel {p:06x}, vignette {v}"
+                );
             }
         }
     }

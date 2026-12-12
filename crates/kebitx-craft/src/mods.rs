@@ -15,8 +15,8 @@ use kbx_life::weather::Weather;
 use kbx_math::Vec3;
 use kbx_platform::sandbox::Leash;
 use kbx_voxel::World;
-use kbx_voxel::custom::Palette;
 use kbx_voxel::block::{Block, GRASS, is_own};
+use kbx_voxel::custom::Palette;
 
 use crate::addon::{self, Addon};
 use crate::inventory::{Inventory, Recipe};
@@ -28,10 +28,26 @@ pub const API_VERSION: u32 = 1;
 #[cfg(not(test))]
 const HOST_ARGS: [&str; 1] = ["--mod-host"];
 #[cfg(test)]
-const HOST_ARGS: [&str; 4] = ["mods::tests::process_of_a_mod", "--exact", "--ignored", "--nocapture"];
+const HOST_ARGS: [&str; 4] = [
+    "mods::tests::process_of_a_mod",
+    "--exact",
+    "--ignored",
+    "--nocapture",
+];
 
 /// The sounds of the mod API, by number.
-pub const SOUNDS: [Sound; 10] = [Sound::Pickup, Sound::Click, Sound::Splash, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Chirp, Sound::Bark];
+pub const SOUNDS: [Sound; 10] = [
+    Sound::Pickup,
+    Sound::Click,
+    Sound::Splash,
+    Sound::Chat,
+    Sound::Critter,
+    Sound::Yip,
+    Sound::Horn,
+    Sound::Chime,
+    Sound::Chirp,
+    Sound::Bark,
+];
 
 /// What a callback can see and change, borrowed from the game for one call.
 pub struct Host<'a> {
@@ -51,8 +67,28 @@ pub struct Host<'a> {
 impl<'a> Host<'a> {
     /// The world as seen from a player at `pos` looking along `dir`.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(world: &'a mut World, inv: &'a mut Inventory, herd: &'a mut Herd, time: &'a mut f32, weather: &'a mut Weather, pos: Vec3, eye: Vec3, dir: Vec3) -> Host<'a> {
-        Host { world, inv, herd, time, weather, pos, eye, dir, lines: Vec::new(), sounds: Vec::new() }
+    pub fn new(
+        world: &'a mut World,
+        inv: &'a mut Inventory,
+        herd: &'a mut Herd,
+        time: &'a mut f32,
+        weather: &'a mut Weather,
+        pos: Vec3,
+        eye: Vec3,
+        dir: Vec3,
+    ) -> Host<'a> {
+        Host {
+            world,
+            inv,
+            herd,
+            time,
+            weather,
+            pos,
+            eye,
+            dir,
+            lines: Vec::new(),
+            sounds: Vec::new(),
+        }
     }
 }
 
@@ -96,7 +132,14 @@ pub struct ModInfo {
 impl ModInfo {
     /// Which callbacks it has: one bit each, by `Call::number`.
     pub fn calls(&self) -> u8 {
-        let has = [self.init.is_some(), self.shutdown.is_some(), self.tick.is_some(), self.command.is_some(), self.block_broken.is_some(), self.block_placed.is_some()];
+        let has = [
+            self.init.is_some(),
+            self.shutdown.is_some(),
+            self.tick.is_some(),
+            self.command.is_some(),
+            self.block_broken.is_some(),
+            self.block_placed.is_some(),
+        ];
         has.iter().enumerate().map(|(i, &h)| (h as u8) << i).sum()
     }
 }
@@ -130,7 +173,9 @@ impl Call {
             Call::Init | Call::Shutdown => {}
             Call::Tick(dt) => put(out, &[dt.to_bits() as i32]),
             Call::Command(line) => put_bytes(out, line.as_bytes()),
-            Call::Broken([x, y, z], b) | Call::Placed([x, y, z], b) => put(out, &[*x, *y, *z, *b as i32]),
+            Call::Broken([x, y, z], b) | Call::Placed([x, y, z], b) => {
+                put(out, &[*x, *y, *z, *b as i32])
+            }
         }
     }
 
@@ -161,13 +206,21 @@ pub struct View {
 impl View {
     fn write(&self, out: &mut Vec<u8>) {
         let (p, d) = (self.pos, self.dir);
-        put(out, &[p.x, p.y, p.z, d.x, d.y, d.z, self.time].map(|v| v.to_bits() as i32));
+        put(
+            out,
+            &[p.x, p.y, p.z, d.x, d.y, d.z, self.time].map(|v| v.to_bits() as i32),
+        );
         out.push(self.rain as u8);
     }
 
     pub fn read(r: &mut Reader) -> Option<View> {
         let mut v = || Some(Vec3::new(r.f32()?, r.f32()?, r.f32()?));
-        Some(View { pos: v()?, dir: v()?, time: r.f32()?, rain: r.u8()? != 0 })
+        Some(View {
+            pos: v()?,
+            dir: v()?,
+            time: r.f32()?,
+            rain: r.u8()? != 0,
+        })
     }
 }
 
@@ -179,7 +232,11 @@ impl Host<'_> {
     }
 
     fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
-        if self.world.is_loaded(x, z) { self.world.get_block(x, y, z) as i32 } else { -1 }
+        if self.world.is_loaded(x, z) {
+            self.world.get_block(x, y, z) as i32
+        } else {
+            -1
+        }
     }
 
     fn set_block(&mut self, x: i32, y: i32, z: i32, block: i32) -> i32 {
@@ -191,7 +248,9 @@ impl Host<'_> {
     }
 
     fn target(&self) -> Option<[i32; 3]> {
-        self.world.raycast(self.eye, self.dir, 64.0).map(|hit| hit.block)
+        self.world
+            .raycast(self.eye, self.dir, 64.0)
+            .map(|hit| hit.block)
     }
 
     fn give(&mut self, block: i32, count: i32) -> i32 {
@@ -209,13 +268,22 @@ impl Host<'_> {
     }
 
     fn spawn(&mut self, kind: i32, x: i32, z: i32) -> i32 {
-        let Some(kind) = u8::try_from(kind).ok().and_then(Kind::from_u8) else { return 0 };
+        let Some(kind) = u8::try_from(kind).ok().and_then(Kind::from_u8) else {
+            return 0;
+        };
         (self.herd.mobs.len() < 200 && self.herd.place(kind, self.world, x, z).is_some()) as i32
     }
 
     fn spawn_mossling(&mut self, x: i32, z: i32) -> i32 {
-        let grass = self.world.surface_y(x, z).is_some_and(|y| self.world.get_block(x, y, z) == GRASS);
-        if grass { self.spawn(Kind::MOSSLING.0 as i32, x, z) } else { 0 }
+        let grass = self
+            .world
+            .surface_y(x, z)
+            .is_some_and(|y| self.world.get_block(x, y, z) == GRASS);
+        if grass {
+            self.spawn(Kind::MOSSLING.0 as i32, x, z)
+        } else {
+            0
+        }
     }
 
     fn biome(&self, x: i32, z: i32) -> i32 {
@@ -233,7 +301,8 @@ impl Host<'_> {
     }
 
     fn play_sound(&mut self, sound: i32) {
-        self.sounds.extend(usize::try_from(sound).ok().and_then(|i| SOUNDS.get(i)));
+        self.sounds
+            .extend(usize::try_from(sound).ok().and_then(|i| SOUNDS.get(i)));
     }
 }
 
@@ -275,10 +344,20 @@ mod direct {
         unsafe { host(ctx) }.world.surface_y(x, z).unwrap_or(-1)
     }
     pub unsafe extern "C" fn player_pos(ctx: Ctx, out: *mut f32) {
-        unsafe { write3(out, { let p = host(ctx).pos; [p.x, p.y, p.z] }) };
+        unsafe {
+            write3(out, {
+                let p = host(ctx).pos;
+                [p.x, p.y, p.z]
+            })
+        };
     }
     pub unsafe extern "C" fn player_dir(ctx: Ctx, out: *mut f32) {
-        unsafe { write3(out, { let d = host(ctx).dir; [d.x, d.y, d.z] }) };
+        unsafe {
+            write3(out, {
+                let d = host(ctx).dir;
+                [d.x, d.y, d.z]
+            })
+        };
     }
     pub unsafe extern "C" fn player_target(ctx: Ctx, out: *mut i32) -> i32 {
         let hit = unsafe { host(ctx) }.target();
@@ -374,25 +453,47 @@ impl Mod {
     fn start(path: &Path) -> Result<Mod, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
-        cmd.args(HOST_ARGS).stdin(Stdio::piped()).stdout(Stdio::piped());
+        cmd.args(HOST_ARGS)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         // A server's console is for the server: Ctrl+C must not reach mods.
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start its process: {e}"))?;
-        let (input, output) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start its process: {e}"))?;
+        let (input, output) = (
+            child.stdin.take().unwrap(),
+            BufReader::new(child.stdout.take().unwrap()),
+        );
         let leash = Leash::new(&child).inspect_err(|_| {
             let _ = child.kill();
         })?;
-        let watched = Arc::new(Watched { child: Mutex::new(child), deadline: Mutex::new(Some(Instant::now() + PATIENCE_START)) });
+        let watched = Arc::new(Watched {
+            child: Mutex::new(child),
+            deadline: Mutex::new(Some(Instant::now() + PATIENCE_START)),
+        });
         let weak = Arc::downgrade(&watched);
         std::thread::spawn(move || {
             while let Some(w) = weak.upgrade() {
-                if w.deadline.lock().unwrap().is_some_and(|d| Instant::now() > d) {
+                if w.deadline
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|d| Instant::now() > d)
+                {
                     return w.kill();
                 }
                 drop(w);
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        let mut m = Mod { name: String::new(), calls: 0, input, output, watched, _leash: leash, body: Vec::new() };
+        let mut m = Mod {
+            name: String::new(),
+            calls: 0,
+            input,
+            output,
+            watched,
+            _leash: leash,
+            body: Vec::new(),
+        };
         let gone = |_| "its process ended while loading it".to_string();
         let mut load = vec![tag::LOAD];
         load.extend((0..256).map(|b| valid_block(b).is_some() as u8));
@@ -403,16 +504,27 @@ impl Mod {
         while seen < modhost::MAGIC.len() {
             let mut b = [0];
             m.output.read_exact(&mut b).map_err(gone)?;
-            seen = if b[0] == modhost::MAGIC[seen] { seen + 1 } else { (b[0] == modhost::MAGIC[0]) as usize };
+            seen = if b[0] == modhost::MAGIC[seen] {
+                seen + 1
+            } else {
+                (b[0] == modhost::MAGIC[0]) as usize
+            };
         }
         receive(&mut m.output, &mut m.body).map_err(gone)?;
         let mut r = Reader(&m.body);
         match r.u8() {
             Some(tag::HELLO) => {
                 let (calls, name) = r.u8().zip(r.bytes()).ok_or("bad answer")?;
-                (m.calls, m.name) = (calls, String::from_utf8_lossy(name).chars().take(64).collect());
+                (m.calls, m.name) = (
+                    calls,
+                    String::from_utf8_lossy(name).chars().take(64).collect(),
+                );
             }
-            _ => return Err(r.bytes().map_or("bad answer".into(), |e| String::from_utf8_lossy(e).into_owned())),
+            _ => {
+                return Err(r.bytes().map_or("bad answer".into(), |e| {
+                    String::from_utf8_lossy(e).into_owned()
+                }));
+            }
         }
         *m.watched.deadline.lock().unwrap() = None;
         Ok(m)
@@ -426,11 +538,29 @@ impl Mod {
         }
         let mut m = vec![tag::CALL];
         call.write(&mut m);
-        View { pos: h.pos, dir: h.dir, time: *h.time, rain: h.rain() }.write(&mut m);
+        View {
+            pos: h.pos,
+            dir: h.dir,
+            time: *h.time,
+            rain: h.rain(),
+        }
+        .write(&mut m);
         *self.watched.deadline.lock().unwrap() = Some(Instant::now() + PATIENCE);
         let r = self.converse(h, &m);
-        let late = self.watched.deadline.lock().unwrap().take().is_some_and(|d| Instant::now() > d);
-        r.map_err(|e| if late { format!("no answer in {} s", PATIENCE.as_secs()) } else { e })
+        let late = self
+            .watched
+            .deadline
+            .lock()
+            .unwrap()
+            .take()
+            .is_some_and(|d| Instant::now() > d);
+        r.map_err(|e| {
+            if late {
+                format!("no answer in {} s", PATIENCE.as_secs())
+            } else {
+                e
+            }
+        })
     }
 
     fn converse(&mut self, h: &mut Host, call: &[u8]) -> Result<i32, String> {
@@ -516,11 +646,20 @@ impl Mods {
     /// Loads every library of `dir` and compiles every add-on of `addons`,
     /// in name order. A broken one is reported and skipped. `saved`: the
     /// variables of the add-ons in this world (see `variables`).
-    pub fn load(dir: &Path, addons: &Path, palette: &mut Palette, saved: &str, h: &mut Host) -> Mods {
+    pub fn load(
+        dir: &Path,
+        addons: &Path,
+        palette: &mut Palette,
+        saved: &str,
+        h: &mut Host,
+    ) -> Mods {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        files.retain(|p| p.extension().is_some_and(|e| e == std::env::consts::DLL_EXTENSION));
+        files.retain(|p| {
+            p.extension()
+                .is_some_and(|e| e == std::env::consts::DLL_EXTENSION)
+        });
         files.sort();
         let mut mods = Mods::default();
         // Add-ons first: native mods are told which blocks there are.
@@ -528,16 +667,28 @@ impl Mods {
         for p in files {
             match Mod::start(&p) {
                 Ok(m) => {
-                    println!("mod loaded in its own process: {} ({})", m.name, p.display());
+                    println!(
+                        "mod loaded in its own process: {} ({})",
+                        m.name,
+                        p.display()
+                    );
                     mods.list.push(m);
                 }
                 Err(e) => eprintln!("mod {} not loaded: {e}", p.display()),
             }
         }
         mods.tell(h, &Call::Init);
-        for line in saved.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        for line in saved
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
             let mut f = line.split('\t');
-            let known = (|| mods.addons.iter_mut().find(|a| Some(a.file.as_str()) == f.next()).map(|a| a.restore(f.next(), f.next())))();
+            let known = (|| {
+                mods.addons
+                    .iter_mut()
+                    .find(|a| Some(a.file.as_str()) == f.next())
+                    .map(|a| a.restore(f.next(), f.next()))
+            })();
             if known.is_none() {
                 mods.kept.push(line.to_string());
             }
@@ -551,7 +702,14 @@ impl Mods {
     /// The variables of every add-on, to be saved with the world: a line
     /// each, with the file, the name and the value.
     pub fn variables(&self) -> String {
-        let mut s: String = self.addons.iter().flat_map(|a| a.variables().map(|(n, v)| format!("{}\t{n}\t{v}\n", a.file))).collect();
+        let mut s: String = self
+            .addons
+            .iter()
+            .flat_map(|a| {
+                a.variables()
+                    .map(|(n, v)| format!("{}\t{n}\t{v}\n", a.file))
+            })
+            .collect();
         self.kept.iter().for_each(|l| s += &format!("{l}\n"));
         s
     }
@@ -582,12 +740,19 @@ impl Mods {
 
     /// Native mods first, then add-ons.
     pub fn names(&self) -> Vec<&str> {
-        self.list.iter().map(|m| m.name.as_str()).chain(self.addons.iter().map(|a| a.name.as_str())).collect()
+        self.list
+            .iter()
+            .map(|m| m.name.as_str())
+            .chain(self.addons.iter().map(|a| a.name.as_str()))
+            .collect()
     }
 
     /// The recipes the add-ons bring.
     pub fn take_recipes(&mut self) -> Vec<Recipe> {
-        self.addons.iter_mut().flat_map(|a| std::mem::take(&mut a.recipes)).collect()
+        self.addons
+            .iter_mut()
+            .flat_map(|a| std::mem::take(&mut a.recipes))
+            .collect()
     }
 
     pub fn tick(&mut self, h: &mut Host, dt: f32) {
@@ -600,7 +765,9 @@ impl Mods {
         if !self.addons.iter().any(Addon::settles) {
             return self.fresh.clear();
         }
-        let (ready, waiting) = std::mem::take(&mut self.fresh).into_iter().partition(|&c| h.world.is_surrounded(c));
+        let (ready, waiting) = std::mem::take(&mut self.fresh)
+            .into_iter()
+            .partition(|&c| h.world.is_surrounded(c));
         self.fresh = waiting;
         self.fresh.retain(|c| h.world.columns.contains_key(c));
         let ready: Vec<(i32, i32)> = ready;
@@ -611,7 +778,8 @@ impl Mods {
 
     /// Offers a `/command` to the mods in order; true if one took it.
     pub fn command(&mut self, h: &mut Host, line: &str) -> bool {
-        !line.contains('\0') && self.tell(h, &Call::Command(line.to_string())) || self.addons.iter_mut().any(|a| a.command(h, line))
+        !line.contains('\0') && self.tell(h, &Call::Command(line.to_string()))
+            || self.addons.iter_mut().any(|a| a.command(h, line))
     }
 
     pub fn block_broken(&mut self, h: &mut Host, p: [i32; 3], b: Block) {
@@ -650,13 +818,18 @@ mod tests {
 
     fn run(c: &mut Command) {
         let o = c.output().unwrap_or_else(|e| panic!("{c:?}: {e}"));
-        assert!(o.status.success(), "{c:?}\n{}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "{c:?}\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
 
     /// Compiles the four example mods (C, Zig, Rust, assembly) with the
     /// commands of modding/README.md, loads them, and uses each one.
     #[test]
     fn example_mods_in_four_languages() {
+        let _blocks = crate::addon::blocks_lock();
         let modding = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding");
         let dir = std::env::temp_dir().join(format!("kbx-mods-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -669,12 +842,30 @@ mod tests {
             c
         };
         let pic: &[&str] = if cfg!(windows) { &[] } else { &["-fPIC"] };
-        run(zig().args(["cc", "-shared", "-O2"]).args(pic).arg("-o").arg(out("builder")).arg(src("builder.c")));
-        run(zig().args(["cc", "-shared"]).args(pic).arg("-o").arg(out("lucky_miner")).arg(src("lucky_miner.S")));
+        run(zig()
+            .args(["cc", "-shared", "-O2"])
+            .args(pic)
+            .arg("-o")
+            .arg(out("builder"))
+            .arg(src("builder.c")));
+        run(zig()
+            .args(["cc", "-shared"])
+            .args(pic)
+            .arg("-o")
+            .arg(out("lucky_miner"))
+            .arg(src("lucky_miner.S")));
         let emit = format!("-femit-bin={}", out("town_crier").display());
-        run(zig().args(["build-lib", "-dynamic", "-lc", "-O", "ReleaseSafe"]).arg("-I").arg(&modding).arg(emit).arg(src("town_crier.zig")));
+        run(zig()
+            .args(["build-lib", "-dynamic", "-lc", "-O", "ReleaseSafe"])
+            .arg("-I")
+            .arg(&modding)
+            .arg(emit)
+            .arg(src("town_crier.zig")));
         let mut rustc = Command::new("rustc");
-        run(rustc.args(["--edition", "2024", "-O", "--crate-type", "cdylib", "-o"]).arg(out("shepherd")).arg(src("shepherd.rs")));
+        run(rustc
+            .args(["--edition", "2024", "-O", "--crate-type", "cdylib", "-o"])
+            .arg(out("shepherd"))
+            .arg(src("shepherd.rs")));
         std::fs::write(out("broken"), b"not a library").unwrap();
 
         let mut world = World::new(1337, 2, None);
@@ -686,13 +877,34 @@ mod tests {
         let ground = world.surface_y(8, 8).unwrap();
         let pos = Vec3::new(8.5, ground as f32 + 1.0, 8.5);
         let mut weather = Weather::new(1);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, pos, pos + Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+        let mut h = Host::new(
+            &mut world,
+            &mut inv,
+            &mut herd,
+            &mut time,
+            &mut weather,
+            pos,
+            pos + Vec3::new(0.0, 1.6, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        );
         let mut mods = Mods::load(&dir, &dir.join("none"), &mut Palette::default(), "", &mut h);
-        assert_eq!(mods.names(), ["builder (C)", "lucky miner (ASM)", "shepherd (Rust)", "town crier (Zig)"]);
+        assert_eq!(
+            mods.names(),
+            [
+                "builder (C)",
+                "lucky miner (ASM)",
+                "shepherd (Rust)",
+                "town crier (Zig)"
+            ]
+        );
 
         // C: a hollow glass ball on the block under the player.
         assert!(mods.command(&mut h, "/sphere 4"));
-        assert_eq!(h.world.get_block(8, ground + 1, 8), GLASS, "bottom of the ball");
+        assert_eq!(
+            h.world.get_block(8, ground + 1, 8),
+            GLASS,
+            "bottom of the ball"
+        );
         assert_eq!(h.world.get_block(8, ground + 5, 8), AIR, "it is hollow");
         assert!(h.lines.pop().unwrap().starts_with("sphere: "));
         assert!(!mods.command(&mut h, "/nobody-knows"));
@@ -726,7 +938,9 @@ mod tests {
         assert_eq!(h.spawn(2, 4, 12), 1);
         assert_eq!(h.give(1, -5), 0);
         h.set_time(f32::NAN);
-        with_api(&mut h, |a| unsafe { ((*a).log)((*a).ctx, std::ptr::null()) });
+        with_api(&mut h, |a| unsafe {
+            ((*a).log)((*a).ctx, std::ptr::null())
+        });
         assert_eq!(*h.time, 0.51);
         mods.shutdown(&mut h);
         let _ = std::fs::remove_dir_all(&dir);
@@ -773,6 +987,7 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
     /// they suffer.
     #[test]
     fn a_hostile_mod_only_hurts_itself() {
+        let _blocks = crate::addon::blocks_lock();
         let modding = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding");
         let dir = std::env::temp_dir().join(format!("kbx-hostile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -782,7 +997,16 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
             let out = dir.join(format!("{name}.{}", std::env::consts::DLL_EXTENSION));
             // Without the sanitizer, which would turn the crash into a trap.
             let mut c = Command::new("zig");
-            run(c.current_dir(&dir).args(["cc", "-shared", "-O1", "-fno-sanitize=undefined"]).args(pic).arg(format!("-DNAME=\"{name}\"")).arg("-I").arg(&modding).arg("-o").arg(out).arg("hostile.c"));
+            run(c
+                .current_dir(&dir)
+                .args(["cc", "-shared", "-O1", "-fno-sanitize=undefined"])
+                .args(pic)
+                .arg(format!("-DNAME=\"{name}\""))
+                .arg("-I")
+                .arg(&modding)
+                .arg("-o")
+                .arg(out)
+                .arg("hostile.c"));
         }
         let mut world = World::new(1337, 2, None);
         world.headless = true;
@@ -792,7 +1016,16 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.3f32);
         let p = Vec3::new(8.5, 80.0, 8.5);
         let mut weather = Weather::new(1);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, p, p, Vec3::new(0.0, -1.0, 0.0));
+        let mut h = Host::new(
+            &mut world,
+            &mut inv,
+            &mut herd,
+            &mut time,
+            &mut weather,
+            p,
+            p,
+            Vec3::new(0.0, -1.0, 0.0),
+        );
         let mut mods = Mods::load(&dir, &dir.join("none"), &mut Palette::default(), "", &mut h);
         assert_eq!(mods.names(), ["a", "b", "c", "d"]);
 
@@ -807,15 +1040,25 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
         // Thousands of blocks in one call, seen by itself and by the game.
         let start = Instant::now();
         assert!(mods.command(&mut h, "/many"));
-        println!("40,000 blocks set and 40,000 read by a mod in {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+        println!(
+            "40,000 blocks set and 40,000 read by a mod in {:.1} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
         assert_eq!(h.lines.pop().unwrap(), "80000, surface 94");
         assert_eq!(h.world.get_block(39, 94, 39), GLASS);
         let start = Instant::now();
         (0..1000).for_each(|_| assert!(!mods.command(&mut h, "/unknown")));
-        println!("one call to one mod: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / 4000.0);
+        println!(
+            "one call to one mod: {:.1} us",
+            start.elapsed().as_secs_f64() * 1e6 / 4000.0
+        );
 
         // The first mod gets each line first; the others go on.
-        for (line, left, why) in [("/crash", 3, "ended"), ("/quit", 2, "ended"), ("/hang", 1, "no answer")] {
+        for (line, left, why) in [
+            ("/crash", 3, "ended"),
+            ("/quit", 2, "ended"),
+            ("/hang", 1, "no answer"),
+        ] {
             // Every mod that is asked fails at it, so ask only one.
             let rest = mods.list.split_off(1);
             assert!(!mods.command(&mut h, line));
@@ -824,7 +1067,10 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
             let said = h.lines.pop().unwrap();
             assert!(said.contains(" stopped: ") && said.contains(why), "{said}");
         }
-        assert!(mods.command(&mut h, "/many") && h.lines.pop().is_some(), "the last one is fine");
+        assert!(
+            mods.command(&mut h, "/many") && h.lines.pop().is_some(),
+            "the last one is fine"
+        );
         mods.shutdown(&mut h);
         drop(mods);
         let _ = std::fs::remove_dir_all(&dir);
@@ -832,14 +1078,26 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
 
     #[test]
     fn saved_variables_come_back() {
+        let _blocks = crate::addon::blocks_lock();
         let dir = std::env::temp_dir().join(format!("kbx-vars-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("count.yaml"), "format: 1\nname: counter\nvars:\n  broken: 0\n  best: 7\non:\n  - event: broken\n    do: broken += 1\n").unwrap();
         let mut world = World::new(1, 1, None);
         let (mut inv, mut herd, mut time) = (Inventory::default(), Herd::new(1), 0.3f32);
         let mut weather = Weather::new(1);
-        let mut h = Host::new(&mut world, &mut inv, &mut herd, &mut time, &mut weather, Vec3::ZERO, Vec3::ZERO, Vec3::UP);
-        let open = |saved: &str, h: &mut Host| Mods::load(&dir.join("none"), &dir, &mut Palette::default(), saved, h);
+        let mut h = Host::new(
+            &mut world,
+            &mut inv,
+            &mut herd,
+            &mut time,
+            &mut weather,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::UP,
+        );
+        let open = |saved: &str, h: &mut Host| {
+            Mods::load(&dir.join("none"), &dir, &mut Palette::default(), saved, h)
+        };
         let mut mods = open("", &mut h);
         assert_eq!(h.lines, [""; 0], "it compiles");
         let first = mods.variables();
@@ -848,7 +1106,9 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
         let saved = mods.variables();
         assert_ne!(first, saved);
         // Another add-on that is not installed now, and things that are wrong.
-        let text = format!("# a comment\n{saved}gone.toml\tgems\t12\ncount.yaml\tnothing\t3\ncount.yaml\tbest\tmany\n");
+        let text = format!(
+            "# a comment\n{saved}gone.toml\tgems\t12\ncount.yaml\tnothing\t3\ncount.yaml\tbest\tmany\n"
+        );
         let again = open(&text, &mut h);
         assert_eq!(again.variables(), format!("{saved}gone.toml\tgems\t12\n"));
         let _ = std::fs::remove_dir_all(&dir);

@@ -30,7 +30,10 @@ mod sys {
     }
     pub unsafe fn seal(p: *mut c_void, len: usize) -> bool {
         let mut old = 0;
-        unsafe { VirtualProtect(p, len, EXECUTE_READ, &mut old) != 0 && FlushInstructionCache(GetCurrentProcess(), p, len) != 0 }
+        unsafe {
+            VirtualProtect(p, len, EXECUTE_READ, &mut old) != 0
+                && FlushInstructionCache(GetCurrentProcess(), p, len) != 0
+        }
     }
     pub unsafe fn free(p: *mut c_void, _len: usize) {
         unsafe { VirtualFree(p, 0, RELEASE) };
@@ -42,7 +45,14 @@ mod sys {
     use super::*;
     use std::ffi::c_int;
     unsafe extern "C" {
-        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
     }
@@ -52,8 +62,21 @@ mod sys {
     const PRIVATE_ANONYMOUS: c_int = 0x22;
 
     pub unsafe fn alloc(len: usize) -> *mut c_void {
-        let p = unsafe { mmap(std::ptr::null_mut(), len, READ | WRITE, PRIVATE_ANONYMOUS, -1, 0) };
-        if p as isize == -1 { std::ptr::null_mut() } else { p }
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                READ | WRITE,
+                PRIVATE_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p as isize == -1 {
+            std::ptr::null_mut()
+        } else {
+            p
+        }
     }
     pub unsafe fn seal(p: *mut c_void, len: usize) -> bool {
         unsafe { mprotect(p, len, READ | EXEC) == 0 }
@@ -75,7 +98,10 @@ impl Code {
             if ptr.is_null() {
                 return Err(std::io::Error::last_os_error().to_string());
             }
-            let code = Code { ptr, len: bytes.len() };
+            let code = Code {
+                ptr,
+                len: bytes.len(),
+            };
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
             if !sys::seal(ptr, bytes.len()) {
                 return Err(std::io::Error::last_os_error().to_string());

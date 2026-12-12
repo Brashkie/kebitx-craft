@@ -3,8 +3,8 @@
 
 use kbx_life::species::{self, Motion, Part, Species};
 use kbx_render::texture::{PATTERNS, pattern};
-use kbx_voxel::custom::{Behaviour, CLEAR_TEXEL, Face, MAX_NAME};
 use kbx_voxel::block::{self, Block};
+use kbx_voxel::custom::{Behaviour, CLEAR_TEXEL, Face, MAX_NAME};
 use kbx_voxel::worldgen::Biome;
 
 use super::value::{Error, Kind, Value, err};
@@ -67,17 +67,33 @@ pub enum Piece {
 pub enum Stmt {
     Set(usize, Expr),
     Say(Vec<Piece>),
-    Place { block: Expr, at: [Expr; 3] },
-    Give { block: Expr, count: Expr },
-    Spawn { kind: i32, at: [Expr; 2] },
+    Place {
+        block: Expr,
+        at: [Expr; 3],
+    },
+    Give {
+        block: Expr,
+        count: Expr,
+    },
+    Spawn {
+        kind: i32,
+        at: [Expr; 2],
+    },
     Sound(i32),
     Hour(Expr),
     Weather(bool),
     /// Structure + 256 * quarters of a turn, and where its middle goes.
-    Build { what: Expr, at: [Expr; 3] },
+    Build {
+        what: Expr,
+        at: [Expr; 3],
+    },
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     /// `counter` is the local that goes from 0 to `times` - 1.
-    Repeat { times: Expr, counter: usize, body: Vec<Stmt> },
+    Repeat {
+        times: Expr,
+        counter: usize,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,7 +164,18 @@ pub const MAX_ARGS: usize = 4;
 const MAX_VARS: usize = 256;
 /// Most levels of nesting in an expression or of actions inside actions.
 const MAX_DEPTH: usize = 40;
-const SOUNDS: [&str; 10] = ["pickup", "click", "splash", "chat", "mossling", "dunehopper", "frosthorn", "glimmer", "skylark", "duskfox"];
+const SOUNDS: [&str; 10] = [
+    "pickup",
+    "click",
+    "splash",
+    "chat",
+    "mossling",
+    "dunehopper",
+    "frosthorn",
+    "glimmer",
+    "skylark",
+    "duskfox",
+];
 const FUNCTIONS: [(&str, Func, usize); 7] = [
     ("biome", Func::Biome, 2),
     ("block", Func::Block, 3),
@@ -178,7 +205,12 @@ fn block_named(name: &str) -> Option<Block> {
 
 /// Names that stand for a number: blocks, and what `biome` gives.
 fn number_named(name: &str) -> Option<i32> {
-    let biome = || Biome::ALL.into_iter().find(|b| b.name() == name).map(|b| b as i32);
+    let biome = || {
+        Biome::ALL
+            .into_iter()
+            .find(|b| b.name() == name)
+            .map(|b| b as i32)
+    };
     block_named(name).map(|b| b as i32).or_else(biome)
 }
 
@@ -189,14 +221,19 @@ fn structures(v: &Value) -> Result<Vec<Structure>, Error> {
     let mut out: Vec<Structure> = Vec::new();
     for (at, name, v) in object(v, &[])? {
         if out.len() >= 255 || name.is_empty() {
-            return err(*at, "an add-on has at most 255 structures, each with a name");
+            return err(
+                *at,
+                "an add-on has at most 255 structures, each with a name",
+            );
         }
         let f = object(v, &["blocks", "layers", "appears"])?;
         let mut legend: Vec<(char, Block)> = Vec::new();
         let named = |v: &Value| block_named(text(v)?).map_or_else(|| err(v.at, "not a block"), Ok);
         for (at, key, b) in object(need(v, f, "blocks")?, &[])? {
             let mut k = key.chars();
-            let (Some(ch), None) = (k.next(), k.next()) else { return err(*at, "each block is drawn with one character") };
+            let (Some(ch), None) = (k.next(), k.next()) else {
+                return err(*at, "each block is drawn with one character");
+            };
             legend.push((ch, named(b)?));
         }
         let layers = list(need(v, f, "layers")?)?;
@@ -206,21 +243,31 @@ fn structures(v: &Value) -> Result<Vec<Structure>, Error> {
             // (The end of a text block leaves an empty line.)
             for (z, row) in text(l)?.trim_end_matches('\n').lines().enumerate() {
                 for (x, ch) in row.chars().enumerate().filter(|(_, ch)| *ch != ' ') {
-                    let Some(&(_, b)) = legend.iter().find(|k| k.0 == ch) else { return err(l.at, format!("the character '{ch}' is not in \"blocks\"")) };
+                    let Some(&(_, b)) = legend.iter().find(|k| k.0 == ch) else {
+                        return err(l.at, format!("the character '{ch}' is not in \"blocks\""));
+                    };
                     cells.push(([x as i32, y as i32, z as i32], b));
                     (wide, deep) = (wide.max(x as i32), deep.max(z as i32));
                 }
             }
         }
         if cells.is_empty() || cells.len() > MOST || wide > 47 || deep > 47 || layers.len() > 96 {
-            return err(v.at, format!("a structure has 1 to {MOST} blocks, 48 wide, 48 deep and 96 high at most"));
+            return err(
+                v.at,
+                format!("a structure has 1 to {MOST} blocks, 48 wide, 48 deep and 96 high at most"),
+            );
         }
-        cells.iter_mut().for_each(|c| (c.0[0], c.0[2]) = (c.0[0] - wide / 2, c.0[2] - deep / 2));
+        cells
+            .iter_mut()
+            .for_each(|c| (c.0[0], c.0[2]) = (c.0[0] - wide / 2, c.0[2] - deep / 2));
         let appears = match get(f, "appears") {
             None => None,
             Some(a) => {
                 let af = object(a, &["on", "one_in"])?;
-                let on = list(need(a, af, "on")?)?.iter().map(named).collect::<Result<Vec<_>, _>>()?;
+                let on = list(need(a, af, "on")?)?
+                    .iter()
+                    .map(named)
+                    .collect::<Result<Vec<_>, _>>()?;
                 let n = need(a, af, "one_in")?;
                 match integer(n)? {
                     k @ 4..=1_000_000 => Some((on, k as u32)),
@@ -228,7 +275,11 @@ fn structures(v: &Value) -> Result<Vec<Structure>, Error> {
                 }
             }
         };
-        out.push(Structure { name: name.clone(), blocks: cells, appears });
+        out.push(Structure {
+            name: name.clone(),
+            blocks: cells,
+            appears,
+        });
     }
     Ok(out)
 }
@@ -252,8 +303,15 @@ pub struct BlockDef {
     pub faces: Box<[Face; 3]>,
 }
 
-const SOUND_OF: [(&str, Block); 7] =
-    [("stone", block::STONE), ("dirt", block::DIRT), ("sand", block::SAND), ("wood", block::PLANKS), ("glass", block::GLASS), ("leaves", block::LEAVES), ("snow", block::SNOW)];
+const SOUND_OF: [(&str, Block); 7] = [
+    ("stone", block::STONE),
+    ("dirt", block::DIRT),
+    ("sand", block::SAND),
+    ("wood", block::PLANKS),
+    ("glass", block::GLASS),
+    ("leaves", block::LEAVES),
+    ("snow", block::SNOW),
+];
 
 /// The `blocks` of an add-on (they get their ids before anything is
 /// compiled, so that every add-on can use every block by name).
@@ -266,11 +324,20 @@ pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
     };
     let mut out: Vec<BlockDef> = Vec::new();
     for (at, name, v) in object(list, &[])? {
-        let valid = !name.is_empty() && name.len() <= MAX_NAME && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let valid = !name.is_empty()
+            && name.len() <= MAX_NAME
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         if !valid {
-            return err(*at, format!("a block's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
+            return err(
+                *at,
+                format!("a block's name has 1 to {MAX_NAME} of a-z, 0-9 and _"),
+            );
         }
-        if (0..=255).any(|b| block::is_own(b) && block::name(b) == name) || ["x", "y", "z"].contains(&name.as_str()) {
+        if (0..=255).any(|b| block::is_own(b) && block::name(b) == name)
+            || ["x", "y", "z"].contains(&name.as_str())
+        {
             return err(*at, format!("\"{name}\" is already a block of the game"));
         }
         let f = object(v, &["texture", "light", "clear", "falls", "sound", "drops"])?;
@@ -279,13 +346,28 @@ pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
             Some(Kind::Bool(true)) => Ok(true),
             _ => err(get(f, k).unwrap().at, format!("\"{k}\" is true or false")),
         };
-        let light = get(f, "light").map(|v| integer(v).and_then(|l| if (0..=15).contains(&l) { Ok(l) } else { err(v.at, "light goes from 0 to 15") })).transpose()?;
+        let light = get(f, "light")
+            .map(|v| {
+                integer(v).and_then(|l| {
+                    if (0..=15).contains(&l) {
+                        Ok(l)
+                    } else {
+                        err(v.at, "light goes from 0 to 15")
+                    }
+                })
+            })
+            .transpose()?;
         let behaviour = match (light.filter(|&l| l > 0), flag("clear")?, flag("falls")?) {
             (None, false, false) => Behaviour::Solid,
             (Some(l), false, false) => Behaviour::Glowing(l as u8),
             (None, true, false) => Behaviour::Clear,
             (None, false, true) => Behaviour::Loose,
-            _ => return err(v.at, "a block may have one of light, clear or falls, not more"),
+            _ => {
+                return err(
+                    v.at,
+                    "a block may have one of light, clear or falls, not more",
+                );
+            }
         };
         let sounds_like = match get(f, "sound") {
             None => block::STONE,
@@ -293,15 +375,28 @@ pub fn blocks(root: &Value) -> Result<Vec<BlockDef>, Error> {
         };
         let drops = match get(f, "drops") {
             None => Drops::Itself,
-            Some(Value { kind: Kind::Text(t), .. }) if t == "nothing" => Drops::Nothing,
-            Some(Value { kind: Kind::Text(t), at }) => Drops::Named(*at, t.clone()),
+            Some(Value {
+                kind: Kind::Text(t),
+                ..
+            }) if t == "nothing" => Drops::Nothing,
+            Some(Value {
+                kind: Kind::Text(t),
+                at,
+            }) => Drops::Named(*at, t.clone()),
             Some(d) => return err(d.at, "\"drops\" is the name of a block, or nothing"),
         };
         let texture = need(v, f, "texture")?;
         let clear = behaviour == Behaviour::Clear;
         let seed = out.len() as i32 * 7919 + name.len() as i32;
         let faces = texture_of(texture, clear, seed)?;
-        out.push(BlockDef { at: *at, name: name.clone(), behaviour, sounds_like, drops, faces: Box::new(faces) });
+        out.push(BlockDef {
+            at: *at,
+            name: name.clone(),
+            behaviour,
+            sounds_like,
+            drops,
+            faces: Box::new(faces),
+        });
     }
     Ok(out)
 }
@@ -315,13 +410,27 @@ pub struct CreatureDef {
 }
 
 const BEHAVIOURS: [&str; 5] = ["curious", "shy", "herd", "flying", "swimming"];
-const VOICES: [&str; 6] = ["mossling", "dunehopper", "frosthorn", "glimmer", "skylark", "duskfox"];
+const VOICES: [&str; 6] = [
+    "mossling",
+    "dunehopper",
+    "frosthorn",
+    "glimmer",
+    "skylark",
+    "duskfox",
+];
 const MOTIONS: [&str; 5] = ["still", "leg", "wing", "head", "tail"];
 
 fn number(v: &Value, range: std::ops::RangeInclusive<f64>) -> Result<f32, Error> {
     match v.kind {
         Kind::Number(n) if range.contains(&n) => Ok(n as f32),
-        _ => err(v.at, format!("expected a number from {} to {}", range.start(), range.end())),
+        _ => err(
+            v.at,
+            format!(
+                "expected a number from {} to {}",
+                range.start(),
+                range.end()
+            ),
+        ),
     }
 }
 
@@ -335,15 +444,37 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
     };
     let mut out = Vec::new();
     for (at, name, v) in object(all, &[])? {
-        let valid = !name.is_empty() && name.len() <= MAX_NAME && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let valid = !name.is_empty()
+            && name.len() <= MAX_NAME
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         if !valid {
-            return err(*at, format!("a creature's name has 1 to {MAX_NAME} of a-z, 0-9 and _"));
+            return err(
+                *at,
+                format!("a creature's name has 1 to {MAX_NAME} of a-z, 0-9 and _"),
+            );
         }
-        if species::all()[..species::GAME].iter().any(|s| s.name == *name) {
+        if species::all()[..species::GAME]
+            .iter()
+            .any(|s| s.name == *name)
+        {
             return err(*at, format!("\"{name}\" is already a creature of the game"));
         }
-        let f = object(v, &["behaviour", "lives_on", "time", "voice", "glows", "speed", "parts"])?;
-        let behaviour = species::Behaviour::ALL[index_of(&BEHAVIOURS, need(v, f, "behaviour")?, "behaviour")? as usize];
+        let f = object(
+            v,
+            &[
+                "behaviour",
+                "lives_on",
+                "time",
+                "voice",
+                "glows",
+                "speed",
+                "parts",
+            ],
+        )?;
+        let behaviour = species::Behaviour::ALL
+            [index_of(&BEHAVIOURS, need(v, f, "behaviour")?, "behaviour")? as usize];
         // What it does not say, it takes from the game's creature of its ways.
         let mut s = behaviour.example().clone();
         s.parts.clear();
@@ -351,7 +482,23 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
         (s.name, s.behaviour, s.night, s.glows) = (name.clone(), behaviour, false, false);
         s.lives_on = list(need(v, f, "lives_on")?)?
             .iter()
-            .map(|b| block_named(text(b)?).filter(|&k| k != block::AIR && block::is_water(k) == swims).map_or_else(|| err(b.at, if swims { "what swims lives on water" } else { "not a block it can stand on" }), Ok))
+            .map(|b| {
+                block_named(text(b)?)
+                    .filter(|&k| k != block::AIR && block::is_water(k) == swims)
+                    .map_or_else(
+                        || {
+                            err(
+                                b.at,
+                                if swims {
+                                    "what swims lives on water"
+                                } else {
+                                    "not a block it can stand on"
+                                },
+                            )
+                        },
+                        Ok,
+                    )
+            })
             .collect::<Result<_, _>>()?;
         if s.lives_on.is_empty() {
             return err(v.at, "\"lives_on\" needs at least one block");
@@ -371,10 +518,13 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
         }
         let mut textures: Vec<[Face; 3]> = Vec::new();
         let mut texture = |faces: [Face; 3]| -> u8 {
-            let i = textures.iter().position(|t| *t == faces).unwrap_or_else(|| {
-                textures.push(faces);
-                textures.len() - 1
-            });
+            let i = textures
+                .iter()
+                .position(|t| *t == faces)
+                .unwrap_or_else(|| {
+                    textures.push(faces);
+                    textures.len() - 1
+                });
             i as u8
         };
         let parts = list(need(v, f, "parts")?)?;
@@ -383,15 +533,22 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
         }
         for (k, p) in parts.iter().enumerate() {
             let pf = object(p, &["at", "size", "texture", "face", "moves"])?;
-            let xyz = |key: &str, range: std::ops::RangeInclusive<f64>| -> Result<[f32; 3], Error> {
-                let l = list(need(p, pf, key)?)?;
-                match l {
-                    [x, y, z] => Ok([number(x, range.clone())?, number(y, range.clone())?, number(z, range)?]),
-                    _ => err(need(p, pf, key)?.at, format!("\"{key}\" takes [x, y, z]")),
-                }
-            };
+            let xyz =
+                |key: &str, range: std::ops::RangeInclusive<f64>| -> Result<[f32; 3], Error> {
+                    let l = list(need(p, pf, key)?)?;
+                    match l {
+                        [x, y, z] => Ok([
+                            number(x, range.clone())?,
+                            number(y, range.clone())?,
+                            number(z, range)?,
+                        ]),
+                        _ => err(need(p, pf, key)?.at, format!("\"{key}\" takes [x, y, z]")),
+                    }
+                };
             let faces = texture_of(need(p, pf, "texture")?, false, k as i32 * 31 + 7)?;
-            let face = get(pf, "face").map(|v| face(v, false, k as i32 * 31 + 8)).transpose()?;
+            let face = get(pf, "face")
+                .map(|v| face(v, false, k as i32 * 31 + 8))
+                .transpose()?;
             let motion = match get(pf, "moves") {
                 None => Motion::Still,
                 Some(m) => Motion::ALL[index_of(&MOTIONS, m, "way to move")? as usize],
@@ -408,7 +565,11 @@ pub fn creatures(root: &Value) -> Result<Vec<CreatureDef>, Error> {
             return err(v.at, "a creature has at most 8 different textures");
         }
         s.fit_to_parts();
-        out.push(CreatureDef { at: *at, species: s, textures });
+        out.push(CreatureDef {
+            at: *at,
+            species: s,
+            textures,
+        });
     }
     Ok(out)
 }
@@ -429,7 +590,11 @@ fn texture_of(texture: &Value, clear: bool, seed: i32) -> Result<[Face; 3], Erro
 
 /// `#rrggbb`.
 fn color(v: &Value) -> Result<u32, Error> {
-    match text(v)?.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok()) {
+    match text(v)?
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+    {
         Some(c) => Ok(c),
         None => err(v.at, "a colour is written #rrggbb, like #ff8000"),
     }
@@ -443,15 +608,23 @@ fn face(v: &Value, clear: bool, seed: i32) -> Result<Face, Error> {
         let mut palette = Vec::new();
         for (at, key, c) in object(colors, &[])? {
             let mut k = key.chars();
-            let (Some(ch), None) = (k.next(), k.next()) else { return err(*at, "each colour is named by one character") };
+            let (Some(ch), None) = (k.next(), k.next()) else {
+                return err(*at, "each colour is named by one character");
+            };
             let rgb = match &c.kind {
                 Kind::Text(t) if t == "clear" && clear => CLEAR_TEXEL,
-                Kind::Text(t) if t == "clear" => return err(c.at, "only blocks with \"clear: true\" may have holes"),
+                Kind::Text(t) if t == "clear" => {
+                    return err(c.at, "only blocks with \"clear: true\" may have holes");
+                }
                 _ => color(c)?,
             };
             palette.push((ch, rgb));
         }
-        let rows: Vec<&str> = text(p)?.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let rows: Vec<&str> = text(p)?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
         if rows.len() != 16 || rows.iter().any(|r| r.chars().count() != 16) {
             return err(p.at, "\"pixels\" are 16 lines of 16 characters");
         }
@@ -459,7 +632,12 @@ fn face(v: &Value, clear: bool, seed: i32) -> Result<Face, Error> {
         for (i, ch) in rows.iter().flat_map(|r| r.chars()).enumerate() {
             match palette.iter().find(|p| p.0 == ch) {
                 Some(&(_, c)) => out[i] = c,
-                None => return err(p.at, format!("the character '{ch}' has no colour in \"colors\"")),
+                None => {
+                    return err(
+                        p.at,
+                        format!("the character '{ch}' has no colour in \"colors\""),
+                    );
+                }
             }
         }
         return Ok(out);
@@ -472,8 +650,20 @@ fn face(v: &Value, clear: bool, seed: i32) -> Result<Face, Error> {
     };
     let name = text(p)?;
     match PATTERNS.iter().find(|q| q.0 == name) {
-        None => err(p.at, format!("there is no pattern \"{name}\": use {}", PATTERNS.map(|q| q.0).join(", "))),
-        Some(&(_, n)) if n != colors.len() => err(v.at, format!("the pattern \"{name}\" takes {n} colour{}", if n == 1 { "" } else { "s" })),
+        None => err(
+            p.at,
+            format!(
+                "there is no pattern \"{name}\": use {}",
+                PATTERNS.map(|q| q.0).join(", ")
+            ),
+        ),
+        Some(&(_, n)) if n != colors.len() => err(
+            v.at,
+            format!(
+                "the pattern \"{name}\" takes {n} colour{}",
+                if n == 1 { "" } else { "s" }
+            ),
+        ),
         Some(_) => Ok(pattern(name, &colors, seed).expect("checked above")),
     }
 }
@@ -482,7 +672,10 @@ fn index_of(list: &[&str], v: &Value, what: &str) -> Result<i32, Error> {
     let name = text(v)?;
     match list.iter().position(|n| *n == name) {
         Some(i) => Ok(i as i32),
-        None => err(v.at, format!("\"{name}\" is not a {what}: use {}", list.join(", "))),
+        None => err(
+            v.at,
+            format!("\"{name}\" is not a {what}: use {}", list.join(", ")),
+        ),
     }
 }
 
@@ -491,9 +684,17 @@ fn index_of(list: &[&str], v: &Value, what: &str) -> Result<i32, Error> {
 type Fields<'a> = &'a [(usize, String, Value)];
 
 fn object<'a>(v: &'a Value, allowed: &[&str]) -> Result<Fields<'a>, Error> {
-    let Kind::Object(f) = &v.kind else { return err(v.at, format!("expected fields, found {}", v.kind.name())) };
-    match f.iter().find(|f| !allowed.is_empty() && !allowed.contains(&f.1.as_str())) {
-        Some((at, name, _)) => err(*at, format!("unknown field \"{name}\": expected {}", allowed.join(", "))),
+    let Kind::Object(f) = &v.kind else {
+        return err(v.at, format!("expected fields, found {}", v.kind.name()));
+    };
+    match f
+        .iter()
+        .find(|f| !allowed.is_empty() && !allowed.contains(&f.1.as_str()))
+    {
+        Some((at, name, _)) => err(
+            *at,
+            format!("unknown field \"{name}\": expected {}", allowed.join(", ")),
+        ),
         None => Ok(f),
     }
 }
@@ -531,7 +732,20 @@ fn need<'a>(v: &Value, f: Fields<'a>, name: &str) -> Result<&'a Value, Error> {
 
 /// Checks an add-on already read from its file.
 pub fn load(root: &Value) -> Result<Program, Error> {
-    let f = object(root, &["name", "format", "vars", "recipes", "commands", "on", "blocks", "creatures", "structures"])?;
+    let f = object(
+        root,
+        &[
+            "name",
+            "format",
+            "vars",
+            "recipes",
+            "commands",
+            "on",
+            "blocks",
+            "creatures",
+            "structures",
+        ],
+    )?;
     let format = need(root, f, "format")?;
     if integer(format)? != 1 {
         return err(format.at, "this game reads format 1");
@@ -539,9 +753,15 @@ pub fn load(root: &Value) -> Result<Program, Error> {
     let name = need(root, f, "name")?;
     let structures = get(f, "structures").map_or(Ok(Vec::new()), structures)?;
     let names = structures.iter().map(|s| s.name.clone()).collect();
-    let mut c = Compiler { vars: Vec::new(), locals: Vec::new(), most: 0, structures: names };
+    let mut c = Compiler {
+        vars: Vec::new(),
+        locals: Vec::new(),
+        most: 0,
+        structures: names,
+    };
     let mut p = Program {
-        name: kbx_net::protocol::clean_chat(text(name)?).map_or_else(|| err(name.at, "the name is empty"), Ok)?,
+        name: kbx_net::protocol::clean_chat(text(name)?)
+            .map_or_else(|| err(name.at, "the name is empty"), Ok)?,
         vars: Vec::new(),
         recipes: Vec::new(),
         on: Vec::new(),
@@ -564,7 +784,9 @@ pub fn load(root: &Value) -> Result<Program, Error> {
             object(v, &[])?
                 .iter()
                 .map(|(at, name, n)| match (block_named(name), integer(n)?) {
-                    (None | Some(block::AIR | block::WATER), _) => err(*at, format!("\"{name}\" is not an item")),
+                    (None | Some(block::AIR | block::WATER), _) => {
+                        err(*at, format!("\"{name}\" is not an item"))
+                    }
                     (Some(b), n @ 1..=64) => Ok((b, n as u16)),
                     _ => err(n.at, "expected an amount from 1 to 64"),
                 })
@@ -572,14 +794,20 @@ pub fn load(root: &Value) -> Result<Program, Error> {
         };
         let (inputs, out) = (need(r, rf, "in")?, need(r, rf, "out")?);
         match (stacks(inputs)?, &stacks(out)?[..]) {
-            (i, _) if i.is_empty() || i.len() > 3 => return err(inputs.at, "a recipe takes 1 to 3 ingredients"),
+            (i, _) if i.is_empty() || i.len() > 3 => {
+                return err(inputs.at, "a recipe takes 1 to 3 ingredients");
+            }
             (i, &[o]) => p.recipes.push((i, o)),
             _ => return err(out.at, "a recipe gives exactly one thing"),
         }
     }
     if let Some(v) = get(f, "commands") {
         for (at, name, v) in object(v, &[])? {
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
                 return err(*at, "a command's name has only a-z, 0-9 and _ (no /)");
             }
             let cf = object(v, &["args", "do"])?;
@@ -595,7 +823,11 @@ pub fn load(root: &Value) -> Result<Program, Error> {
             }
             let names: Vec<&str> = args.iter().map(|a| a.0.as_str()).collect();
             let entry = c.entry(&names, None, need(v, cf, "do")?)?;
-            p.commands.push(Command { name: name.clone(), args, entry });
+            p.commands.push(Command {
+                name: name.clone(),
+                args,
+                entry,
+            });
         }
     }
     for h in get(f, "on").map_or(Ok(&[][..]), list)? {
@@ -610,13 +842,27 @@ pub fn load(root: &Value) -> Result<Program, Error> {
                 "dusk" => (Trigger::Dusk, &[][..]),
                 "rain" => (Trigger::Rain, &[][..]),
                 "clear" => (Trigger::Clear, &[][..]),
-                other => return err(e.at, format!("\"{other}\" is not an event: use start, broken, placed, dawn, dusk, rain or clear")),
+                other => {
+                    return err(
+                        e.at,
+                        format!(
+                            "\"{other}\" is not an event: use start, broken, placed, dawn, dusk, rain or clear"
+                        ),
+                    );
+                }
             },
             (None, Some(s)) => match s.kind {
-                Kind::Number(n) if (0.05..=86_400.0).contains(&n) => (Trigger::Every(n as f32), &[][..]),
+                Kind::Number(n) if (0.05..=86_400.0).contains(&n) => {
+                    (Trigger::Every(n as f32), &[][..])
+                }
                 _ => return err(s.at, "\"every\" takes seconds, from 0.05 to 86400"),
             },
-            _ => return err(h.at, "each entry of \"on\" needs either \"event\" or \"every\""),
+            _ => {
+                return err(
+                    h.at,
+                    "each entry of \"on\" needs either \"event\" or \"every\"",
+                );
+            }
         };
         p.on.push((trigger, c.entry(names, get(hf, "if"), need(h, hf, "do")?)?));
     }
@@ -634,18 +880,32 @@ impl Compiler {
     /// Checks that a new name is valid and free.
     fn declare(&self, at: usize, name: &str) -> Result<(), Error> {
         let mut chars = name.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let valid = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !valid {
-            return err(at, format!("\"{name}\" is not a valid name: use letters, digits and _"));
+            return err(
+                at,
+                format!("\"{name}\" is not a valid name: use letters, digits and _"),
+            );
         }
-        let taken = READINGS.iter().any(|r| r.0 == name) || FUNCTIONS.iter().any(|f| f.0 == name) || ["x", "y", "z"].contains(&name) || number_named(name).is_some();
+        let taken = READINGS.iter().any(|r| r.0 == name)
+            || FUNCTIONS.iter().any(|f| f.0 == name)
+            || ["x", "y", "z"].contains(&name)
+            || number_named(name).is_some();
         if taken || self.vars.iter().chain(&self.locals).any(|v| v == name) {
             return err(at, format!("the name \"{name}\" is already taken"));
         }
         Ok(())
     }
 
-    fn entry(&mut self, names: &[&str], condition: Option<&Value>, body: &Value) -> Result<Entry, Error> {
+    fn entry(
+        &mut self,
+        names: &[&str],
+        condition: Option<&Value>,
+        body: &Value,
+    ) -> Result<Entry, Error> {
         self.locals = names.iter().map(|n| n.to_string()).collect();
         self.most = names.len();
         let test = condition.map(|v| self.expr(v)).transpose()?;
@@ -654,7 +914,10 @@ impl Compiler {
             body = vec![Stmt::If(t, body, Vec::new())];
         }
         self.locals.clear();
-        Ok(Entry { locals: self.most, body })
+        Ok(Entry {
+            locals: self.most,
+            body,
+        })
     }
 
     /// A list of actions, or just one.
@@ -673,8 +936,12 @@ impl Compiler {
             return self.assignment(v.at, t);
         }
         const ACTIONS: &str = "say, place, build, give, spawn, sound, hour, weather, if, repeat, or a text like \"count = count + 1\"";
-        let Kind::Object(f) = &v.kind else { return err(v.at, format!("expected an action ({ACTIONS})")) };
-        let verbs = ["say", "place", "build", "give", "spawn", "sound", "hour", "weather", "if", "repeat"];
+        let Kind::Object(f) = &v.kind else {
+            return err(v.at, format!("expected an action ({ACTIONS})"));
+        };
+        let verbs = [
+            "say", "place", "build", "give", "spawn", "sound", "hour", "weather", "if", "repeat",
+        ];
         let Some((_, verb, arg)) = f.iter().find(|f| verbs.contains(&f.1.as_str())) else {
             return err(v.at, format!("no action here: use {ACTIONS}"));
         };
@@ -686,17 +953,30 @@ impl Compiler {
             }
             "place" => {
                 fields(&["place", "at"])?;
-                Stmt::Place { at: self.place_at(v, f)?, block: self.expr(arg)? }
+                Stmt::Place {
+                    at: self.place_at(v, f)?,
+                    block: self.expr(arg)?,
+                }
             }
             "build" => {
                 fields(&["build", "at", "turn"])?;
                 let name = text(arg)?;
                 let Some(k) = self.structures.iter().position(|s| s == name) else {
-                    return err(arg.at, format!("there is no structure \"{name}\" in this add-on"));
+                    return err(
+                        arg.at,
+                        format!("there is no structure \"{name}\" in this add-on"),
+                    );
                 };
                 let turn = get(f, "turn").map_or(Ok(Expr::Const(0)), |t| self.expr(t))?;
-                let quarters = binary(Op::Mul, binary(Op::Mod, turn, Expr::Const(4)), Expr::Const(256));
-                Stmt::Build { what: binary(Op::Add, quarters, Expr::Const(k as i32)), at: self.place_at(v, f)? }
+                let quarters = binary(
+                    Op::Mul,
+                    binary(Op::Mod, turn, Expr::Const(4)),
+                    Expr::Const(256),
+                );
+                Stmt::Build {
+                    what: binary(Op::Add, quarters, Expr::Const(k as i32)),
+                    at: self.place_at(v, f)?,
+                }
             }
             "weather" => {
                 fields(&["weather"])?;
@@ -705,17 +985,26 @@ impl Compiler {
             "give" => {
                 fields(&["give", "count"])?;
                 let count = get(f, "count").map_or(Ok(Expr::Const(1)), |n| self.expr(n))?;
-                Stmt::Give { block: self.expr(arg)?, count }
+                Stmt::Give {
+                    block: self.expr(arg)?,
+                    count,
+                }
             }
             "spawn" => {
                 fields(&["spawn", "at"])?;
                 let name = text(arg)?;
                 let Some(kind) = species::find(name) else {
                     let all: Vec<String> = species::all().iter().map(|s| s.name.clone()).collect();
-                    return err(arg.at, format!("\"{name}\" is not a creature: use {}", all.join(", ")));
+                    return err(
+                        arg.at,
+                        format!("\"{name}\" is not a creature: use {}", all.join(", ")),
+                    );
                 };
                 let kind = kind as i32;
-                Stmt::Spawn { kind, at: self.place_at(v, f)? }
+                Stmt::Spawn {
+                    kind,
+                    at: self.place_at(v, f)?,
+                }
             }
             "sound" => {
                 fields(&["sound"])?;
@@ -729,7 +1018,8 @@ impl Compiler {
                 fields(&["if", "then", "else"])?;
                 let test = self.expr(arg)?;
                 let then = self.actions(need(v, f, "then")?, depth + 1)?;
-                let other = get(f, "else").map_or(Ok(Vec::new()), |o| self.actions(o, depth + 1))?;
+                let other =
+                    get(f, "else").map_or(Ok(Vec::new()), |o| self.actions(o, depth + 1))?;
                 Stmt::If(test, then, other)
             }
             _ => {
@@ -748,7 +1038,11 @@ impl Compiler {
                 self.most = self.most.max(self.locals.len());
                 let body = self.actions(need(v, f, "do")?, depth + 1);
                 self.locals.pop();
-                Stmt::Repeat { times, counter: self.locals.len(), body: body? }
+                Stmt::Repeat {
+                    times,
+                    counter: self.locals.len(),
+                    body: body?,
+                }
             }
         })
     }
@@ -757,7 +1051,14 @@ impl Compiler {
         let at = need(v, f, "at")?;
         let l = list(at)?;
         if l.len() != N {
-            return err(at.at, if N == 3 { "\"at\" takes [x, y, z]" } else { "\"at\" takes [x, z]" });
+            return err(
+                at.at,
+                if N == 3 {
+                    "\"at\" takes [x, y, z]"
+                } else {
+                    "\"at\" takes [x, z]"
+                },
+            );
         }
         let all: Vec<Expr> = l.iter().map(|e| self.expr(e)).collect::<Result<_, _>>()?;
         Ok(all.try_into().unwrap())
@@ -765,10 +1066,22 @@ impl Compiler {
 
     /// `name = expression`, also `+=`, `-=`, `*=`.
     fn assignment(&self, at: usize, t: &str) -> Result<Stmt, Error> {
-        let mut e = ExprReader { c: self, s: t, base: at, i: 0, depth: 0, links: 0 };
-        let Token::Name(name) = e.next()? else { return err(at, "expected something like \"count = count + 1\"") };
+        let mut e = ExprReader {
+            c: self,
+            s: t,
+            base: at,
+            i: 0,
+            depth: 0,
+            links: 0,
+        };
+        let Token::Name(name) = e.next()? else {
+            return err(at, "expected something like \"count = count + 1\"");
+        };
         let Some(var) = self.vars.iter().position(|v| *v == name) else {
-            return err(at, format!("\"{name}\" is not one of this add-on's \"vars\""));
+            return err(
+                at,
+                format!("\"{name}\" is not one of this add-on's \"vars\""),
+            );
         };
         let op = match e.next()? {
             Token::Sign("=") => None,
@@ -778,10 +1091,13 @@ impl Compiler {
             _ => return err(at, format!("expected = after \"{name}\"")),
         };
         let v = e.whole()?;
-        Ok(Stmt::Set(var, match op {
-            None => v,
-            Some(op) => binary(op, Expr::Var(var), v),
-        }))
+        Ok(Stmt::Set(
+            var,
+            match op {
+                None => v,
+                Some(op) => binary(op, Expr::Var(var), v),
+            },
+        ))
     }
 
     /// Text with `{expressions}`; `{{` and `}}` are plain braces.
@@ -796,12 +1112,24 @@ impl Compiler {
                     i += 2;
                 }
                 '{' => {
-                    let Some(n) = t[i..].find('}') else { return err(v.at + i, "this { has no }") };
+                    let Some(n) = t[i..].find('}') else {
+                        return err(v.at + i, "this { has no }");
+                    };
                     if !plain.is_empty() {
                         out.push(Piece::Text(std::mem::take(&mut plain)));
                     }
                     let inside = &t[i + 1..i + n];
-                    out.push(Piece::Number(ExprReader { c: self, s: inside, base: v.at + i + 1, i: 0, depth: 0, links: 0 }.whole()?));
+                    out.push(Piece::Number(
+                        ExprReader {
+                            c: self,
+                            s: inside,
+                            base: v.at + i + 1,
+                            i: 0,
+                            depth: 0,
+                            links: 0,
+                        }
+                        .whole()?,
+                    ));
                     i += n + 1;
                 }
                 '}' => return err(v.at + i, "this } has no {"),
@@ -820,9 +1148,19 @@ impl Compiler {
     /// A number, or a text with an expression.
     fn expr(&self, v: &Value) -> Result<Expr, Error> {
         match &v.kind {
-            Kind::Text(t) => ExprReader { c: self, s: t, base: v.at, i: 0, depth: 0, links: 0 }.whole(),
+            Kind::Text(t) => ExprReader {
+                c: self,
+                s: t,
+                base: v.at,
+                i: 0,
+                depth: 0,
+                links: 0,
+            }
+            .whole(),
             Kind::Bool(b) => Ok(Expr::Const(*b as i32)),
-            _ => integer(v).map(Expr::Const).or_else(|_| err(v.at, "expected a whole number or a text with an expression")),
+            _ => integer(v)
+                .map(Expr::Const)
+                .or_else(|_| err(v.at, "expected a whole number or a text with an expression")),
         }
     }
 }
@@ -866,8 +1204,20 @@ pub fn apply(op: Op, a: i32, b: i32) -> i32 {
         Op::Add => a.wrapping_add(b),
         Op::Sub => a.wrapping_sub(b),
         Op::Mul => a.wrapping_mul(b),
-        Op::Div => if b == 0 { 0 } else { a.wrapping_div_euclid(b) },
-        Op::Mod => if b == 0 { 0 } else { a.wrapping_rem_euclid(b) },
+        Op::Div => {
+            if b == 0 {
+                0
+            } else {
+                a.wrapping_div_euclid(b)
+            }
+        }
+        Op::Mod => {
+            if b == 0 {
+                0
+            } else {
+                a.wrapping_rem_euclid(b)
+            }
+        }
         Op::Eq => (a == b) as i32,
         Op::Ne => (a != b) as i32,
         Op::Lt => (a < b) as i32,
@@ -899,19 +1249,30 @@ impl ExprReader<'_> {
     fn next(&mut self) -> Result<Token, Error> {
         self.skip();
         let rest = &self.s[self.i..];
-        let Some(c) = rest.chars().next() else { return Ok(Token::End) };
+        let Some(c) = rest.chars().next() else {
+            return Ok(Token::End);
+        };
         if c.is_ascii_digit() {
-            let n = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-            let Ok(v) = rest[..n].parse() else { return self.fail("this number is too big") };
+            let n = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            let Ok(v) = rest[..n].parse() else {
+                return self.fail("this number is too big");
+            };
             self.i += n;
             return Ok(Token::Number(v));
         }
         if c.is_ascii_alphabetic() || c == '_' {
-            let n = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.').unwrap_or(rest.len());
+            let n = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+                .unwrap_or(rest.len());
             self.i += n;
             return Ok(Token::Name(rest[..n].to_string()));
         }
-        let signs = ["||", "&&", "==", "!=", "<=", ">=", "+=", "-=", "*=", "<", ">", "+", "-", "*", "/", "%", "!", "(", ")", ",", "="];
+        let signs = [
+            "||", "&&", "==", "!=", "<=", ">=", "+=", "-=", "*=", "<", ">", "+", "-", "*", "/",
+            "%", "!", "(", ")", ",", "=",
+        ];
         match signs.into_iter().find(|s| rest.starts_with(s)) {
             Some(s) => {
                 self.i += s.len();
@@ -940,7 +1301,9 @@ impl ExprReader<'_> {
     }
 
     fn level(&mut self, l: usize) -> Result<Expr, Error> {
-        let Some(ops) = LEVELS.get(l) else { return self.unary() };
+        let Some(ops) = LEVELS.get(l) else {
+            return self.unary();
+        };
         let mut a = self.level(l + 1)?;
         while let Some(&(_, op)) = ops.iter().find(|o| self.take(o.0)) {
             self.links += 1;
@@ -978,7 +1341,10 @@ impl ExprReader<'_> {
             Token::Name(n) if self.take("(") => {
                 let Some(&(_, f, count)) = FUNCTIONS.iter().find(|f| f.0 == n) else {
                     self.i = start;
-                    return self.fail(format!("there is no function \"{n}\": use {}", FUNCTIONS.map(|f| f.0).join(", ")));
+                    return self.fail(format!(
+                        "there is no function \"{n}\": use {}",
+                        FUNCTIONS.map(|f| f.0).join(", ")
+                    ));
                 };
                 let mut args = Vec::new();
                 for k in 0..count {
@@ -995,8 +1361,17 @@ impl ExprReader<'_> {
             Token::Name(n) => {
                 let local = self.c.locals.iter().position(|l| *l == n).map(Expr::Local);
                 let var = || self.c.vars.iter().position(|v| *v == n).map(Expr::Var);
-                let reading = || READINGS.iter().find(|r| r.0 == n).map(|r| Expr::Call(r.1, Vec::new()));
-                match local.or_else(var).or_else(reading).or_else(|| number_named(&n).map(Expr::Const)) {
+                let reading = || {
+                    READINGS
+                        .iter()
+                        .find(|r| r.0 == n)
+                        .map(|r| Expr::Call(r.1, Vec::new()))
+                };
+                match local
+                    .or_else(var)
+                    .or_else(reading)
+                    .or_else(|| number_named(&n).map(Expr::Const))
+                {
                     Some(e) => e,
                     None => {
                         self.i = start;
@@ -1038,7 +1413,11 @@ mod tests {
 
     #[test]
     fn mistakes_are_placed_and_explained() {
-        let with = |action: &str| format!("{{\"format\": 1, \"name\": \"t\", \"vars\": {{\"n\": 0}},\n\"on\": [{{\"event\": \"broken\", \"do\": {action}}}]}}");
+        let with = |action: &str| {
+            format!(
+                "{{\"format\": 1, \"name\": \"t\", \"vars\": {{\"n\": 0}},\n\"on\": [{{\"event\": \"broken\", \"do\": {action}}}]}}"
+            )
+        };
         // ^ marks where the mistake must be reported.
         for (marked, words) in [
             (r#""n = ^m + 1""#, "\"m\" is not known"),
@@ -1059,19 +1438,46 @@ mod tests {
             let line = source.lines().nth(1).unwrap();
             let column = line.find('^').unwrap() + 1;
             let (l, c, what) = fails(&source.replace('^', ""));
-            assert!((l, c) == (2, column) && what.contains(words), "{marked}: {l}:{c} {what}");
+            assert!(
+                (l, c) == (2, column) && what.contains(words),
+                "{marked}: {l}:{c} {what}"
+            );
         }
         assert!(fails("{\"name\": \"t\"}").2.contains("format"));
-        assert!(fails("{\"format\": 2, \"name\": \"t\"}").2.contains("format 1"));
-        assert!(fails("{\"format\": 1, \"name\": \"t\", \"vars\": {\"stone\": 1}}").2.contains("taken"));
+        assert!(
+            fails("{\"format\": 2, \"name\": \"t\"}")
+                .2
+                .contains("format 1")
+        );
+        assert!(
+            fails("{\"format\": 1, \"name\": \"t\", \"vars\": {\"stone\": 1}}")
+                .2
+                .contains("taken")
+        );
         assert!(read(&with(&format!("\"n = {}1\"", "(".repeat(50_000)))).is_err());
         assert!(read(&with(&format!("\"n = 1{}\"", " + n".repeat(50_000)))).is_err());
     }
 
     #[test]
     fn operators_bind_as_expected() {
-        let c = Compiler { vars: vec!["n".into()], locals: vec![], most: 0, structures: vec![] };
-        let e = |s: &str| ExprReader { c: &c, s, base: 0, i: 0, depth: 0, links: 0 }.whole().unwrap();
+        let c = Compiler {
+            vars: vec!["n".into()],
+            locals: vec![],
+            most: 0,
+            structures: vec![],
+        };
+        let e = |s: &str| {
+            ExprReader {
+                c: &c,
+                s,
+                base: 0,
+                i: 0,
+                depth: 0,
+                links: 0,
+            }
+            .whole()
+            .unwrap()
+        };
         for (s, v) in [
             ("1 + 2 * 3", 7),
             ("(1 + 2) * 3", 9),
@@ -1086,6 +1492,9 @@ mod tests {
         ] {
             assert_eq!(e(s), Expr::Const(v), "{s}");
         }
-        assert_eq!(e("n - 1"), Expr::Bin(Op::Sub, Box::new(Expr::Var(0)), Box::new(Expr::Const(1))));
+        assert_eq!(
+            e("n - 1"),
+            Expr::Bin(Op::Sub, Box::new(Expr::Var(0)), Box::new(Expr::Const(1)))
+        );
     }
 }

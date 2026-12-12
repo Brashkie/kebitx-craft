@@ -12,14 +12,22 @@ pub const FILE: &str = "level.dat";
 pub const PALETTE: &str = "blocks.txt";
 
 pub fn load_palette(dir: &Path) -> Palette {
-    std::fs::read_to_string(dir.join(PALETTE)).map(|t| Palette::parse(&t)).unwrap_or_default()
+    std::fs::read_to_string(dir.join(PALETTE))
+        .map(|t| Palette::parse(&t))
+        .unwrap_or_default()
 }
 
 pub fn save_palette(dir: &Path, p: &Palette) {
     if p.is_empty() {
         return;
     }
-    let write = replace(&dir.join(PALETTE), &format!("# Blocks of add-ons in this world: never change these ids by hand\n{}", p.to_text()));
+    let write = replace(
+        &dir.join(PALETTE),
+        &format!(
+            "# Blocks of add-ons in this world: never change these ids by hand\n{}",
+            p.to_text()
+        ),
+    );
     if let Err(e) = write {
         eprintln!("error: cannot save {PALETTE}: {e}");
     }
@@ -47,7 +55,10 @@ pub fn save_variables(dir: &Path, text: &str) -> std::io::Result<()> {
     if text.is_empty() && !dir.join(VARIABLES).exists() {
         return Ok(());
     }
-    replace(&dir.join(VARIABLES), &format!("# Variables of add-ons in this world: file, name, value\n{text}"))
+    replace(
+        &dir.join(VARIABLES),
+        &format!("# Variables of add-ons in this world: file, name, value\n{text}"),
+    )
 }
 
 #[derive(Clone)]
@@ -66,9 +77,18 @@ pub struct Level {
 impl Level {
     pub fn to_text(&self) -> String {
         let mut s = String::from("# Kebitx level\nversion=1\n");
-        s += &format!("seed={}\ntime={}\nweather={}\n", self.seed, self.time, self.weather);
-        s += &format!("pos={},{},{}\nlook={},{}\n", self.pos[0], self.pos[1], self.pos[2], self.yaw, self.pitch);
-        s += &format!("flying={}\ncreative={}\nselected={}\n", self.flying as u8, self.inventory.creative as u8, self.inventory.selected);
+        s += &format!(
+            "seed={}\ntime={}\nweather={}\n",
+            self.seed, self.time, self.weather
+        );
+        s += &format!(
+            "pos={},{},{}\nlook={},{}\n",
+            self.pos[0], self.pos[1], self.pos[2], self.yaw, self.pitch
+        );
+        s += &format!(
+            "flying={}\ncreative={}\nselected={}\n",
+            self.flying as u8, self.inventory.creative as u8, self.inventory.selected
+        );
         for (i, st) in self.inventory.slots.iter().enumerate() {
             if !st.is_empty() {
                 s += &format!("slot={},{},{}\n", i, st.block, st.count);
@@ -89,8 +109,16 @@ impl Level {
             inventory: Inventory::default(),
         };
         let mut has_seed = false;
-        let floats = |v: &str| v.split(',').map(|p| p.trim().parse::<f32>().ok()).collect::<Option<Vec<f32>>>();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let floats = |v: &str| {
+            v.split(',')
+                .map(|p| p.trim().parse::<f32>().ok())
+                .collect::<Option<Vec<f32>>>()
+        };
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
             let (k, v) = line.split_once('=')?;
             match k.trim() {
                 "version" => (v.trim() == "1").then_some(())?,
@@ -112,10 +140,16 @@ impl Level {
                 "creative" => lv.inventory.creative = v.trim() == "1",
                 "selected" => lv.inventory.selected = v.trim().parse::<usize>().ok()?.min(8),
                 "slot" => {
-                    let p: Vec<u32> = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+                    let p: Vec<u32> = v
+                        .split(',')
+                        .map(|x| x.trim().parse().ok())
+                        .collect::<Option<_>>()?;
                     let (i, b, n) = (*p.first()? as usize, *p.get(1)?, *p.get(2)?);
                     if i < SLOTS && b < 256 && kbx_voxel::custom::is_item(b as u8) {
-                        lv.inventory.slots[i] = Stack { block: b as u8, count: n.min(64) as u16 };
+                        lv.inventory.slots[i] = Stack {
+                            block: b as u8,
+                            count: n.min(64) as u16,
+                        };
                     }
                 }
                 _ => {} // unknown keys are ignored (forward compatibility)
@@ -144,7 +178,16 @@ mod tests {
         inv.add(DIRT, 70);
         inv.add(BRICK, 3);
         inv.selected = 4;
-        let lv = Level { seed: 99, time: 0.6, weather: "1,42".into(), pos: [1.5, 70.0, -3.25], yaw: 1.0, pitch: -0.5, flying: true, inventory: inv };
+        let lv = Level {
+            seed: 99,
+            time: 0.6,
+            weather: "1,42".into(),
+            pos: [1.5, 70.0, -3.25],
+            yaw: 1.0,
+            pitch: -0.5,
+            flying: true,
+            inventory: inv,
+        };
         let back = Level::from_text(&lv.to_text()).unwrap();
         assert_eq!((back.seed, back.weather.as_str()), (99, "1,42"));
         assert_eq!(back.pos, [1.5, 70.0, -3.25]);

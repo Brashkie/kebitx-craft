@@ -23,7 +23,13 @@ impl Conn {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?; // small messages: no Nagle delay
         let peer = stream.peer_addr().ok();
-        Ok(Conn { stream, inbox: Vec::new(), outbox: Vec::new(), closed: false, peer })
+        Ok(Conn {
+            stream,
+            inbox: Vec::new(),
+            outbox: Vec::new(),
+            closed: false,
+            peer,
+        })
     }
 
     pub fn is_closed(&self) -> bool {

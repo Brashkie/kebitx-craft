@@ -45,7 +45,9 @@ pub struct Rain {
 impl Rain {
     pub fn new() -> Rain {
         let mut rng = Rng::new(0xD209);
-        let mut drops: Vec<[f32; 3]> = (0..DROPS).map(|_| [rng.unit(), rng.unit(), rng.unit()]).collect();
+        let mut drops: Vec<[f32; 3]> = (0..DROPS)
+            .map(|_| [rng.unit(), rng.unit(), rng.unit()])
+            .collect();
         // Neighbours together: the kernel takes 8 at a time, and skips those
         // of a place that is behind the camera.
         let cell = |d: &[f32; 3]| d.map(|v| (v * 8.0) as u32);
@@ -54,7 +56,9 @@ impl Rain {
             (x, if x % 2 == 0 { z } else { 7 - z }, y)
         });
         Rain {
-            seed: (0..3).flat_map(|a| drops.iter().map(move |d| d[a])).collect(),
+            seed: (0..3)
+                .flat_map(|a| drops.iter().map(move |d| d[a]))
+                .collect(),
             key: None,
             tops: [vec![0.0; GRID * GRID], vec![0.0; GRID * GRID]],
             biomes: HashMap::new(),
@@ -76,7 +80,9 @@ impl Rain {
         self.age += dt;
         let cell = [eye.x, eye.y, eye.z].map(|v| v.floor() as i32);
         let version = world.mesh_version();
-        let stale = self.key.is_none_or(|(c, v)| c != cell || (v != version && self.age > 0.25));
+        let stale = self
+            .key
+            .is_none_or(|(c, v)| c != cell || (v != version && self.age > 0.25));
         if stale {
             self.key = Some((cell, version));
             self.age = 0.0;
@@ -86,7 +92,15 @@ impl Rain {
         if self.noise <= 0.0 && dt > 0.0 {
             self.noise = kbx_audio::synth::RAIN_SECONDS * 0.5;
             // Under a roof it is still heard, far away.
-            sfx.play(Sound::Rain, rain * (0.12 + 0.88 * self.open) * if self.open > 0.0 || self.rains_near() { 1.0 } else { 0.0 });
+            sfx.play(
+                Sound::Rain,
+                rain * (0.12 + 0.88 * self.open)
+                    * if self.open > 0.0 || self.rains_near() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+            );
         }
     }
 
@@ -102,9 +116,21 @@ impl Rain {
         let (mut near, mut open) = (0, 0);
         for i in 0..GRID * GRID {
             let (x, z) = (ex - HALF + (i % GRID) as i32, ez - HALF + (i / GRID) as i32);
-            let (key, lx, lz) = ((x.div_euclid(W), z.div_euclid(W)), x.rem_euclid(W) as usize, z.rem_euclid(W) as usize);
-            let top = world.columns.get(&key).map_or(0, |c| (0..CHUNK_H).rev().find(|&y| c.blocks[Column::index(lx, y, lz)] != AIR).map_or(0, |y| y as i32 + 1));
-            let biome = self.biomes.entry(key).or_insert_with(|| world.generator.biomes(key.0, key.1))[lz * CHUNK_W + lx];
+            let (key, lx, lz) = (
+                (x.div_euclid(W), z.div_euclid(W)),
+                x.rem_euclid(W) as usize,
+                z.rem_euclid(W) as usize,
+            );
+            let top = world.columns.get(&key).map_or(0, |c| {
+                (0..CHUNK_H)
+                    .rev()
+                    .find(|&y| c.blocks[Column::index(lx, y, lz)] != AIR)
+                    .map_or(0, |y| y as i32 + 1)
+            });
+            let biome = self
+                .biomes
+                .entry(key)
+                .or_insert_with(|| world.generator.biomes(key.0, key.1))[lz * CHUNK_W + lx];
             let snow = biome == Biome::Tundra || top >= SNOW_LINE;
             let (rains, snows) = (biome != Biome::Desert && !snow, snow);
             self.tops[0][i] = if rains { top as f32 } else { 1e9 };
@@ -121,7 +147,10 @@ impl Rain {
     pub fn draw(&self, r: &mut Renderer, cam: &Camera, rain: f32, sky: u32, pool: &JobPool) {
         let Some((cell, _)) = self.key else { return };
         let eye = [cam.pos.x, cam.pos.y, cam.pos.z];
-        let org = [(cell[0] - HALF) as f32 - eye[0], (cell[2] - HALF) as f32 - eye[2]];
+        let org = [
+            (cell[0] - HALF) as f32 - eye[0],
+            (cell[2] - HALF) as f32 - eye[2],
+        ];
         for (k, speed) in [RAIN_SPEED, SNOW_SPEED].into_iter().enumerate() {
             if self.tops[k].iter().all(|&t| t > 1e8) {
                 continue;
@@ -129,13 +158,41 @@ impl Rain {
             let top: Vec<f32> = self.tops[k].iter().map(|t| t - eye[1]).collect();
             // The pattern stays in the world while the camera moves.
             let v = [speed.x, speed.y, speed.z];
-            let shift = std::array::from_fn(|a| ((v[a] as f64 * self.time - eye[a] as f64) / BOX[a] as f64 + 0.5).rem_euclid(1.0) as f32);
+            let shift = std::array::from_fn(|a| {
+                ((v[a] as f64 * self.time - eye[a] as f64) / BOX[a] as f64 + 0.5).rem_euclid(1.0)
+                    as f32
+            });
             let streak = speed * (1.0 / 26.0); // as long as an eye, or a camera, blurs
             let q = match k {
-                0 => Fall { step: [streak.x, streak.y, streak.z], width: 0.016, color: lerp_rgb(sky, 0xFFFFFF, 0.30), alpha: 135.0 * rain, ..Fall::default() },
-                _ => Fall { step: [0.0, -0.065, 0.0], sway: 0.35, phase: (self.time * 0.23).rem_euclid(1.0) as f32, width: 0.065, color: lerp_rgb(sky, 0xFFFFFF, 0.70), alpha: 240.0 * rain, ..Fall::default() },
+                0 => Fall {
+                    step: [streak.x, streak.y, streak.z],
+                    width: 0.016,
+                    color: lerp_rgb(sky, 0xFFFFFF, 0.30),
+                    alpha: 135.0 * rain,
+                    ..Fall::default()
+                },
+                _ => Fall {
+                    step: [0.0, -0.065, 0.0],
+                    sway: 0.35,
+                    phase: (self.time * 0.23).rem_euclid(1.0) as f32,
+                    width: 0.065,
+                    color: lerp_rgb(sky, 0xFFFFFF, 0.70),
+                    alpha: 240.0 * rain,
+                    ..Fall::default()
+                },
             };
-            r.draw_fall(cam, &Fall { shift, size: BOX, org, ..q }, &top, &self.seed, pool);
+            r.draw_fall(
+                cam,
+                &Fall {
+                    shift,
+                    size: BOX,
+                    org,
+                    ..q
+                },
+                &top,
+                &self.seed,
+                pool,
+            );
         }
     }
 }
@@ -164,11 +221,18 @@ mod tests {
             let i = ((z - 8 + HALF) * GRID as i32 + x - 8 + HALF) as usize;
             r.tops[0][i].min(r.tops[1][i])
         };
-        assert_eq!((top(&r, 8, 8), r.open), (ground as f32 + 9.0, 0.0), "under the roof");
+        assert_eq!(
+            (top(&r, 8, 8), r.open),
+            (ground as f32 + 9.0, 0.0),
+            "under the roof"
+        );
         assert!(top(&r, 0, 8) < ground as f32 + 8.0, "beside it");
         // Each place has one kind of weather at most, and a desert none.
         let g = kbx_voxel::worldgen::WorldGen::new(1337);
-        let far = (0..4000).map(|i| (i % 63 - 31, i / 63 - 31)).find(|&(x, z)| g.biomes(x, z).iter().all(|&b| b == Biome::Desert)).expect("a desert");
+        let far = (0..4000)
+            .map(|i| (i % 63 - 31, i / 63 - 31))
+            .find(|&(x, z)| g.biomes(x, z).iter().all(|&b| b == Biome::Desert))
+            .expect("a desert");
         r.look(&w, [far.0 * 16 + 8, 70, far.1 * 16 + 8]);
         let i = HALF as usize * GRID + HALF as usize;
         assert!(r.tops[0][i] > 1e8 && r.tops[1][i] > 1e8);

@@ -77,8 +77,10 @@ pub struct Window {
 }
 
 fn connect() -> Result<(UnixStream, Setup), String> {
-    let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set: no X11 (or XWayland) session")?;
-    let (server, num) = xproto::parse_display(&display).ok_or_else(|| format!("cannot understand DISPLAY {display:?}"))?;
+    let display =
+        std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set: no X11 (or XWayland) session")?;
+    let (server, num) = xproto::parse_display(&display)
+        .ok_or_else(|| format!("cannot understand DISPLAY {display:?}"))?;
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     // The address under which the cookie is filed. Loopback connections
     // (`ssh -X`) use this machine's name, like local ones.
@@ -87,7 +89,8 @@ fn connect() -> Result<(UnixStream, Setup), String> {
         let path = format!("/tmp/.X11-unix/X{num}");
         UnixStream::connect(&path).map_err(|e| format!("cannot connect to {path}: {e}"))?
     } else {
-        let s = TcpStream::connect((server, 6000 + num as u16)).map_err(|e| format!("cannot connect to the display {display}: {e}"))?;
+        let s = TcpStream::connect((server, 6000 + num as u16))
+            .map_err(|e| format!("cannot connect to the display {display}: {e}"))?;
         let _ = s.set_nodelay(true);
         match s.peer_addr().map(|a| a.ip().to_canonical()) {
             Ok(ip) if ip.is_loopback() => {}
@@ -97,18 +100,26 @@ fn connect() -> Result<(UnixStream, Setup), String> {
         }
         UnixStream::from(OwnedFd::from(s))
     };
-    let auth = std::env::var("XAUTHORITY").ok().or_else(|| std::env::var("HOME").ok().map(|h| h + "/.Xauthority"));
-    let cookie = auth.and_then(|p| std::fs::read(p).ok()).and_then(|f| xproto::find_cookie(&f, num, (filed.0, &filed.1)));
+    let auth = std::env::var("XAUTHORITY")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok().map(|h| h + "/.Xauthority"));
+    let cookie = auth
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|f| xproto::find_cookie(&f, num, (filed.0, &filed.1)));
 
     let io = |e: std::io::Error| format!("X11 connection: {e}");
-    sock.write_all(&xproto::connect_request(cookie.as_deref())).map_err(io)?;
+    sock.write_all(&xproto::connect_request(cookie.as_deref()))
+        .map_err(io)?;
     let mut head = [0u8; 8];
     sock.read_exact(&mut head).map_err(io)?;
     let mut body = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
     sock.read_exact(&mut body).map_err(io)?;
     if head[0] != 1 {
         let reason = &body[..(head[1] as usize).min(body.len())];
-        return Err(format!("the X server refused the connection: {}", String::from_utf8_lossy(reason).trim()));
+        return Err(format!(
+            "the X server refused the connection: {}",
+            String::from_utf8_lossy(reason).trim()
+        ));
     }
     Ok((sock, xproto::parse_setup(&body)?))
 }
@@ -149,15 +160,41 @@ impl Window {
         w.load_keymap()?;
 
         // CreateWindow: InputOutput, depth and visual of the root window.
-        let events = KEY_PRESS | KEY_RELEASE | BUTTON_PRESS | BUTTON_RELEASE | POINTER_MOTION | STRUCTURE_NOTIFY | FOCUS_CHANGE;
-        let r = Req::new(1, 0).u32(w.win).u32(w.setup.root).u16(0).u16(0).u16(width as u16).u16(height as u16);
+        let events = KEY_PRESS
+            | KEY_RELEASE
+            | BUTTON_PRESS
+            | BUTTON_RELEASE
+            | POINTER_MOTION
+            | STRUCTURE_NOTIFY
+            | FOCUS_CHANGE;
+        let r = Req::new(1, 0)
+            .u32(w.win)
+            .u32(w.setup.root)
+            .u16(0)
+            .u16(0)
+            .u16(width as u16)
+            .u16(height as u16);
         if w.setup.indexed {
             // CreateColormap with every entry ours, then StoreColors; the
             // window takes it (value mask: events, colormap).
             let map = id + 5;
-            w.send(&Req::new(78, 1).u32(map).u32(w.setup.root).u32(w.setup.visual).done());
+            w.send(
+                &Req::new(78, 1)
+                    .u32(map)
+                    .u32(w.setup.root)
+                    .u32(w.setup.visual)
+                    .done(),
+            );
             w.send(&Req::new(89, 0).u32(map).bytes(&xproto::palette()).done());
-            w.send(&r.u16(0).u16(1).u32(0).u32(0x2800).u32(events).u32(map).done());
+            w.send(
+                &r.u16(0)
+                    .u16(1)
+                    .u32(0)
+                    .u32(0x2800)
+                    .u32(events)
+                    .u32(map)
+                    .done(),
+            );
         } else {
             w.send(&r.u16(0).u16(1).u32(0).u32(0x800).u32(events).done());
         }
@@ -169,8 +206,27 @@ impl Window {
         let (pix, pgc) = (id + 3, id + 4);
         w.send(&Req::new(53, 1).u32(pix).u32(w.win).u16(1).u16(1).done()); // CreatePixmap
         w.send(&Req::new(55, 0).u32(pgc).u32(pix).u32(0).done()); // its GC: foreground 0
-        w.send(&Req::new(70, 0).u32(pix).u32(pgc).u16(0).u16(0).u16(1).u16(1).done()); // PolyFillRectangle
-        w.send(&Req::new(93, 0).u32(w.hidden_cursor).u32(pix).u32(pix).u32(0).u32(0).u32(0).u32(0).done()); // CreateCursor
+        w.send(
+            &Req::new(70, 0)
+                .u32(pix)
+                .u32(pgc)
+                .u16(0)
+                .u16(0)
+                .u16(1)
+                .u16(1)
+                .done(),
+        ); // PolyFillRectangle
+        w.send(
+            &Req::new(93, 0)
+                .u32(w.hidden_cursor)
+                .u32(pix)
+                .u32(pix)
+                .u32(0)
+                .u32(0)
+                .u32(0)
+                .u32(0)
+                .done(),
+        ); // CreateCursor
 
         w.send(&Req::new(8, 0).u32(w.win).done()); // MapWindow
         if w.broken.get() {
@@ -190,7 +246,9 @@ impl Window {
     fn wait_reply(&mut self) -> Result<Vec<u8>, String> {
         let mut at = 0;
         loop {
-            while let Some(n) = xproto::packet_len(&self.inbox[at..]).filter(|n| self.inbox.len() >= at + n) {
+            while let Some(n) =
+                xproto::packet_len(&self.inbox[at..]).filter(|n| self.inbox.len() >= at + n)
+            {
                 match self.inbox[at] {
                     0 => return Err(format!("X11 error {} during set-up", self.inbox[at + 1])),
                     1 => return Ok(self.inbox.drain(at..at + n).collect()),
@@ -208,7 +266,13 @@ impl Window {
     }
 
     fn intern(&mut self, name: &str) -> Result<u32, String> {
-        self.send(&Req::new(16, 0).u16(name.len() as u16).u16(0).bytes(name.as_bytes()).done());
+        self.send(
+            &Req::new(16, 0)
+                .u16(name.len() as u16)
+                .u16(0)
+                .bytes(name.as_bytes())
+                .done(),
+        );
         let r = self.wait_reply()?;
         xproto::u32_at(&r, 8).ok_or_else(|| "bad InternAtom reply".into())
     }
@@ -222,7 +286,12 @@ impl Window {
         if per == 0 {
             return Err("the X server has no keyboard map".into());
         }
-        let syms = |k: &[u8]| (0..per).step_by(4).filter_map(|i| xproto::u32_at(k, i)).collect();
+        let syms = |k: &[u8]| {
+            (0..per)
+                .step_by(4)
+                .filter_map(|i| xproto::u32_at(k, i))
+                .collect()
+        };
         self.keymap = r[32..].chunks_exact(per).map(syms).collect();
         Ok(())
     }
@@ -230,7 +299,13 @@ impl Window {
     /// ChangeProperty (replace) on the window.
     fn set_property(&self, prop: u32, kind: u32, format: u8, data: &[u8]) {
         let items = data.len() / (format as usize / 8);
-        let r = Req::new(18, 0).u32(self.win).u32(prop).u32(kind).u8(format).u8(0).u16(0);
+        let r = Req::new(18, 0)
+            .u32(self.win)
+            .u32(prop)
+            .u32(kind)
+            .u8(format)
+            .u8(0)
+            .u16(0);
         self.send(&r.u32(items as u32).bytes(data).done());
     }
 
@@ -292,11 +367,14 @@ impl Window {
         match e {
             Event::Key { code, down, mods } => {
                 let k = code.wrapping_sub(self.setup.min_keycode) as usize;
-                let Some(syms) = self.keymap.get(k) else { return true };
+                let Some(syms) = self.keymap.get(k) else {
+                    return true;
+                };
                 // Digits on layouts that need Shift for them (AZERTY) count too.
                 let vk = syms.iter().take(2).find_map(|&s| xproto::keysym_to_vk(s));
                 if down {
-                    self.chars.extend(self.composer.press(xproto::pick_keysym(syms, mods)));
+                    self.chars
+                        .extend(self.composer.press(xproto::pick_keysym(syms, mods)));
                 }
                 if let Some(vk) = vk {
                     self.set_key(vk, down);
@@ -332,7 +410,9 @@ impl Window {
             Event::Resize(w, h) => self.size = (w, h),
             Event::Message(atom) => return atom != self.wm_delete,
             Event::Destroyed => return false,
-            Event::Error { code, opcode } => eprintln!("warning: X11 error {code} (request {opcode})"),
+            Event::Error { code, opcode } => {
+                eprintln!("warning: X11 error {code} (request {opcode})")
+            }
             Event::Other => {}
         }
         true
@@ -368,7 +448,16 @@ impl Window {
 
     fn warp_to_centre(&mut self) {
         let (x, y) = self.centre();
-        self.send(&Req::new(41, 0).u32(0).u32(self.win).u32(0).u32(0).u16(x as u16).u16(y as u16).done());
+        self.send(
+            &Req::new(41, 0)
+                .u32(0)
+                .u32(self.win)
+                .u32(0)
+                .u32(0)
+                .u16(x as u16)
+                .u16(y as u16)
+                .done(),
+        );
         self.warping = true;
     }
 
@@ -435,7 +524,10 @@ impl Window {
                 if sy == last {
                     scaled.copy_within((y - 1) * cw..y * cw, y * cw);
                 } else {
-                    kbx_native::blit::scale_row(&mut scaled[y * cw..][..cw], &pixels[sy * width..][..width]);
+                    kbx_native::blit::scale_row(
+                        &mut scaled[y * cw..][..cw],
+                        &pixels[sy * width..][..width],
+                    );
                     last = sy;
                 }
             }
@@ -458,7 +550,9 @@ impl Window {
             packet.extend_from_slice(&[0, self.setup.depth, 0, 0]);
             if pixels.is_native() {
                 // SAFETY: any u32 slice is valid as bytes; x86-64 is little-endian.
-                packet.extend_from_slice(unsafe { std::slice::from_raw_parts(strip.as_ptr() as *const u8, strip.len() * 4) });
+                packet.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(strip.as_ptr() as *const u8, strip.len() * 4)
+                });
             } else {
                 for (k, row) in strip.chunks_exact(cw).enumerate() {
                     pixels.pack(i * rows + k, row, packet);

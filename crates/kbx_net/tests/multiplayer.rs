@@ -58,7 +58,9 @@ fn two_players_share_a_world() {
     assert_eq!((a.seed, b.seed), (42, 42));
     assert_ne!(a.id, b.id);
     let bid = b.id;
-    wait(&mut a, "Join(Beto)", |m| matches!(m, ServerMsg::Join { id, name } if *id == bid && name == "Beto").then_some(()));
+    wait(&mut a, "Join(Beto)", |m| {
+        matches!(m, ServerMsg::Join { id, name } if *id == bid && name == "Beto").then_some(())
+    });
 
     // A sees the creature, hits it (within reach), and the server confirms:
     // the creature is flagged as chirping.
@@ -67,34 +69,58 @@ fn two_players_share_a_world() {
         _ => None,
     });
     let eye = [spawn[0], spawn[1] + 1.62, spawn[2]];
-    let dir = [mob_pos[0] - eye[0], mob_pos[1] + 0.45 - eye[1], mob_pos[2] - eye[2]];
+    let dir = [
+        mob_pos[0] - eye[0],
+        mob_pos[1] + 0.45 - eye[1],
+        mob_pos[2] - eye[2],
+    ];
     a.send(&ClientMsg::Hit { mob, dir });
     a.flush();
     wait(&mut a, "hit confirmed", |m| match m {
-        ServerMsg::Mobs(list) => list.iter().any(|e| e.0 == mob && e.4 & 1 != 0).then_some(()),
+        ServerMsg::Mobs(list) => list
+            .iter()
+            .any(|e| e.0 == mob && e.4 & 1 != 0)
+            .then_some(()),
         _ => None,
     });
 
     // Duplicate names are refused.
     let dup = Client::connect(&addr, "Ana", 4, T);
-    assert!(matches!(dup, Err(ref e) if e.contains("already in use")), "{:?}", dup.err());
+    assert!(
+        matches!(dup, Err(ref e) if e.contains("already in use")),
+        "{:?}",
+        dup.err()
+    );
 
     // A moves next to a spot high in the air and places a brick there:
     // B receives the authoritative change.
     let target = [spawn[0] as i32, 120, spawn[2] as i32];
-    a.send(&ClientMsg::State { pos: [spawn[0], 117.0, spawn[2]], yaw: 0.0, pitch: 0.0 });
+    a.send(&ClientMsg::State {
+        pos: [spawn[0], 117.0, spawn[2]],
+        yaw: 0.0,
+        pitch: 0.0,
+    });
     a.flush();
     std::thread::sleep(Duration::from_millis(100));
-    a.send(&ClientMsg::Edit { pos: target, block: BRICK });
+    a.send(&ClientMsg::Edit {
+        pos: target,
+        block: BRICK,
+    });
     a.flush();
     wait(&mut b, "brick change", |m| match m {
-        ServerMsg::Blocks(list) => list.iter().any(|&(p, blk)| p == target && blk == BRICK).then_some(()),
+        ServerMsg::Blocks(list) => list
+            .iter()
+            .any(|&(p, blk)| p == target && blk == BRICK)
+            .then_some(()),
         _ => None,
     });
 
     // Sand placed on nothing falls: B is told to show it, and where it ends.
     let sand = [target[0] + 2, 119, target[2]];
-    a.send(&ClientMsg::Edit { pos: sand, block: SAND });
+    a.send(&ClientMsg::Edit {
+        pos: sand,
+        block: SAND,
+    });
     a.flush();
     let mut shown = false;
     let end = wait(&mut b, "sand to land", |m| match m {
@@ -102,24 +128,39 @@ fn two_players_share_a_world() {
             shown |= list.contains(&(sand, SAND));
             None
         }
-        ServerMsg::Blocks(list) => list.iter().find(|&&(p, b)| b == SAND && p[1] < 119).map(|c| c.0),
+        ServerMsg::Blocks(list) => list
+            .iter()
+            .find(|&&(p, b)| b == SAND && p[1] < 119)
+            .map(|c| c.0),
         _ => None,
     });
-    assert!(shown && end[0] == sand[0] && end[2] == sand[2] && end[1] < 100, "{end:?}, shown: {shown}");
+    assert!(
+        shown && end[0] == sand[0] && end[2] == sand[2] && end[1] < 100,
+        "{end:?}, shown: {shown}"
+    );
 
     // An edit out of reach is refused, and A gets a correction.
     let far = [target[0] + 300, 60, target[2]];
-    a.send(&ClientMsg::Edit { pos: far, block: BRICK });
+    a.send(&ClientMsg::Edit {
+        pos: far,
+        block: BRICK,
+    });
     a.flush();
     wait(&mut a, "correction", |m| match m {
-        ServerMsg::Blocks(list) => list.iter().any(|&(p, blk)| p == far && blk == AIR).then_some(()),
+        ServerMsg::Blocks(list) => list
+            .iter()
+            .any(|&(p, blk)| p == far && blk == AIR)
+            .then_some(()),
         _ => None,
     });
 
     // B sees A's position.
     let aid = a.id;
     wait(&mut b, "A's position", |m| match m {
-        ServerMsg::Players(list) => list.iter().any(|&(id, p, _, _)| id == aid && (p[1] - 117.0).abs() < 0.01).then_some(()),
+        ServerMsg::Players(list) => list
+            .iter()
+            .any(|&(id, p, _, _)| id == aid && (p[1] - 117.0).abs() < 0.01)
+            .then_some(()),
         _ => None,
     });
 
@@ -128,16 +169,24 @@ fn two_players_share_a_world() {
     let mut c = Client::connect(&addr, "Carla", 4, T).expect("Carla connects");
     let (cx, cz) = (target[0].div_euclid(16), target[2].div_euclid(16));
     let col = wait(&mut c, "custom column", |m| match m {
-        ServerMsg::Column { cx: x, cz: z, data } if (*x, *z) == (cx, cz) => decode_column(data, cx, cz),
+        ServerMsg::Column { cx: x, cz: z, data } if (*x, *z) == (cx, cz) => {
+            decode_column(data, cx, cz)
+        }
         _ => None,
     });
-    let (lx, lz) = (target[0].rem_euclid(16) as usize, target[2].rem_euclid(16) as usize);
+    let (lx, lz) = (
+        target[0].rem_euclid(16) as usize,
+        target[2].rem_euclid(16) as usize,
+    );
     assert_eq!(col.get(lx, 120, lz), BRICK);
 
     // Chat: cleaned by the server and delivered to everyone, sender included.
     a.send(&ClientMsg::Chat("  ¡hola\u{7} a todos!  ".into()));
     a.flush();
-    let hello = |m: &ServerMsg| matches!(m, ServerMsg::Chat { from, text } if *from == aid && text == "¡hola a todos!").then_some(());
+    let hello = |m: &ServerMsg| {
+        matches!(m, ServerMsg::Chat { from, text } if *from == aid && text == "¡hola a todos!")
+            .then_some(())
+    };
     wait(&mut b, "chat on B", hello);
     wait(&mut a, "chat echo on A", hello);
 
@@ -149,17 +198,26 @@ fn two_players_share_a_world() {
     let start = Instant::now();
     let mut spam = 0;
     while start.elapsed() < Duration::from_millis(400) {
-        spam += b.poll().iter().filter(|m| matches!(m, ServerMsg::Chat { text, .. } if text.starts_with("spam"))).count();
+        spam += b
+            .poll()
+            .iter()
+            .filter(|m| matches!(m, ServerMsg::Chat { text, .. } if text.starts_with("spam")))
+            .count();
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!((1..=5).contains(&spam), "{spam} spam lines got through");
 
     // A leaves: the others are told.
     a.disconnect();
-    wait(&mut b, "Leave(Ana)", |m| matches!(m, ServerMsg::Leave { id } if *id == aid).then_some(()));
+    wait(&mut b, "Leave(Ana)", |m| {
+        matches!(m, ServerMsg::Leave { id } if *id == aid).then_some(())
+    });
 
     stop.store(true, Ordering::Relaxed);
     let server = handle.join().unwrap();
-    assert_eq!(server.world.get_block(target[0], target[1], target[2]), BRICK);
+    assert_eq!(
+        server.world.get_block(target[0], target[1], target[2]),
+        BRICK
+    );
     assert_eq!(server.players().len(), 2); // Beto and Carla
 }

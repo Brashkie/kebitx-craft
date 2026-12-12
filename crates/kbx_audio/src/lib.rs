@@ -2,13 +2,13 @@
 //! no sound files). A mixer thread keeps a short ring of 16-bit PCM buffers
 //! queued; the game only calls `play`.
 
-pub mod synth;
 #[cfg(windows)]
 #[path = "winmm.rs"]
 mod device;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod device;
+pub mod synth;
 // Pure protocol code: also built for tests on every system.
 #[cfg(any(target_os = "linux", test))]
 mod alsaproto;
@@ -52,7 +52,12 @@ impl Mixer {
         let frames = out.len() / 2;
         for v in &mut self.voices {
             let n = (v.data.len() - v.pos).min(frames);
-            mix_voice(&mut acc[..2 * n], &v.data[v.pos..v.pos + n], v.gain[0] as i32, v.gain[1] as i32);
+            mix_voice(
+                &mut acc[..2 * n],
+                &v.data[v.pos..v.pos + n],
+                v.gain[0] as i32,
+                v.gain[1] as i32,
+            );
             v.pos += n;
         }
         self.voices.retain(|v| v.pos < v.data.len());
@@ -97,9 +102,19 @@ impl Audio {
         let backend = device.name();
         let bank = Sound::all()
             .into_iter()
-            .map(|s| (s, (0..VARIANTS).map(|v| Arc::from(synth::render(s, v))).collect()))
+            .map(|s| {
+                (
+                    s,
+                    (0..VARIANTS)
+                        .map(|v| Arc::from(synth::render(s, v)))
+                        .collect(),
+                )
+            })
             .collect();
-        let mixer = Arc::new(Mutex::new(Mixer { voices: Vec::new(), master: 256 }));
+        let mixer = Arc::new(Mutex::new(Mixer {
+            voices: Vec::new(),
+            master: 256,
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let (m, st) = (Arc::clone(&mixer), Arc::clone(&stop));
         let thread = std::thread::Builder::new()
@@ -111,7 +126,14 @@ impl Audio {
                 }
             })
             .ok()?;
-        Some(Audio { backend, mixer, bank, next: AtomicU32::new(0), stop, thread: Some(thread) })
+        Some(Audio {
+            backend,
+            mixer,
+            bank,
+            next: AtomicU32::new(0),
+            stop,
+            thread: Some(thread),
+        })
     }
 
     /// Plays a sound at `gain` (0..1), centred; variants rotate so repeats differ.
@@ -121,7 +143,9 @@ impl Audio {
 
     /// Plays a sound at `gain` (0..1) and `pan` (-1 = left .. 1 = right).
     pub fn play_panned(&self, sound: Sound, gain: f32, pan: f32) {
-        let Some(vars) = self.bank.get(&sound) else { return };
+        let Some(vars) = self.bank.get(&sound) else {
+            return;
+        };
         let [l, r] = pan_gains(gain, pan);
         if l == 0 && r == 0 {
             return;
@@ -130,7 +154,11 @@ impl Audio {
         let i = self.next.fetch_add(1, Ordering::Relaxed) as usize % vars.len();
         let mut m = self.mixer.lock().unwrap();
         if m.voices.len() < MAX_VOICES {
-            m.voices.push(Voice { data: Arc::clone(&vars[i]), pos: 0, gain });
+            m.voices.push(Voice {
+                data: Arc::clone(&vars[i]),
+                pos: 0,
+                gain,
+            });
         }
     }
 
@@ -173,28 +201,50 @@ mod tests {
     fn every_sound_is_audible_bounded_and_deterministic() {
         for s in Sound::all() {
             let a = synth::render(s, 0);
-            assert!(a.len() > 1000 && a.len() < 2 * RATE as usize, "{s:?}: {} samples", a.len());
+            assert!(
+                a.len() > 1000 && a.len() < 2 * RATE as usize,
+                "{s:?}: {} samples",
+                a.len()
+            );
             let peak = a.iter().map(|x| x.unsigned_abs()).max().unwrap();
             assert!(peak > 5000, "{s:?} is too quiet ({peak})");
             assert!(a == synth::render(s, 0), "{s:?} is not deterministic");
             assert!(a != synth::render(s, 1), "{s:?} variants are identical");
             // Ends silently (no click when it stops).
-            assert!(a.last().unwrap().unsigned_abs() < 200, "{s:?} ends with a click");
+            assert!(
+                a.last().unwrap().unsigned_abs() < 200,
+                "{s:?} ends with a click"
+            );
         }
     }
 
     #[test]
     fn mixer_sums_saturates_and_drops_finished_voices() {
         let loud: Arc<[i16]> = Arc::from(vec![30000i16; 100]);
-        let mut m = Mixer { voices: Vec::new(), master: 256 };
+        let mut m = Mixer {
+            voices: Vec::new(),
+            master: 256,
+        };
         for _ in 0..3 {
-            m.voices.push(Voice { data: Arc::clone(&loud), pos: 0, gain: [256, 256] });
+            m.voices.push(Voice {
+                data: Arc::clone(&loud),
+                pos: 0,
+                gain: [256, 256],
+            });
         }
         // Panned hard right: the left ear gets 30%.
-        m.voices.push(Voice { data: Arc::from(vec![1000i16; 300]), pos: 0, gain: pan_gains(1.0, 1.0) });
+        m.voices.push(Voice {
+            data: Arc::from(vec![1000i16; 300]),
+            pos: 0,
+            gain: pan_gains(1.0, 1.0),
+        });
         let mut out = [0i16; 512]; // 256 stereo frames
         m.mix(&mut out);
-        assert_eq!((out[0], out[1]), (i16::MAX, i16::MAX), "saturates instead of wrapping");
+        assert_eq!(
+            (out[0], out[1]),
+            (i16::MAX, i16::MAX),
+            "saturates instead of wrapping"
+        );
         assert_eq!((out[300], out[301]), (296, 1000), "frame 150: panned right");
         assert_eq!(m.voices.len(), 1, "finished voices are dropped");
         m.mix(&mut out);

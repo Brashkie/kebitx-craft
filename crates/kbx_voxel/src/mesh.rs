@@ -92,12 +92,23 @@ impl Quad {
         let t = 16.0 * scale; // texels per cell
         let mut pos = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
-        for (c, (du, dv)) in [(0.0, 0.0), (wf, 0.0), (wf, hf), (0.0, hf)].into_iter().enumerate() {
+        for (c, (du, dv)) in [(0.0, 0.0), (wf, 0.0), (wf, hf), (0.0, hf)]
+            .into_iter()
+            .enumerate()
+        {
             let mut p = base;
             p[ua] += du;
             p[va] += dv;
-            pos[c] = [origin[0] + p[0] * scale, origin[1] + p[1] * scale, origin[2] + p[2] * scale];
-            let top = if axis == 0 { du > 0.0 } else { axis == 1 && self.face == 2 || axis == 2 && dv > 0.0 };
+            pos[c] = [
+                origin[0] + p[0] * scale,
+                origin[1] + p[1] * scale,
+                origin[2] + p[2] * scale,
+            ];
+            let top = if axis == 0 {
+                du > 0.0
+            } else {
+                axis == 1 && self.face == 2 || axis == 2 && dv > 0.0
+            };
             if top {
                 pos[c][1] -= self.drop();
             } else if axis != 1 {
@@ -140,6 +151,31 @@ const LIGHT_CURVE: [f32; 16] = {
 /// Ambient-occlusion factor for 0..=3 open neighbours.
 const AO_CURVE: [f32; 4] = [0.50, 0.66, 0.82, 1.0];
 
+/// Brightness of a face corner: index n * 61 + the light summed over the
+/// cell in front of the face and the n cells around the corner that count
+/// (0..=3); n is also the corner's AO level. Where no light arrives, its
+/// absence has no shadows either: nobody could see them.
+static VERTEX_LIGHT: [u8; 244] = {
+    let mut t = [0u8; 244];
+    let mut n = 0;
+    while n < 4 {
+        let mut sum = 0;
+        while sum <= 60 {
+            let level = sum as f32 / (n + 1) as f32;
+            if level <= 15.0 {
+                let lo = level as usize;
+                let hi = if lo < 15 { lo + 1 } else { 15 };
+                let l = LIGHT_CURVE[lo] + (LIGHT_CURVE[hi] - LIGHT_CURVE[lo]) * (level - lo as f32);
+                let shade = if level == 0.0 { 1.0 } else { AO_CURVE[n] };
+                t[n * 61 + sum] = (l * shade * 255.0 + 0.5) as u8;
+            }
+            sum += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
 thread_local! {
     /// Per-thread scratch buffers, reused for every column meshed.
     static SCRATCH: RefCell<(Region, LodGrid)> = RefCell::new((Region::new(), LodGrid::new()));
@@ -173,7 +209,13 @@ pub fn mesh_buffer(blocks: &mut Box<[Block]>, cx: i32, cz: i32, lod: u8) -> Colu
 }
 
 /// Lights and meshes the centre column of a loaded region.
-pub fn mesh_region(region: &mut Region, grid: &mut LodGrid, _cx: i32, _cz: i32, lod: u8) -> ColumnMesh {
+pub fn mesh_region(
+    region: &mut Region,
+    grid: &mut LodGrid,
+    _cx: i32,
+    _cz: i32,
+    lod: u8,
+) -> ColumnMesh {
     region.compute_light();
     if lod > 0 {
         grid.build(region);
@@ -194,7 +236,11 @@ pub fn mesh_region(region: &mut Region, grid: &mut LodGrid, _cx: i32, _cz: i32, 
             quads
         })
         .collect();
-    ColumnMesh { sections, connectivity, lod }
+    ColumnMesh {
+        sections,
+        connectivity,
+        lod,
+    }
 }
 
 /// Which of the 6 faces of a 16^3 section are joined by open (non-occluding)
@@ -223,7 +269,11 @@ pub trait Grid {
         let mut rows = [0; 4];
         for x in lo - 1..=hi {
             let border = x < lo || x >= hi || z < lo || z >= hi;
-            let k = KIND[if border { self.cover(x, y, z) } else { self.block(x, y, z) } as usize];
+            let k = KIND[if border {
+                self.cover(x, y, z)
+            } else {
+                self.block(x, y, z)
+            } as usize];
             if k != light::OPAQUE {
                 rows[k] |= 1 << (x - lo + 1);
             }
@@ -253,7 +303,7 @@ impl Grid for Region {
     }
     #[inline]
     fn vertex_light(&self, f: [i32; 3], ua: usize, va: usize) -> ([u8; 4], [u8; 4]) {
-        // Zig: won language-competition round 7 (x1.2 over Rust).
+        // Fortran: won language-competition round 26.
         let ctx = native_ctx(self);
         // SAFETY: the context points at this region's arrays and tables; the
         // mesher only asks for faces of the centre column (+-1 stays inside).
@@ -296,8 +346,7 @@ pub fn native_ctx(r: &Region) -> kbx_native::vlight::VlCtx {
         sky: sky.as_ptr(),
         blk: blk.as_ptr(),
         occludes: OCCLUDES.as_ptr(),
-        light_curve: LIGHT_CURVE.as_ptr(),
-        ao_curve: AO_CURVE.as_ptr(),
+        table: VERTEX_LIGHT.as_ptr(),
     }
 }
 
@@ -313,7 +362,11 @@ const CLASS: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = if KIND[i] == light::OPAQUE { 0 } else { 1 << KIND[i] };
+        t[i] = if KIND[i] == light::OPAQUE {
+            0
+        } else {
+            1 << KIND[i]
+        };
         i += 1;
     }
     t
@@ -339,24 +392,37 @@ const _: () = {
         let mut n = 0;
         while n < 256 {
             let expected = b != AIR as usize && face_visible(b as u8, n as u8);
-            assert!(class_visible(CLASS[b], CLASS[n]) == expected, "face_visible changed: update CLASS");
+            assert!(
+                class_visible(CLASS[b], CLASS[n]) == expected,
+                "face_visible changed: update CLASS"
+            );
             n += 1;
         }
         b += 1;
     }
 };
 
+/// The positions of the set bits, lowest first.
+fn bits(mut v: u32) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let i = v.trailing_zeros() as usize;
+        v &= v.wrapping_sub(1);
+        (i < 32).then_some(i)
+    })
+}
+
 fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
     let off = s as i32; // centre column offset inside the 3x3 grid
     let oy = oy as i32;
-    // Mask key: block id | 4 x sky | 4 x block brightness. 0 = no face.
+    // Key of each face: block id | 4 x sky | 4 x block brightness | water edges.
     let mut mask = [0u128; 16 * 16];
 
     // Binary meshing. Class bit rows over the section plus a 1-cell border:
     // row (y, z) for y, z in -1..=s, bit x+1 for x in -1..=s.
     const N: usize = 18;
     let n = s + 2;
-    let (mut air, mut water, mut glass, mut leaves) = ([0u32; N * N], [0u32; N * N], [0u32; N * N], [0u32; N * N]);
+    let (mut air, mut water, mut glass, mut leaves) =
+        ([0u32; N * N], [0u32; N * N], [0u32; N * N], [0u32; N * N]);
     for y in -1..=s as i32 {
         for z in -1..=s as i32 {
             let r = (y + 1) as usize * n + (z + 1) as usize;
@@ -394,13 +460,20 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                     _ => m,
                 };
                 let (na, nw, ng, nl) = (al(air[rn]), al(water[rn]), al(glass[rn]), al(leaves[rn]));
-                let mut v = !air[rb] & (na | (nw & !water[rb]) | (ng & !glass[rb]) | (nl & !leaves[rb])) & inner;
+                let mut v = !air[rb]
+                    & (na | (nw & !water[rb]) | (ng & !glass[rb]) | (nl & !leaves[rb]))
+                    & inner;
                 // Water next to lower water shows the step between them. Most
                 // water is level: two tests of whole rows say so.
                 let both = water[rb] & nw & inner;
                 if both != 0 && axis != 1 {
                     for x in (0..s as i32).filter(|x| both >> (x + 1) & 1 != 0) {
-                        let at = |x: i32, z: i32, r: usize| height(g.block(x + off, y + oy, z + off), full[r] >> (x + 1) & 1 != 0);
+                        let at = |x: i32, z: i32, r: usize| {
+                            height(
+                                g.block(x + off, y + oy, z + off),
+                                full[r] >> (x + 1) & 1 != 0,
+                            )
+                        };
                         let (dx, dz) = if axis == 0 { (sign, 0) } else { (0, sign) };
                         if at(x, z, rb) > at(x + dx, z + dz, rn) {
                             v |= 1 << (x + 1);
@@ -425,70 +498,88 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
         let ua = (axis + 1) % 3;
         let va = (axis + 2) % 3;
 
+        // The visible faces of each slice k as rows j of bits i (i, j along
+        // ua, va). Only the faces there are are visited, not every cell.
+        let mut rows = [[0u32; 16]; 16];
+        for y in 0..s {
+            for z in 0..s {
+                let v = vis[face][y * s + z] >> 1;
+                match axis {
+                    // Slice x; rows z, bits y.
+                    0 => bits(v).for_each(|x| rows[x][z] |= 1 << y),
+                    // Slice y; rows x, bits z.
+                    1 => bits(v).for_each(|x| rows[y][x] |= 1 << z),
+                    // Slice z; rows y, bits x.
+                    _ => rows[z][y] = v,
+                }
+            }
+        }
+
         for k in 0..s as i32 {
             if slice_any[face] & (1 << k) == 0 {
                 continue; // no visible face in this slice
             }
-            // 1. Visibility + lighting mask of this slice.
+            let rows = &mut rows[k as usize];
+            // 1. Lighting key of each visible face of this slice.
             for j in 0..s as i32 {
-                for i in 0..s as i32 {
+                for i in bits(rows[j as usize]) {
+                    let i = i as i32;
                     let mut p = [0i32; 3];
                     p[axis] = k;
                     p[ua] = i;
                     p[va] = j;
-                    let mut key = 0u128;
-                    if vis[face][p[1] as usize * s + p[2] as usize] & (1 << (p[0] + 1)) != 0 {
-                        let rp = [p[0] + off, p[1] + oy, p[2] + off];
-                        let b = g.block(rp[0], rp[1], rp[2]);
-                        let mut f = rp;
-                        f[axis] += sign;
-                        let (sky, blk) =
-                            if emission(b) > 0 { ([0; 4], [255; 4]) } else { g.vertex_light(f, ua, va) };
-                        // Where the edges of water are (see `Quad::flags`).
-                        let mut edges = 0;
-                        if crate::block::is_water(b) && face != 3 {
-                            let row = |y: i32, z: i32| (y + 1) as usize * n + (z + 1) as usize;
-                            let top = height(b, full[row(p[1], p[2])] >> (p[0] + 1) & 1 != 0);
-                            edges = (8 - top) << 1;
-                            if axis != 1 {
-                                let mut q = p;
-                                q[axis] += sign;
-                                if water[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0 {
-                                    edges |= height(g.block(f[0], f[1], f[2]), full[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0) << 4;
-                                }
+                    let rp = [p[0] + off, p[1] + oy, p[2] + off];
+                    let b = g.block(rp[0], rp[1], rp[2]);
+                    let mut f = rp;
+                    f[axis] += sign;
+                    let (sky, blk) = if emission(b) > 0 {
+                        ([0; 4], [255; 4])
+                    } else {
+                        g.vertex_light(f, ua, va)
+                    };
+                    // Where the edges of water are (see `Quad::flags`).
+                    let mut edges = 0;
+                    if crate::block::is_water(b) && face != 3 {
+                        let row = |y: i32, z: i32| (y + 1) as usize * n + (z + 1) as usize;
+                        let top = height(b, full[row(p[1], p[2])] >> (p[0] + 1) & 1 != 0);
+                        edges = (8 - top) << 1;
+                        if axis != 1 {
+                            let mut q = p;
+                            q[axis] += sign;
+                            if water[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0 {
+                                edges |= height(
+                                    g.block(f[0], f[1], f[2]),
+                                    full[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0,
+                                ) << 4;
                             }
                         }
-                        key = (edges as u128) << 72 | b as u128 | (u32::from_le_bytes(sky) as u128) << 8 | (u32::from_le_bytes(blk) as u128) << 40;
                     }
-                    mask[j as usize * s + i as usize] = key;
+                    mask[j as usize * s + i as usize] = (edges as u128) << 72
+                        | b as u128
+                        | (u32::from_le_bytes(sky) as u128) << 8
+                        | (u32::from_le_bytes(blk) as u128) << 40;
                 }
             }
 
-            // 2. Greedy merge of equal cells into rectangles.
+            // 2. Greedy merge of equal cells into rectangles. A cell takes
+            // part while its bit is set; merging clears the bits.
+            let same = |rows: &[u32; 16], j: usize, i: usize, m: u128| {
+                rows[j] >> i & 1 != 0 && mask[j * s + i] == m
+            };
             for j in 0..s {
-                let mut i = 0;
-                while i < s {
+                while rows[j] != 0 {
+                    let i = rows[j].trailing_zeros() as usize;
                     let m = mask[j * s + i];
-                    if m == 0 {
-                        i += 1;
-                        continue;
-                    }
                     let mut w = 1;
-                    while i + w < s && mask[j * s + i + w] == m {
+                    while i + w < s && same(rows, j, i + w, m) {
                         w += 1;
                     }
                     let mut h = 1;
-                    'grow: while j + h < s {
-                        for t in 0..w {
-                            if mask[(j + h) * s + i + t] != m {
-                                break 'grow;
-                            }
-                        }
+                    while j + h < s && (0..w).all(|t| same(rows, j + h, i + t, m)) {
                         h += 1;
                     }
-                    for jj in 0..h {
-                        mask[(j + jj) * s + i..(j + jj) * s + i + w].fill(0);
-                    }
+                    let span = ((1u32 << w) - 1) << i;
+                    rows[j..j + h].iter_mut().for_each(|r| *r &= !span);
                     let mut c = [0u8; 3];
                     c[axis] = (k + if sign > 0 { 1 } else { 0 }) as u8;
                     c[ua] = i as u8;
@@ -512,7 +603,6 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                         sky,
                         blk,
                     });
-                    i += w;
                 }
             }
         }
@@ -545,21 +635,54 @@ mod tests {
             c.set(3, 3, 9, flow_block(6));
         });
         let flat = col(&|_| {});
-        let m = mesh_column(std::array::from_fn(|i| if i == 4 { &mid } else { &flat }), 0);
-        let quads: Vec<&Quad> = m.sections.iter().flatten().filter(|q| crate::block::is_water(q.block)).collect();
+        let m = mesh_column(
+            std::array::from_fn(|i| if i == 4 { &mid } else { &flat }),
+            0,
+        );
+        let quads: Vec<&Quad> = m
+            .sections
+            .iter()
+            .flatten()
+            .filter(|q| crate::block::is_water(q.block))
+            .collect();
         let ys = |q: &Quad| {
             let c = q.corners([0.0; 3], 1.0);
             let ys = c.pos.map(|p| p[1]);
-            (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max))
+            (
+                ys.iter().copied().fold(f32::MAX, f32::min),
+                ys.iter().copied().fold(f32::MIN, f32::max),
+            )
         };
-        let top = |x: u8, z: u8| quads.iter().find(|q| q.face == 2 && q.x <= x && x < q.x + q.h && q.z == z).map(|q| ys(q).1);
-        assert_eq!([4, 5, 6, 7, 8].map(|x| top(x, 5)), [3.875, 3.875, 3.75, 3.625, 3.5].map(Some));
-        assert_eq!((top(12, 5), top(2, 9), top(3, 9)), (None, Some(4.875), Some(3.75)));
+        let top = |x: u8, z: u8| {
+            quads
+                .iter()
+                .find(|q| q.face == 2 && q.x <= x && x < q.x + q.h && q.z == z)
+                .map(|q| ys(q).1)
+        };
+        assert_eq!(
+            [4, 5, 6, 7, 8].map(|x| top(x, 5)),
+            [3.875, 3.875, 3.75, 3.625, 3.5].map(Some)
+        );
+        assert_eq!(
+            (top(12, 5), top(2, 9), top(3, 9)),
+            (None, Some(4.875), Some(3.75))
+        );
         // Steps look towards the lower water, as tall as the difference.
-        let step = |x: u8, z: u8| quads.iter().find(|q| q.face == 0 && q.x == x + 1 && q.z == z && q.y == 3).map(|q| ys(q));
-        assert_eq!((step(4, 5), step(5, 5), step(6, 5)), (None, Some((3.75, 3.875)), Some((3.625, 3.75))));
+        let step = |x: u8, z: u8| {
+            quads
+                .iter()
+                .find(|q| q.face == 0 && q.x == x + 1 && q.z == z && q.y == 3)
+                .map(|q| ys(q))
+        };
+        assert_eq!(
+            (step(4, 5), step(5, 5), step(6, 5)),
+            (None, Some((3.75, 3.875)), Some((3.625, 3.75)))
+        );
         assert_eq!(step(2, 9), Some((3.75, 4.0)), "under more water it is full");
-        assert!(quads.iter().all(|q| q.face != 1 || q.y != 3), "nothing looks towards higher water");
+        assert!(
+            quads.iter().all(|q| q.face != 1 || q.y != 3),
+            "nothing looks towards higher water"
+        );
     }
 
     /// Golden test for the whole meshing pipeline: lighting (C), AO, greedy
@@ -570,7 +693,9 @@ mod tests {
         let g = WorldGen::new(1337);
         let mut bytes = Vec::new();
         for (cx, cz) in [(0, 0), (5, -3), (-20, 14), (40, 40), (-7, 9), (12, 30)] {
-            let cols: Vec<Column> = (0..9).map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1)).collect();
+            let cols: Vec<Column> = (0..9)
+                .map(|n| g.generate(cx + n % 3 - 1, cz + n / 3 - 1))
+                .collect();
             for lod in [0, 1] {
                 let m = mesh_column(std::array::from_fn(|i| &cols[i]), lod);
                 for q in m.sections.iter().flatten() {
@@ -583,6 +708,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(crate::persist::crc32(&bytes), 3_422_470_191, "{} bytes", bytes.len());
+        assert_eq!(
+            crate::persist::crc32(&bytes),
+            3_422_470_191,
+            "{} bytes",
+            bytes.len()
+        );
     }
 }

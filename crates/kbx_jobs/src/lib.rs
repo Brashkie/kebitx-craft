@@ -38,7 +38,13 @@ impl JobPool {
     /// Creates a pool with `workers` background threads (0 = run everything inline).
     pub fn new(workers: usize) -> JobPool {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { task: None, next: 0, count: 0, pending: 0, shutdown: false }),
+            state: Mutex::new(State {
+                task: None,
+                next: 0,
+                count: 0,
+                pending: 0,
+                shutdown: false,
+            }),
             work: Condvar::new(),
             done: Condvar::new(),
         });
@@ -51,12 +57,18 @@ impl JobPool {
                     .expect("failed to spawn worker thread")
             })
             .collect();
-        JobPool { shared, workers, submit: Mutex::new(()) }
+        JobPool {
+            shared,
+            workers,
+            submit: Mutex::new(()),
+        }
     }
 
     /// Pool sized to the machine: one worker per logical CPU, minus the caller.
     pub fn with_available_parallelism() -> JobPool {
-        let n = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let n = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
         JobPool::new(n.saturating_sub(1))
     }
 
@@ -122,7 +134,10 @@ impl JobPool {
         self.run(count, |i| {
             *slots[i].lock().unwrap() = Some(f(i));
         });
-        slots.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect()
+        slots
+            .into_iter()
+            .map(|m| m.into_inner().unwrap().unwrap())
+            .collect()
     }
 }
 

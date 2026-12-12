@@ -33,13 +33,25 @@ pub struct Device {
 fn devices() -> Vec<PathBuf> {
     let wanted: Option<u32> = std::env::var("ALSA_CARD").ok().and_then(|v| v.parse().ok());
     let mut v: Vec<(u32, u32)> = std::fs::read_dir("/dev/snd")
-        .map(|d| d.flatten().filter_map(|e| proto::playback_device(e.file_name().to_str()?)).collect())
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| proto::playback_device(e.file_name().to_str()?))
+                .collect()
+        })
         .unwrap_or_default();
     v.sort_by_key(|&(card, dev)| {
-        let info = std::fs::read_to_string(format!("/proc/asound/card{card}/pcm{dev}p/info")).unwrap_or_default();
-        (wanted.is_some_and(|w| w != card), info.contains("HDMI") || info.contains("DisplayPort"), card, dev)
+        let info = std::fs::read_to_string(format!("/proc/asound/card{card}/pcm{dev}p/info"))
+            .unwrap_or_default();
+        (
+            wanted.is_some_and(|w| w != card),
+            info.contains("HDMI") || info.contains("DisplayPort"),
+            card,
+            dev,
+        )
     });
-    v.into_iter().map(|(c, d)| format!("/dev/snd/pcmC{c}D{d}p").into()).collect()
+    v.into_iter()
+        .map(|(c, d)| format!("/dev/snd/pcmC{c}D{d}p").into())
+        .collect()
 }
 
 impl Device {
@@ -49,15 +61,31 @@ impl Device {
 
     fn open_at(path: &Path, rate: u32, len: usize) -> Option<Device> {
         // Non-blocking: a device in use says so at once.
-        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(O_NONBLOCK).open(path).ok()?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)
+            .ok()?;
         let fd = file.as_raw_fd();
         for (hz, wide, roomy) in proto::choices(rate) {
             let mut p = HwParams::request(hz, wide, roomy);
             // SAFETY: the struct is the kernel's (its size is checked when
             // compiling); the descriptor is open.
-            let ok = unsafe { ioctl(fd, proto::HW_PARAMS, &mut p as *mut HwParams) >= 0 && ioctl(fd, proto::PREPARE) >= 0 };
+            let ok = unsafe {
+                ioctl(fd, proto::HW_PARAMS, &mut p as *mut HwParams) >= 0
+                    && ioctl(fd, proto::PREPARE) >= 0
+            };
             if ok {
-                return Some(Device { file, wide, rate: proto::Resampler::new(rate, hz), block: vec![0; len * 2], ready: Vec::new(), sent: 0, broken: false });
+                return Some(Device {
+                    file,
+                    wide,
+                    rate: proto::Resampler::new(rate, hz),
+                    block: vec![0; len * 2],
+                    ready: Vec::new(),
+                    sent: 0,
+                    broken: false,
+                });
             }
         }
         None
@@ -78,7 +106,11 @@ impl Device {
                 continue;
             }
             let left = &self.ready[self.sent..];
-            let mut t = Transfer { result: 0, buf: left.as_ptr(), frames: (left.len() / frame) as u64 };
+            let mut t = Transfer {
+                result: 0,
+                buf: left.as_ptr(),
+                frames: (left.len() / frame) as u64,
+            };
             let fd = self.file.as_raw_fd();
             // SAFETY: `left` holds that many frames for the whole call.
             let r = unsafe { ioctl(fd, proto::WRITEI, &mut t as *mut Transfer) };
