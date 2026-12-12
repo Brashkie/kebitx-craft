@@ -19,7 +19,7 @@ use kbx_voxel::custom::Custom;
 use kbx_voxel::persist::decode_column;
 
 use crate::creature::push_creature;
-use crate::entity::{light_at, push_avatar};
+use crate::entity::{Look, Pose, light_at, push_avatar};
 use crate::inventory::{Inventory, Recipe};
 use crate::mods::{Host, Mods, SOUNDS};
 use crate::save::Level;
@@ -336,8 +336,10 @@ struct Remote {
     shown: Vec3,
     yaw_target: f32,
     yaw: f32,
+    pitch: f32,
     walk: f32,
     swing: f32,
+    look: Look,
 }
 
 /// A creature as seen by this client (simulated by the server), smoothed.
@@ -370,13 +372,21 @@ pub struct Online {
     pub gifts: Vec<(u8, u16)>,
     pub sounds: Vec<Sound>,
     remotes: HashMap<u32, Remote>,
-    names: HashMap<u32, String>,
+    names: HashMap<u32, (String, Look)>,
     state_timer: f32,
+    /// Seconds online, for what moves by itself on the avatars.
+    clock: f32,
 }
 
 impl Online {
-    pub fn connect(addr: &str, name: &str, view: i32) -> Result<Online, String> {
-        let client = Client::connect(addr, name, view.clamp(2, 32) as u8, Duration::from_secs(8))?;
+    pub fn connect(addr: &str, name: &str, view: i32, look: Look) -> Result<Online, String> {
+        let client = Client::connect(
+            addr,
+            name,
+            view.clamp(2, 32) as u8,
+            look.to_bytes(),
+            Duration::from_secs(8),
+        )?;
         Ok(Online {
             client,
             name: name.to_string(),
@@ -389,6 +399,7 @@ impl Online {
             remotes: HashMap::new(),
             names: HashMap::new(),
             state_timer: 0.0,
+            clock: 0.0,
         })
     }
 
@@ -482,22 +493,22 @@ impl Online {
                         world.set_block(p[0], p[1], p[2], b);
                     }
                 }
-                ServerMsg::Join { id, name } => {
+                ServerMsg::Join { id, name, look } => {
                     notes.push((format!("{name} joined the game"), CHAT_EVENT));
-                    self.names.insert(id, name);
+                    self.names.insert(id, (name, Look::from_bytes(look)));
                 }
                 ServerMsg::Leave { id } => {
-                    if let Some(name) = self.names.remove(&id) {
+                    if let Some((name, _)) = self.names.remove(&id) {
                         notes.push((format!("{name} left the game"), CHAT_EVENT));
                     }
                     self.remotes.remove(&id);
                 }
                 ServerMsg::Players(list) => {
-                    for (id, p, yaw, _pitch) in list {
+                    for (id, p, yaw, pitch) in list {
                         if id == self.client.id {
                             continue;
                         }
-                        let Some(name) = self.names.get(&id) else {
+                        let Some((name, look)) = self.names.get(&id) else {
                             continue;
                         };
                         let target = Vec3::new(p[0], p[1], p[2]);
@@ -507,11 +518,14 @@ impl Online {
                             shown: target,
                             yaw_target: yaw,
                             yaw,
+                            pitch,
                             walk: 0.0,
                             swing: 0.0,
+                            look: *look,
                         });
                         r.target = target;
                         r.yaw_target = yaw;
+                        r.pitch = pitch;
                     }
                 }
                 ServerMsg::Time(t, rain) => {
@@ -551,7 +565,7 @@ impl Online {
                     let name = if from == self.client.id {
                         self.name.as_str()
                     } else {
-                        self.names.get(&from).map_or("?", String::as_str)
+                        self.names.get(&from).map_or("?", |n| n.0.as_str())
                     };
                     notes.push((format!("<{name}> {text}"), CHAT_TEXT));
                 }
@@ -560,6 +574,7 @@ impl Online {
         }
         // Smooth motion between the server's 10 Hz updates; limbs swing with speed.
         let k = (dt * 12.0).min(1.0);
+        self.clock += dt;
         for r in self.remotes.values_mut() {
             let before = r.shown;
             r.shown += (r.target - r.shown) * k;
@@ -640,7 +655,14 @@ impl Online {
     pub fn quads(&self, world: &World, out: &mut Vec<FreeQuad>) {
         for r in self.remotes.values() {
             let light = light_at(world, r.shown + Vec3::new(0.0, 1.6, 0.0));
-            push_avatar(out, r.shown, r.yaw, r.walk, r.swing, light);
+            let pose = Pose {
+                yaw: r.yaw,
+                pitch: r.pitch,
+                walk: r.walk,
+                swing: r.swing,
+                time: self.clock,
+            };
+            push_avatar(out, r.shown, pose, r.look, light);
         }
     }
 
@@ -678,7 +700,7 @@ mod tests {
         let target = [spawn[0] as i32 + 1, spawn[1] as i32 + 3, spawn[2] as i32];
         // The player, on its own thread: the server runs on this one.
         let player = std::thread::spawn(move || {
-            let mut c = Client::connect(&addr, "Ana", 4, Duration::from_secs(10)).unwrap();
+            let mut c = Client::connect(&addr, "Ana", 4, [0; 5], Duration::from_secs(10)).unwrap();
             let mut seen = (false, false, false);
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(10) && seen != (true, true, true) {

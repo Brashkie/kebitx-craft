@@ -49,6 +49,7 @@ pub mod keys {
     pub const RIGHT: i32 = 0x27;
     pub const DOWN: i32 = 0x28;
     pub const F3: i32 = 0x72;
+    pub const F5: i32 = 0x74;
 
     /// Letter or digit key: `key(b'W')`, `key(b'1')`.
     #[inline]

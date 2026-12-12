@@ -65,6 +65,10 @@ pub struct PointLight {
 /// Textures that shine by themselves.
 #[inline]
 pub(crate) fn emits(tex: u16) -> bool {
+    // Past the blocks' textures come the avatars'.
+    if tex as usize >= crate::texture::BLOCK_TEXTURES {
+        return false;
+    }
     let b = (tex / 3) as u8;
     b == block::GLIMMER || block::emission(b) > 0
 }

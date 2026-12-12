@@ -478,6 +478,36 @@ impl Canvas<'_> {
         text_width(s, scale)
     }
 
+    /// Mixes `color` over a rectangle (alpha = 0..256 of the colour).
+    pub fn tint(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u32) {
+        let (a, keep) = (alpha.min(256), 256 - alpha.min(256));
+        for yy in y.max(0)..(y + h).min(self.h as i32) {
+            for xx in x.max(0)..(x + w).min(self.w as i32) {
+                let p = &mut self.px[yy as usize * self.w + xx as usize];
+                let ch = |s: u32| {
+                    (((((*p >> s) & 255) * keep + ((color >> s) & 255) * a) >> 8) & 255) << s
+                };
+                *p = ch(16) | ch(8) | ch(0);
+            }
+        }
+    }
+
+    /// A whole texture (by its index) stretched over a rectangle.
+    pub fn texture(&mut self, x: i32, y: i32, w: i32, h: i32, textures: &Textures, tex: usize) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let t = textures.get(tex);
+        for yy in 0..h {
+            for xx in 0..w {
+                let c = t[((yy * 16 / h) * 16 + xx * 16 / w) as usize];
+                if c != TRANSPARENT {
+                    self.put(x + xx, y + yy, c);
+                }
+            }
+        }
+    }
+
     /// A block icon (its side texture) of `size` pixels.
     pub fn icon(&mut self, x: i32, y: i32, size: i32, textures: &Textures, block: Block) {
         let tex = textures.get(Textures::index(block, Slot::Side));

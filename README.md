@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.14.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.15.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -151,9 +151,13 @@ No hay dos iguales: cada una tiene su tamaño, y una de cada seis es una cría.
 - Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola: `winmm.dll` con FFI propia en Windows, y en Linux, el protocolo de PulseAudio (que también habla PipeWire) por su socket o, si no hay servidor de sonido, ALSA directamente con el kernel. Sin `libpulse` ni `libasound`. Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
 - `--sound-test sonidos.wav` escribe todos los sonidos a un WAV para escucharlos sin jugar.
 
-<img src="docs/images/menu.png" alt="Menú de pausa con los ajustes" width="100%">
+<img src="docs/images/menu.png" alt="Menú de pausa: pestaña del jugador con la vista previa del avatar" width="100%">
 
-**Menú de pausa (Esc)** con ratón o teclado: distancia de visión, nubes, gradación de color, volumen y sensibilidad del ratón.
+**Menú de pausa (Esc)** con ratón o teclado, en tres pestañas:
+- **Juego:** distancia de visión, cámara, sensibilidad e inversión del ratón, volumen y contador de FPS.
+- **Vídeo:** modo Vivid, campo de visión, nubes y gradación de color.
+- **Jugador:** piel, pelo, chaqueta, bufanda y pantalón, con la vista previa de tu avatar, y un botón para un aspecto al azar.
+- Interruptores y barras que se arrastran con el ratón; debajo, una línea dice qué hace cada ajuste.
 - Los cambios se aplican al momento y se guardan en `kebitx-craft.cfg`.
 - En un mundo local el juego se detiene; en línea sigue, porque el servidor no espera.
 - Si la ventana pierde el foco, el menú se abre solo.
@@ -207,9 +211,21 @@ Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir com
 
 ---
 
+## 🧍 Tu avatar
+
+<img src="docs/images/avatar.png" alt="El avatar de frente: chaqueta con cremallera, bufanda, cinturón y botas" width="100%">
+
+Un explorador propio: chaqueta con cremallera y bolsillos, bufanda, mochila, cinturón, botas y su propio pelo.
+- **Lo vistes tú** en el menú (**Jugador**): 6 tonos de piel, 7 de pelo, 8 chaquetas, 8 bufandas y 4 pantalones. Los demás te ven así en línea.
+- **Se mueve:** brazos y piernas al andar, la bufanda ondea, respira cuando está quieto y la cabeza sigue tu mirada.
+- **Te puedes ver:** **F5** pone la cámara detrás de ti o de frente, y se acerca sola si hay una pared en medio.
+- Cuesta lo mismo que antes: sus texturas van detrás de las de los bloques, sin gastar ninguno de sus 256 números.
+
+---
+
 ## 🌐 Multijugador
 
-<img src="docs/images/multiplayer.png" alt="Otro jugador visto en línea, con su nombre encima" width="100%">
+<img src="docs/images/multiplayer.png" alt="Tres jugadores en línea, cada uno con su aspecto y su nombre encima" width="100%">
 
 ```sh
 # En el PC que hace de servidor (puerto 25599 por defecto)
@@ -225,7 +241,7 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
   - Simula el agua para todos.
   - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `weather`, `save` y `stop`).
 - **Solo viaja lo necesario:** el terreno es determinista a partir de la semilla, así que el servidor envía **únicamente las columnas modificadas**, comprimidas con el formato `.kbxc` (~1–3 KB cada una). Todo lo demás lo genera cada cliente.
-- **Jugadores visibles:** avatar con cabeza, cuerpo, brazos y piernas que se balancean al caminar, movimiento interpolado, nombre flotante, y hora del día y clima sincronizados.
+- **Jugadores visibles:** cada uno con el aspecto que eligió en el menú. Movimiento interpolado, nombre flotante, la cabeza mira donde mira el jugador, y hora del día y clima sincronizados.
 - **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos`, `/time`, `/weather` y `/mods`.
 - **Probado de punta a punta:** un test arranca un servidor real y tres clientes sobre TCP local y comprueba entradas y salidas, nombres duplicados, ediciones compartidas, correcciones, posiciones, chat, el límite de spam y la entrega de columnas modificadas a quien entra tarde.
 
@@ -427,6 +443,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.12 | +2% | +2% (noche con luces en Vivid: **+8%**) | Cargar el mundo **×2,4**; rondas 23 (Fortran) y 24 (Zig) |
 | 1.13 | −15% | −9% (24 chunks: −1%) | Bosques mucho más densos (hasta +52% de triángulos); cargar el mundo **×2**; ronda 25 (Zig) |
 | 1.14 | = 1.13 | = 1.13 | Cargar el mundo un **22–30%** más rápido; rondas 26 (Fortran), 27 (ASM) y 28 (Zig) |
+| 1.15 | = 1.14 | = 1.14 | Avatar propio que cada jugador viste a su gusto, cámara en tercera persona, menú nuevo |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -470,6 +487,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | **1 – 9** | Barra rápida | **V / M** | AVX2 o escalar / mipmaps |
 | **Enter** | Chat (Enter envía, Esc cancela) | **G** | Gradación de color sí / no |
 | **Esc** | Menú de pausa y ajustes / cerrar inventario | **L** | Modo Vivid sí / no |
+| **F5** | Cámara: ojos, detrás, de frente | **F3** | Contador de FPS |
 
 <details>
 <summary><b>⚙️ Opciones de línea de comandos</b></summary>
@@ -495,6 +513,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
 | `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
 | `--vivid` | Activa el modo Vivid |
+| `--camera first\|behind\|front` | Dónde está la cámara (como F5) |
 | `--mute` | Sin sonido |
 | `--no-mods` | No cargar los mods de `mods` ni los add-ons de `addons` |
 | `--check-addon FILE.yaml` | Compila un add-on, muestra sus errores y sale |
@@ -534,6 +553,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.12**: Fortran entra en el motor (luz ×20); cargar el mundo ×2,4 más rápido; luces de Vivid más baratas; rondas 23 y 24; limpieza
 - [x] **1.13**: Árboles todos distintos, seis criaturas nuevas, construcciones en los add-ons; cargar el mundo ×2 más rápido; ronda 25
 - [x] **1.14**: Rondas antiguas con todos los lenguajes: luz por vértice en Fortran, LOD en ASM, cuevas en Zig con fórmula nueva; cargar el mundo hasta un 30% más rápido
+- [x] **1.15**: Avatar nuevo con colores a elegir, también en línea; cámara en tercera persona; menú con pestañas, vista previa y ajustes nuevos
 
 ---
 
@@ -546,7 +566,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - **Linux:** en las pantallas antiguas de paleta, solo las de 256 colores. Las conexiones X11 remotas van sin cifrar, como siempre en X11: usa `ssh -X`.
 - **Bosques:** son más bonitos, pero también cuestan más: entre un 9% y un 15% de FPS en modo clásico frente a la 1.12.
 - **Multijugador:**
-  - El cliente y el servidor deben ser de la misma versión cuando cambia el terreno (la 1.13 y la 1.14 no se conectan con las anteriores, pero sí entre ellas).
+  - El cliente y el servidor deben ser de la misma versión cuando cambia el protocolo (la 1.15 no se conecta con las anteriores).
   - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
   - El inventario y los objetos caídos son de cada jugador.
   - El chat no tiene moderación más allá del límite de spam.

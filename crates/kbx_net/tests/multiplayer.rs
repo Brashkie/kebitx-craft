@@ -53,13 +53,13 @@ fn two_players_share_a_world() {
     });
 
     // Join: both get the same seed; A hears about B.
-    let mut a = Client::connect(&addr, "Ana", 4, T).expect("Ana connects");
-    let mut b = Client::connect(&addr, "Beto", 4, T).expect("Beto connects");
+    let mut a = Client::connect(&addr, "Ana", 4, [0; 5], T).expect("Ana connects");
+    let mut b = Client::connect(&addr, "Beto", 4, [1, 2, 3, 4, 1], T).expect("Beto connects");
     assert_eq!((a.seed, b.seed), (42, 42));
     assert_ne!(a.id, b.id);
     let bid = b.id;
     wait(&mut a, "Join(Beto)", |m| {
-        matches!(m, ServerMsg::Join { id, name } if *id == bid && name == "Beto").then_some(())
+        matches!(m, ServerMsg::Join { id, name, look } if *id == bid && name == "Beto" && *look == [1, 2, 3, 4, 1]).then_some(())
     });
 
     // A sees the creature, hits it (within reach), and the server confirms:
@@ -85,7 +85,7 @@ fn two_players_share_a_world() {
     });
 
     // Duplicate names are refused.
-    let dup = Client::connect(&addr, "Ana", 4, T);
+    let dup = Client::connect(&addr, "Ana", 4, [0; 5], T);
     assert!(
         matches!(dup, Err(ref e) if e.contains("already in use")),
         "{:?}",
@@ -166,7 +166,7 @@ fn two_players_share_a_world() {
 
     // A late joiner receives the edited column in full (it differs from
     // the seed), with the brick in it.
-    let mut c = Client::connect(&addr, "Carla", 4, T).expect("Carla connects");
+    let mut c = Client::connect(&addr, "Carla", 4, [0; 5], T).expect("Carla connects");
     let (cx, cz) = (target[0].div_euclid(16), target[2].div_euclid(16));
     let col = wait(&mut c, "custom column", |m| match m {
         ServerMsg::Column { cx: x, cz: z, data } if (*x, *z) == (cx, cz) => {

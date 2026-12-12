@@ -521,7 +521,7 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 ## Próxima ronda
 
-- **La luz de la región** (174 µs por columna, Fortran y C): ahora es lo más caro de cargar un mundo.
+- **La luz de la región** (unos 160 µs por columna): ahora es lo más caro de cargar un mundo. Copiar las 9 columnas, 25 µs (Rust, nunca compitió); bloques a bits, 26 µs (C); propagación, 87 µs (Fortran); bits a bytes, 20 µs (C).
 - **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más.
 - **Rutas que nunca vieron Fortran o ASM:** el mapa de sombras y el agua (rondas 13 y 14), el mezclador de audio, la geometría del render (ronda 9) y la compresión RLE (ronda 6).
 

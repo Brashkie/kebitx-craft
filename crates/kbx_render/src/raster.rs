@@ -47,6 +47,7 @@ const MIP_BIAS: f32 = 1.0 / 1.3;
 /// shimmer; there is no anisotropic filtering).
 const MIN_COS: f32 = 0.2;
 
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub pos: Vec3,
     pub yaw: f32,

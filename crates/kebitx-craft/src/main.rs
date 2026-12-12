@@ -62,6 +62,8 @@ struct Config {
     no_grading: bool,
     /// Modern lighting, whatever the settings say.
     vivid: bool,
+    /// Where the camera is, whatever the settings say.
+    camera: Option<menu::View>,
     mute: bool,
     no_mods: bool,
     sound_test: Option<String>,
@@ -102,6 +104,7 @@ fn parse_args() -> Config {
         no_clouds: false,
         no_grading: false,
         vivid: false,
+        camera: None,
         mute: false,
         no_mods: false,
         sound_test: None,
@@ -124,7 +127,7 @@ fn parse_args() -> Config {
             "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
              \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
-             \x20             [--threads N] [--time T] [--rain] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--mute] [--no-mods]\n\
+             \x20             [--threads N] [--time T] [--rain] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--camera first|behind|front] [--mute] [--no-mods]\n\
              \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav] [--check-addon FILE.json]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
@@ -161,6 +164,14 @@ fn parse_args() -> Config {
                 c.demo = Some(val)
             }
             "--time" => c.time = val.parse().unwrap_or_else(|_| usage()),
+            "--camera" => {
+                c.camera = Some(match val.as_str() {
+                    "first" => menu::View::First,
+                    "behind" => menu::View::Behind,
+                    "front" => menu::View::Front,
+                    _ => usage(),
+                })
+            }
             "--lod" => c.lod = Some(val.parse().unwrap_or_else(|_| usage())),
             "--res" => {
                 let (w, h) = val.split_once('x').unwrap_or_else(|| usage());
@@ -371,20 +382,31 @@ fn main() {
     settings.clouds &= !cfg.no_clouds;
     settings.grading &= !cfg.no_grading;
     settings.vivid |= cfg.vivid;
+    settings.view = cfg.camera.unwrap_or(settings.view);
+    if bench {
+        // Reproducible, and each name looks its own way.
+        let name = cfg
+            .name
+            .bytes()
+            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        settings.look = entity::Look::from_seed(name);
+    }
     cfg.distance = settings.distance;
 
     // Online: the server owns the world (seed, edits, saving).
     let mut online = match &cfg.connect {
-        Some(addr) => match netplay::Online::connect(addr, &cfg.name, cfg.distance) {
-            Ok(o) => {
-                println!("connected to {addr} as {} (seed {})", cfg.name, o.seed());
-                Some(o)
+        Some(addr) => {
+            match netplay::Online::connect(addr, &cfg.name, cfg.distance, settings.look) {
+                Ok(o) => {
+                    println!("connected to {addr} as {} (seed {})", cfg.name, o.seed());
+                    Some(o)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
             }
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        },
+        }
         None => None,
     };
 
@@ -455,6 +477,9 @@ fn main() {
     apply_settings(&settings, cfg.lod, seed, &mut world, &mut renderer, &sfx);
     let mut menu = menu::Menu::default();
     menu.open = cfg.demo.as_deref() == Some("menu");
+    if menu.open {
+        menu.show_player();
+    }
     // Creatures live offline only (a server does not simulate them yet).
     let mut herd = kbx_life::fauna::Herd::new(seed ^ 0x00C0_FFEE);
     let mut was_captured = false;
@@ -581,6 +606,9 @@ fn main() {
     let mut bench_stats = FrameStats::new(cfg.bench_frames.unwrap_or(1).max(1));
     let mut cooldown = 0.0f32;
     let mut title_timer = 0.0f32;
+    // Frames per second for the corner (if wanted), and seconds played.
+    let mut fps_text = String::new();
+    let mut clock = 0.0f32;
     let mut fluid_timer = 0.0f32;
     let mut autosave_timer = 0.0f32;
     let mut frame = 0usize;
@@ -806,8 +834,10 @@ fn main() {
         was_captured = window.mouse_captured();
         let (mdx, mdy) = window.mouse_delta();
         let look = settings.mouse_scale();
+        let up = if settings.invert { -1.0 } else { 1.0 };
         cam.yaw += mdx as f32 * look;
-        cam.pitch = (cam.pitch - mdy as f32 * look).clamp(-1.55, 1.55);
+        cam.pitch = (cam.pitch - mdy as f32 * look * up).clamp(-1.55, 1.55);
+        cam.fov_y = (settings.fov as f32).to_radians();
         // The pause menu stops the world (offline only: a server never waits).
         let dt = if menu.open && online.is_none() {
             0.0
@@ -849,6 +879,14 @@ fn main() {
             } else {
                 "VIVID VISUALS OFF"
             });
+        }
+        if keys.pressed(keys::F5) {
+            settings.view = settings.view.next();
+            settings.save();
+        }
+        if keys.pressed(keys::F3) {
+            settings.show_fps = !settings.show_fps;
+            settings.save();
         }
         if keys.pressed(keys::key(b'V')) {
             let on = !renderer.simd();
@@ -1105,6 +1143,20 @@ fn main() {
         if let Some(o) = &online {
             o.quads(&world, &mut free_quads);
         }
+        clock += dt;
+        let pose = entity::Pose {
+            yaw: cam.yaw,
+            pitch: cam.pitch,
+            walk: player.walk,
+            swing: player.swing,
+            time: clock,
+        };
+        // Seen from outside, the player is there too.
+        let view = outside_view(&cam, settings.view, &world);
+        if settings.view != menu::View::First {
+            let light = entity::light_at(&world, player.pos + Vec3::new(0.0, 1.6, 0.0));
+            entity::push_avatar(&mut free_quads, player.pos, pose, settings.look, light);
+        }
         if renderer.vivid_on() {
             let held = inv.held() == Some(block::LAMP);
             let mut lights = Vec::new();
@@ -1124,38 +1176,35 @@ fn main() {
                 });
             }
             entities.lights(&mut lights);
-            lights.retain(|l| renderer.light_matters(&cam, l));
+            lights.retain(|l| renderer.light_matters(&view, l));
             let v = renderer.vivid.as_mut().unwrap();
             v.lights = lights;
             v.ambience = daycycle::ambience_at(time_of_day, weather.rain);
             v.time += dt;
-            v.block_lights(cam.pos, &world, &pool);
-            // The player's own body: nobody sees it, but the sun does.
+            v.block_lights(view.pos, &world, &pool);
+            // The player's own body: nobody sees it from the eyes, but the
+            // sun does.
             v.unseen.clear();
-            entity::push_avatar(
-                &mut v.unseen,
-                player.pos,
-                cam.yaw,
-                player.walk,
-                player.swing,
-                0.0,
-            );
-            if v.needs_shadows(cam.pos, world.mesh_version()) {
-                let near = world.sections_around(cam.pos, kbx_render::vivid::Vivid::shadow_reach());
+            if settings.view == menu::View::First {
+                entity::push_avatar(&mut v.unseen, player.pos, pose, settings.look, 0.0);
+            }
+            if v.needs_shadows(view.pos, world.mesh_version()) {
+                let near =
+                    world.sections_around(view.pos, kbx_render::vivid::Vivid::shadow_reach());
                 let items: Vec<DrawItem> = near
                     .iter()
                     .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
                     .collect();
-                v.draw_shadows(cam.pos, world.mesh_version(), &items, &pool);
+                v.draw_shadows(view.pos, world.mesh_version(), &items, &pool);
             }
         }
         if renderer.wants_mirror() {
             // What water mirrors may be anywhere around, seen or not.
-            let mut near = world.sections_around(cam.pos, renderer.fog_end.min(112.0));
+            let mut near = world.sections_around(view.pos, renderer.fog_end.min(112.0));
             let d2 = |&(cx, cz, ..): &(i32, i32, usize, &kbx_voxel::Column)| {
                 let (x, z) = (
-                    (cx * 16 + 8) as f32 - cam.pos.x,
-                    (cz * 16 + 8) as f32 - cam.pos.z,
+                    (cx * 16 + 8) as f32 - view.pos.x,
+                    (cz * 16 + 8) as f32 - view.pos.z,
                 );
                 x * x + z * z
             };
@@ -1164,27 +1213,27 @@ fn main() {
                 .iter()
                 .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
                 .collect();
-            renderer.render_mirror(&cam, &near, &free_quads, &textures, &pool);
+            renderer.render_mirror(&view, &near, &free_quads, &textures, &pool);
         }
         {
             let visible =
-                world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
+                world.visible_sections(view.pos, cfg.distance, &renderer.frustum_planes(&view));
             let items: Vec<DrawItem> = visible
                 .iter()
                 .map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col))
                 .collect();
-            renderer.render(&cam, &items, &free_quads, &textures, &pool);
+            renderer.render(&view, &items, &free_quads, &textures, &pool);
         }
         let disc = renderer.height as f32 * 0.035;
         // Neither sun nor moon through the clouds.
         if sky.sun_height > -0.1 && weather.rain < 0.5 {
-            renderer.draw_sky_disc(&cam, sky.sun_dir, disc, 0xFFF4D6);
+            renderer.draw_sky_disc(&view, sky.sun_dir, disc, 0xFFF4D6);
         }
         if sky.sun_height < 0.1 && weather.rain < 0.5 {
-            renderer.draw_sky_disc(&cam, -sky.sun_dir, disc * 0.8, 0xDDE3EE);
+            renderer.draw_sky_disc(&view, -sky.sun_dir, disc * 0.8, 0xDDE3EE);
         }
         if weather.rain > 0.0 {
-            falling.draw(&mut renderer, &cam, weather.rain, sky.horizon, &pool);
+            falling.draw(&mut renderer, &view, weather.rain, sky.horizon, &pool);
         }
         {
             let (w, h) = (renderer.width, renderer.height);
@@ -1193,9 +1242,21 @@ fn main() {
                 w,
                 h,
             };
-            draw_hud(&mut canvas, &textures, &inv, &ui);
+            draw_hud(
+                &mut canvas,
+                &textures,
+                &inv,
+                &ui,
+                settings.view != menu::View::Front,
+            );
+            if settings.show_fps && !fps_text.is_empty() {
+                let s = if h >= 500 { 2 } else { 1 };
+                let tw = text_width(&fps_text, s);
+                canvas.shade(2 * s, 2 * s, tw + 6 * s, 11 * s, 110);
+                canvas.text(5 * s, 4 * s, s, 0xF0E0A0, &fps_text);
+            }
             if menu.open {
-                menu.draw(&mut canvas, &settings, online.is_some());
+                menu.draw(&mut canvas, &settings, online.is_some(), &textures);
             }
         }
         if let Some(o) = &online {
@@ -1203,10 +1264,10 @@ fn main() {
             let tags: Vec<(f32, f32, String)> = o
                 .name_tags()
                 .into_iter()
-                .filter(|(p, _)| (*p - cam.pos).length() < 48.0)
+                .filter(|(p, _)| (*p - view.pos).length() < 48.0)
                 .filter_map(|(p, n)| {
                     renderer
-                        .project_point(&cam, p)
+                        .project_point(&view, p)
                         .map(|(x, y)| (x, y, n.to_uppercase()))
                 })
                 .collect();
@@ -1233,6 +1294,7 @@ fn main() {
         if title_timer >= 0.5 {
             title_timer = 0.0;
             let s = stats.summary();
+            fps_text = format!("{:.0} FPS", s.avg_fps);
             let rs = renderer.stats;
             let ram =
                 kbx_platform::process_memory().map_or(0.0, |m| m.working_set as f64 / 1048576.0);
@@ -1509,13 +1571,13 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Crosshair, hotbar, messages and the inventory / crafting screen.
-fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui) {
+fn draw_hud(c: &mut Canvas, textures: &Textures, inv: &Inventory, ui: &Ui, aim: bool) {
     let (w, h) = (c.w as i32, c.h as i32);
     let s = if h >= 500 { 2 } else { 1 }; // UI scale
 
-    // Crosshair (inverted colours).
+    // Crosshair (inverted colours); none when the camera looks back.
     let (cx, cy) = (w / 2, h / 2);
-    for d in -5..=5 {
+    for d in (-5..=5).filter(|_| aim) {
         for (x, y) in [(cx + d, cy), (cx, cy + d)] {
             let i = (y * w + x) as usize;
             c.px[i] = !c.px[i] & 0x00FF_FFFF;
@@ -1678,5 +1740,39 @@ mod tests {
         for line in wrap_words("una frase bastante larga con palabras cortas y largas", 9) {
             assert!(line.chars().count() <= 9, "{line:?}");
         }
+    }
+}
+
+/// The camera that draws the frame: the eyes, or a point behind or in front
+/// of them that stops short of what is solid.
+fn outside_view(cam: &Camera, view: menu::View, world: &World) -> Camera {
+    let dir = cam.forward();
+    let clear = |towards: Vec3, most: f32| {
+        let mut d = 0.0;
+        while d < most {
+            let p = cam.pos + towards * (d + 0.35);
+            if block::is_solid(world.get_block(
+                p.x.floor() as i32,
+                p.y.floor() as i32,
+                p.z.floor() as i32,
+            )) {
+                break;
+            }
+            d += 0.1;
+        }
+        d
+    };
+    match view {
+        menu::View::First => *cam,
+        menu::View::Behind => Camera {
+            pos: cam.pos - dir * clear(-dir, 4.0),
+            ..*cam
+        },
+        menu::View::Front => Camera {
+            pos: cam.pos + dir * clear(dir, 3.2),
+            yaw: cam.yaw + std::f32::consts::PI,
+            pitch: -cam.pitch,
+            ..*cam
+        },
     }
 }

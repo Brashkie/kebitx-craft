@@ -43,6 +43,7 @@ struct Peer {
     conn: Conn,
     /// Set after a valid Hello.
     name: Option<String>,
+    look: crate::protocol::Look,
     view: i32,
     pos: [f32; 3],
     yaw: f32,
@@ -331,6 +332,7 @@ impl Server {
                             id,
                             conn,
                             name: None,
+                            look: [0; 5],
                             view: 8,
                             pos: self.spawn,
                             yaw: 0.0,
@@ -374,6 +376,7 @@ impl Server {
                 protocol,
                 name,
                 view,
+                look,
             } if !joined => {
                 let reject = if protocol != PROTOCOL {
                     Some(format!(
@@ -404,13 +407,14 @@ impl Server {
                     self.spawn,
                 );
                 // Tell the newcomer about everyone already here, and them about it.
-                let others: Vec<(u32, String)> = self
+                let others: Vec<(u32, String, crate::protocol::Look)> = self
                     .peers
                     .iter()
-                    .filter_map(|p| Some((p.id, p.name.clone()?)))
+                    .filter_map(|p| Some((p.id, p.name.clone()?, p.look)))
                     .collect();
                 let p = &mut self.peers[i];
                 p.name = Some(name.clone());
+                p.look = look;
                 p.view = view.clamp(2, 32) as i32;
                 p.send(&ServerMsg::Welcome {
                     id,
@@ -421,15 +425,17 @@ impl Server {
                 if let Some(c) = &self.content {
                     p.send(c);
                 }
-                for (oid, oname) in others {
+                for (oid, oname, olook) in others {
                     p.send(&ServerMsg::Join {
                         id: oid,
                         name: oname,
+                        look: olook,
                     });
                 }
                 let join = ServerMsg::Join {
                     id,
                     name: name.clone(),
+                    look,
                 }
                 .encode();
                 for (j, o) in self.peers.iter_mut().enumerate() {

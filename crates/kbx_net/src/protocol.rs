@@ -7,12 +7,15 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 9;
+pub const PROTOCOL: u16 = 10;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
 pub const MAX_FRAME: usize = 1 << 20;
 pub const MAX_NAME: usize = 16;
+/// How a player looks: skin, hair, jacket, scarf and trousers, each an index
+/// into its palette (the game clamps them).
+pub type Look = [u8; 5];
 /// Longest chat line, in characters.
 pub const MAX_CHAT: usize = 120;
 
@@ -23,6 +26,7 @@ pub enum ClientMsg {
         protocol: u16,
         name: String,
         view: u8,
+        look: Look,
     },
     /// Player position (feet) and look, sent ~20 times per second.
     State {
@@ -67,6 +71,7 @@ pub enum ServerMsg {
     Join {
         id: u32,
         name: String,
+        look: Look,
     },
     Leave {
         id: u32,
@@ -177,6 +182,9 @@ impl<'a> R<'a> {
         self.0 = b;
         Some(a)
     }
+    fn look(&mut self) -> Option<Look> {
+        Some([self.u8()?, self.u8()?, self.u8()?, self.u8()?, self.u8()?])
+    }
     fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
@@ -230,8 +238,12 @@ impl ClientMsg {
                 protocol,
                 name,
                 view,
+                look,
             } => {
                 w.u16(*protocol).str(name).u8(*view);
+                for &b in look {
+                    w.u8(b);
+                }
                 1
             }
             ClientMsg::State { pos, yaw, pitch } => {
@@ -262,6 +274,7 @@ impl ClientMsg {
                 protocol: r.u16()?,
                 name: r.str()?,
                 view: r.u8()?,
+                look: r.look()?,
             },
             2 => ClientMsg::State {
                 pos: r.vec3()?,
@@ -312,8 +325,11 @@ impl ServerMsg {
                 }
                 4
             }
-            ServerMsg::Join { id, name } => {
+            ServerMsg::Join { id, name, look } => {
                 w.u32(*id).str(name);
+                for &b in look {
+                    w.u8(b);
+                }
                 5
             }
             ServerMsg::Leave { id } => {
@@ -464,6 +480,7 @@ impl ServerMsg {
             5 => ServerMsg::Join {
                 id: r.u32()?,
                 name: r.str()?,
+                look: r.look()?,
             },
             6 => ServerMsg::Leave { id: r.u32()? },
             7 => {
@@ -683,6 +700,7 @@ mod tests {
             protocol: PROTOCOL,
             name: "Brashkie".into(),
             view: 8,
+            look: [1, 2, 3, 4, 0],
         });
         roundtrip_client(ClientMsg::State {
             pos: [1.5, 70.0, -3.25],
@@ -717,6 +735,7 @@ mod tests {
         roundtrip_server(ServerMsg::Join {
             id: 9,
             name: "Ana".into(),
+            look: [5, 0, 7, 2, 3],
         });
         roundtrip_server(ServerMsg::Leave { id: 9 });
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));

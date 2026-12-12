@@ -221,68 +221,209 @@ impl Body<'_> {
         &mut self,
         at: [f32; 3],
         half: [f32; 3],
-        [pitch, roll]: [f32; 2],
+        angles: [f32; 2],
         skin: Block,
         face: Option<Block>,
     ) {
-        let fwd = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
-        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
-        let centre = self.feet + right * at[0] + Vec3::UP * at[1] + fwd * at[2];
-        let (s, c) = pitch.sin_cos();
-        let (u, f) = (Vec3::UP * c - fwd * s, fwd * c + Vec3::UP * s);
-        let (s, c) = roll.sin_cos();
-        let (r, u) = (right * c + u * s, u * c - right * s);
         let mut skin = skin_of(skin);
         if let Some(b) = face {
             skin[2] = Textures::index(b, Slot::Side) as u16;
         }
-        push_box(self.out, centre, half, [r, u, f], skin, self.light);
+        self.piece(at, angles, [0.0; 3], half, skin);
+    }
+
+    /// A box that turns with `pivot`: tilted by `pitch` and `roll` around
+    /// it, with its centre `offset` from it along the turned axes. Textures
+    /// as `push_box` takes them.
+    pub fn piece(
+        &mut self,
+        pivot: [f32; 3],
+        [pitch, roll]: [f32; 2],
+        offset: [f32; 3],
+        half: [f32; 3],
+        tex: [u16; 6],
+    ) {
+        let fwd = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
+        let at = self.feet + right * pivot[0] + Vec3::UP * pivot[1] + fwd * pivot[2];
+        let (s, c) = pitch.sin_cos();
+        let (u, f) = (Vec3::UP * c - fwd * s, fwd * c + Vec3::UP * s);
+        let (s, c) = roll.sin_cos();
+        let (r, u) = (right * c + u * s, u * c - right * s);
+        let centre = at + r * offset[0] + u * offset[1] + f * offset[2];
+        push_box(self.out, centre, half, [r, u, f], tex, self.light);
     }
 
     /// A limb hanging from `pivot`, swung forward by `angle`.
     pub fn leg(&mut self, pivot: [f32; 3], half: [f32; 3], angle: f32, skin: Block) {
-        let (s, c) = angle.sin_cos();
-        let at = [pivot[0], pivot[1] - half[1] * c, pivot[2] + half[1] * s];
-        self.part(at, half, [angle, 0.0], skin, None);
+        self.piece(
+            pivot,
+            [angle, 0.0],
+            [0.0, -half[1], 0.0],
+            half,
+            skin_of(skin),
+        );
     }
 }
 
-/// A player avatar (head, body, arms, legs) standing at `feet`, facing
-/// `yaw`. `walk` is the walking phase (radians) and `swing` 0..1 how much
-/// the limbs move.
-pub fn push_avatar(
-    out: &mut Vec<FreeQuad>,
-    feet: Vec3,
-    yaw: f32,
-    walk: f32,
-    swing: f32,
-    light: f32,
-) {
-    use kbx_voxel::block::{FACE, PANTS, SHIRT, SKIN};
+/// How a player looks: an index into each palette of `texture::look`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Look {
+    pub skin: u8,
+    pub hair: u8,
+    pub jacket: u8,
+    pub scarf: u8,
+    pub trousers: u8,
+}
+
+impl Look {
+    pub fn to_bytes(self) -> [u8; 5] {
+        [self.skin, self.hair, self.jacket, self.scarf, self.trousers]
+    }
+
+    /// Out-of-range values (from a file or the network) are clamped.
+    pub fn from_bytes(b: [u8; 5]) -> Look {
+        let c = kbx_render::texture::look::COUNTS;
+        let k = |i: usize| b[i].min(c[i] - 1);
+        Look {
+            skin: k(0),
+            hair: k(1),
+            jacket: k(2),
+            scarf: k(3),
+            trousers: k(4),
+        }
+    }
+
+    /// One of every look, from any number (a new player's first one).
+    pub fn from_seed(seed: u32) -> Look {
+        let c = kbx_render::texture::look::COUNTS;
+        let h = kbx_voxel::noise::hash3(seed as i32, 7, 11, 0x100C);
+        Look::from_bytes(std::array::from_fn(|i| (h >> (i * 6)) as u8 % c[i]))
+    }
+}
+
+/// How an avatar moves this frame.
+#[derive(Clone, Copy, Default)]
+pub struct Pose {
+    /// Facing (radians) and where the eyes look, up or down.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Walking phase (radians), and how much the limbs move (0..1).
+    pub walk: f32,
+    pub swing: f32,
+    /// Seconds, for what moves by itself: breath, the scarf in the wind.
+    pub time: f32,
+}
+
+/// A player's avatar standing at `feet`: an explorer with a zipped jacket,
+/// a scarf that flutters, a backpack, boots and their own hair.
+pub fn push_avatar(out: &mut Vec<FreeQuad>, feet: Vec3, pose: Pose, look: Look, light: f32) {
+    use kbx_render::texture::Avatar as T;
     let mut b = Body {
         out,
         feet,
-        yaw,
+        yaw: pose.yaw,
         light,
     };
-    let a = walk.sin() * 0.7 * swing;
-    let limb = [0.125, 0.375, 0.125];
-    for (x, k) in [(-1.0, 1.0), (1.0, -1.0)] {
-        b.leg([x * 0.125, 0.75, 0.0], limb, -a * k, PANTS);
-        b.leg([x * 0.375, 1.5, 0.0], limb, a * k, SHIRT);
+    let all = |t: T| [t.index(); 6];
+    let front = |side: T, front: T| {
+        let mut t = all(side);
+        t[2] = front.index();
+        t
+    };
+    let a = pose.walk.sin() * 0.7 * pose.swing;
+    // Breath: the upper body rises a little, slower when walking.
+    let up = (pose.time * 2.1).sin() * 0.008 * (1.0 - pose.swing);
+    for (x, k) in [(-1.0f32, 1.0f32), (1.0, -1.0)] {
+        // Legs and boots swing together from the hip.
+        let hip = [x * 0.12, 0.80, 0.0];
+        b.piece(
+            hip,
+            [-a * k, 0.0],
+            [0.0, -0.31, 0.0],
+            [0.115, 0.31, 0.12],
+            all(T::Trousers(look.trousers)),
+        );
+        b.piece(
+            hip,
+            [-a * k, 0.0],
+            [0.0, -0.70, 0.02],
+            [0.13, 0.10, 0.15],
+            all(T::Boots),
+        );
+        // Arms: a sleeve and a hand, out from the body a little.
+        let shoulder = [x * 0.335, 1.34 + up, 0.0];
+        let roll = -x * 0.07;
+        b.piece(
+            shoulder,
+            [a * k, roll],
+            [0.0, -0.24, 0.0],
+            [0.095, 0.24, 0.10],
+            all(T::Sleeve(look.jacket)),
+        );
+        b.piece(
+            shoulder,
+            [a * k, roll],
+            [0.0, -0.55, 0.0],
+            [0.085, 0.075, 0.085],
+            all(T::Skin(look.skin)),
+        );
     }
-    b.part(
-        [0.0, 1.125, 0.0],
-        [0.25, 0.375, 0.125],
-        [0.0, 0.0],
-        SHIRT,
-        None,
+    b.piece(
+        [0.0, 0.81, 0.0],
+        [0.0; 2],
+        [0.0; 3],
+        [0.25, 0.045, 0.14],
+        all(T::Belt),
     );
-    b.part(
-        [0.0, 1.75, 0.0],
-        [0.25, 0.25, 0.25],
-        [0.0, 0.0],
-        SKIN,
-        Some(FACE),
-    ); // looks forward
+    b.piece(
+        [0.0, 1.10 + up, 0.0],
+        [0.0; 2],
+        [0.0; 3],
+        [0.24, 0.27, 0.13],
+        front(T::Jacket(look.jacket), T::JacketFront(look.jacket)),
+    );
+    // The backpack: its flap looks backwards.
+    let mut pack = all(T::Pack);
+    pack[3] = T::PackFlap.index();
+    b.piece(
+        [0.0, 1.13 + up, -0.20],
+        [0.0; 2],
+        [0.0; 3],
+        [0.18, 0.21, 0.07],
+        pack,
+    );
+    // The scarf, and its end, which flies back when walking.
+    b.piece(
+        [0.0, 1.39 + up, 0.0],
+        [0.0; 2],
+        [0.0; 3],
+        [0.20, 0.06, 0.155],
+        all(T::Scarf(look.scarf)),
+    );
+    let flutter =
+        0.12 + (pose.time * 3.0).sin() * 0.06 + pose.swing * (0.5 + pose.walk.sin() * 0.15);
+    b.piece(
+        [0.11, 1.37 + up, 0.15],
+        [-flutter, 0.0],
+        [0.0, -0.15, 0.0],
+        [0.055, 0.15, 0.025],
+        all(T::Scarf(look.scarf)),
+    );
+    // The head turns up and down from the neck, with its hair.
+    let neck = [0.0, 1.42 + up, 0.0];
+    let tilt = [pose.pitch.clamp(-0.9, 0.9) * 0.8, 0.0];
+    let hair = all(T::Hair(look.hair));
+    b.piece(
+        neck,
+        tilt,
+        [0.0, 0.24, 0.0],
+        [0.24, 0.24, 0.24],
+        front(T::Skin(look.skin), T::Face(look.skin)),
+    );
+    b.piece(neck, tilt, [0.0, 0.46, -0.01], [0.255, 0.05, 0.255], hair);
+    b.piece(neck, tilt, [0.0, 0.29, -0.235], [0.255, 0.17, 0.03], hair);
+    b.piece(neck, tilt, [0.0, 0.41, 0.245], [0.245, 0.04, 0.02], hair);
+    b.piece(neck, tilt, [0.2, 0.33, 0.12], [0.06, 0.09, 0.13], hair);
+    b.piece(neck, tilt, [-0.2, 0.33, 0.12], [0.06, 0.09, 0.13], hair);
 }

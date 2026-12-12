@@ -386,6 +386,7 @@ pub fn keysym_to_vk(sym: u32) -> Option<i32> {
         0xFF53 => keys::RIGHT,
         0xFF54 => keys::DOWN,
         0xFFC0 => keys::F3,
+        0xFFC2 => keys::F5,
         _ => return None,
     })
 }

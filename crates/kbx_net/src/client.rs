@@ -19,7 +19,13 @@ pub struct Client {
 impl Client {
     /// Connects and completes the handshake (blocks up to `timeout`).
     /// `addr`: `host:port`, or just `host` for the default port.
-    pub fn connect(addr: &str, name: &str, view: u8, timeout: Duration) -> Result<Client, String> {
+    pub fn connect(
+        addr: &str,
+        name: &str,
+        view: u8,
+        look: crate::protocol::Look,
+        timeout: Duration,
+    ) -> Result<Client, String> {
         let full = if addr.contains(':') {
             addr.to_string()
         } else {
@@ -38,6 +44,7 @@ impl Client {
                 protocol: PROTOCOL,
                 name: name.to_string(),
                 view,
+                look,
             }
             .encode(),
         );

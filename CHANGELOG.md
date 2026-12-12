@@ -6,6 +6,28 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.15.0] - 2026-12-12
+
+**Un avatar propio, y un menú nuevo.**
+
+### Añadido
+- **Avatar nuevo:** un explorador con chaqueta de cremallera y bolsillos, bufanda, mochila, cinturón, botas, manos y pelo propio. Antes los brazos se confundían con el cuerpo y todos los jugadores eran iguales.
+  - **Se elige en el menú:** 6 tonos de piel, 7 de pelo, 8 chaquetas, 8 bufandas y 4 pantalones, o uno al azar. La primera vez, cada jugador recibe uno al azar.
+  - **Se mueve:** la bufanda ondea al andar, respira cuando está quieto y la cabeza mira arriba y abajo con el jugador, también en línea.
+- **Cámara en tercera persona (F5):** detrás del jugador o de frente; se acerca sola cuando hay algo sólido en medio. También con `--camera`.
+- **Menú con pestañas** (Juego, Vídeo, Jugador): interruptores, barras que se arrastran con el ratón, una línea que explica cada ajuste y la vista previa del avatar.
+- **Ajustes nuevos:** campo de visión (50–100°), cámara, invertir el ratón y contador de FPS (también con F3).
+
+### Cambiado
+- **Multijugador:** el protocolo pasa a la versión 10, porque cada jugador manda su aspecto. La 1.15 no se conecta con versiones anteriores.
+- En modo benchmark, el aspecto sale del nombre (`--name`), para que las capturas sean reproducibles.
+- Los FPS no cambian, ni en primera persona ni en tercera.
+
+### Medido para la próxima ronda
+- La luz de una región se reparte así: copiar las 9 columnas, 25 µs (Rust); bloques a bits, 26 µs (C); propagación, 87 µs (Fortran); bits a bytes, 20 µs (C).
+
+---
+
 ## [1.14.0] - 2026-12-12
 
 **Las rondas antiguas, otra vez y con los cinco lenguajes.** Tres rutas que se habían decidido sin Fortran o sin ASM vuelven a competir, cada una con una fórmula mejor antes de la carrera. El mundo carga hasta un 30% más rápido, y genera y malla exactamente igual que antes.

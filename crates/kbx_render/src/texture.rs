@@ -16,6 +16,9 @@ pub const MIP_LEVELS: usize = 5;
 pub const MIP_OFFSET: [usize; MIP_LEVELS] = [0, 256, 320, 336, 340];
 /// Texels reserved per texture (341 used, padded to a power of two).
 pub const TEX_STRIDE: usize = 512;
+/// Textures of blocks: 3 for each of the 256 ids. Those of the avatars come
+/// after them (see `Avatar`).
+pub const BLOCK_TEXTURES: usize = 256 * 3;
 
 /// Which texture of a block a face uses.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,8 +30,9 @@ pub enum Slot {
 
 pub struct Textures {
     /// `256 * 3` textures (every possible block: no id read from a file or
-    /// the network can be out of range), `TEX_STRIDE` texels each: the full mip
-    /// chain starting at 16x16 (see `MIP_OFFSET`).
+    /// the network can be out of range), then those of the avatars;
+    /// `TEX_STRIDE` texels each: the full mip chain starting at 16x16 (see
+    /// `MIP_OFFSET`).
     pub data: Vec<u32>,
 }
 
@@ -75,7 +79,7 @@ impl Textures {
     }
 
     pub fn generate() -> Textures {
-        let mut data = vec![0u32; 256 * 3 * TEX_STRIDE];
+        let mut data = vec![0u32; (BLOCK_TEXTURES + Avatar::COUNT) * TEX_STRIDE];
         let missing = custom::missing_face();
         for block in 0..=255u8 {
             let added = custom::get(block);
@@ -98,6 +102,19 @@ impl Textures {
                     let (src, dst) = t.split_at_mut(MIP_OFFSET[level]);
                     downsample(&src[MIP_OFFSET[level - 1]..], size, dst);
                 }
+            }
+        }
+        for (k, part) in Avatar::all().enumerate() {
+            let t = &mut data[(BLOCK_TEXTURES + k) * TEX_STRIDE..][..TEX_STRIDE];
+            for y in 0..TEX_SIZE {
+                for x in 0..TEX_SIZE {
+                    t[y * TEX_SIZE + x] = avatar_texel(part, x, y);
+                }
+            }
+            for level in 1..MIP_LEVELS {
+                let size = TEX_SIZE >> (level - 1);
+                let (src, dst) = t.split_at_mut(MIP_OFFSET[level]);
+                downsample(&src[MIP_OFFSET[level - 1]..], size, dst);
             }
         }
         Textures { data }
@@ -963,5 +980,282 @@ fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
             )
         }
         _ => rgb(255, 0, 255),
+    }
+}
+
+// ---- avatars ----------------------------------------------------------------
+
+/// The colours a player can choose for each part of their avatar.
+pub mod look {
+    pub type C = (i32, i32, i32);
+    pub const SKINS: [C; 6] = [
+        (246, 212, 182),
+        (228, 186, 148),
+        (200, 152, 112),
+        (164, 114, 78),
+        (124, 86, 58),
+        (90, 60, 42),
+    ];
+    pub const HAIRS: [C; 7] = [
+        (42, 32, 28),
+        (94, 60, 34),
+        (170, 114, 60),
+        (222, 186, 112),
+        (178, 72, 42),
+        (152, 152, 160),
+        (64, 96, 168),
+    ];
+    pub const JACKETS: [C; 8] = [
+        (38, 128, 128),
+        (204, 152, 42),
+        (172, 52, 62),
+        (62, 112, 62),
+        (52, 72, 134),
+        (124, 72, 144),
+        (222, 112, 42),
+        (72, 74, 82),
+    ];
+    pub const SCARVES: [C; 8] = [
+        (200, 52, 48),
+        (236, 222, 190),
+        (96, 170, 222),
+        (82, 166, 92),
+        (232, 132, 168),
+        (240, 200, 60),
+        (140, 90, 190),
+        (60, 60, 70),
+    ];
+    pub const TROUSERS: [C; 4] = [(56, 72, 112), (152, 132, 92), (44, 44, 50), (82, 92, 58)];
+    /// How many of each: skin, hair, jacket, scarf, trousers.
+    pub const COUNTS: [u8; 5] = [
+        SKINS.len() as u8,
+        HAIRS.len() as u8,
+        JACKETS.len() as u8,
+        SCARVES.len() as u8,
+        TROUSERS.len() as u8,
+    ];
+}
+
+/// A texture of an avatar, with the colour it comes in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Avatar {
+    Skin(u8),
+    Face(u8),
+    Hair(u8),
+    Jacket(u8),
+    /// The front of the jacket: zip and pockets.
+    JacketFront(u8),
+    Sleeve(u8),
+    Scarf(u8),
+    Trousers(u8),
+    Boots,
+    Pack,
+    /// The flap of the backpack, outwards.
+    PackFlap,
+    Belt,
+}
+
+impl Avatar {
+    pub const COUNT: usize = 6 + 6 + 7 + 8 * 3 + 8 + 4 + 4;
+
+    /// Every texture, in the order they are stored.
+    pub fn all() -> impl Iterator<Item = Avatar> {
+        use look::*;
+        let n = |c: usize, f: fn(u8) -> Avatar| (0..c as u8).map(f);
+        n(SKINS.len(), Avatar::Skin)
+            .chain(n(SKINS.len(), Avatar::Face))
+            .chain(n(HAIRS.len(), Avatar::Hair))
+            .chain(n(JACKETS.len(), Avatar::Jacket))
+            .chain(n(JACKETS.len(), Avatar::JacketFront))
+            .chain(n(JACKETS.len(), Avatar::Sleeve))
+            .chain(n(SCARVES.len(), Avatar::Scarf))
+            .chain(n(TROUSERS.len(), Avatar::Trousers))
+            .chain([Avatar::Boots, Avatar::Pack, Avatar::PackFlap, Avatar::Belt])
+    }
+
+    /// Its index among all textures (as a quad takes it).
+    pub fn index(self) -> u16 {
+        use look::*;
+        let at = |base: usize, n: u8, of: usize| base + (n as usize).min(of - 1);
+        let (s, h, j) = (SKINS.len(), HAIRS.len(), JACKETS.len());
+        let k = match self {
+            Avatar::Skin(n) => at(0, n, s),
+            Avatar::Face(n) => at(s, n, s),
+            Avatar::Hair(n) => at(2 * s, n, h),
+            Avatar::Jacket(n) => at(2 * s + h, n, j),
+            Avatar::JacketFront(n) => at(2 * s + h + j, n, j),
+            Avatar::Sleeve(n) => at(2 * s + h + 2 * j, n, j),
+            Avatar::Scarf(n) => at(2 * s + h + 3 * j, n, SCARVES.len()),
+            Avatar::Trousers(n) => at(2 * s + h + 3 * j + SCARVES.len(), n, TROUSERS.len()),
+            Avatar::Boots => Self::COUNT - 4,
+            Avatar::Pack => Self::COUNT - 3,
+            Avatar::PackFlap => Self::COUNT - 2,
+            Avatar::Belt => Self::COUNT - 1,
+        };
+        (BLOCK_TEXTURES + k) as u16
+    }
+}
+
+fn shade(c: C, k: f32) -> C {
+    (
+        (c.0 as f32 * k) as i32,
+        (c.1 as f32 * k) as i32,
+        (c.2 as f32 * k) as i32,
+    )
+}
+
+fn avatar_texel(part: Avatar, x: usize, y: usize) -> u32 {
+    use look::*;
+    let s = 0xA7A7 + part.index() as i32;
+    let (fx, fy) = (x as f32, y as f32);
+    let cloth = |c: C, amount: f32| {
+        col(add(
+            c,
+            (grain(x, y, s) * amount) as i32 + ((x + y) % 2) as i32 * 3,
+        ))
+    };
+    match part {
+        Avatar::Skin(n) => col(add(SKINS[n as usize], (grain(x, y, s) * 4.0) as i32)),
+        Avatar::Face(n) => {
+            let skin = SKINS[n as usize];
+            let white = (7..10).contains(&y) && ((3..6).contains(&x) || (10..13).contains(&x));
+            let iris = (7..10).contains(&y) && (x == 4 || x == 5 || x == 10 || x == 11);
+            let spark = y == 7 && (x == 4 || x == 10);
+            let brow = y == 5 && ((3..6).contains(&x) || (10..13).contains(&x));
+            let cheek = (10..12).contains(&y) && (x == 2 || x == 3 || x == 12 || x == 13);
+            let mouth = y == 12 && (6..10).contains(&x) || y == 11 && (x == 5 || x == 10);
+            if spark {
+                rgb(250, 250, 250)
+            } else if iris {
+                rgb(52, 40, 34)
+            } else if white {
+                rgb(244, 244, 240)
+            } else if brow {
+                col(shade(skin, 0.55))
+            } else if mouth {
+                col(mix(shade(skin, 0.6), (150, 60, 60), 0.5))
+            } else if cheek {
+                col(mix(skin, (232, 120, 120), 0.35))
+            } else {
+                // A little darker towards the edges: the head looks round.
+                let edge = (fx - 7.5).abs().max((fy - 7.5).abs()) / 7.5;
+                col(add(
+                    shade(skin, 1.0 - 0.08 * edge * edge),
+                    (grain(x, y, s) * 3.0) as i32,
+                ))
+            }
+        }
+        Avatar::Hair(n) => {
+            let streak = vnoise(x, 0, 8, s) * 0.7 + vnoise(x, y, 4, s ^ 9) * 0.3;
+            col(add(
+                shade(HAIRS[n as usize], 0.8 + 0.4 * streak),
+                (grain(x, y, s) * 6.0) as i32,
+            ))
+        }
+        Avatar::Jacket(n) => {
+            let c = JACKETS[n as usize];
+            if y >= 14 {
+                cloth(shade(c, 0.78), 4.0) // hem
+            } else if x == 0 || x == 15 {
+                cloth(shade(c, 0.86), 4.0) // seam
+            } else {
+                cloth(c, 6.0)
+            }
+        }
+        Avatar::JacketFront(n) => {
+            let c = JACKETS[n as usize];
+            let zip = x == 7 || x == 8;
+            let pocket = (9..13).contains(&y) && ((2..6).contains(&x) || (10..14).contains(&x));
+            let flap = y == 9 && ((2..6).contains(&x) || (10..14).contains(&x));
+            if zip {
+                if y % 2 == 0 {
+                    rgb(206, 206, 196)
+                } else {
+                    rgb(150, 150, 142)
+                }
+            } else if y < 2 {
+                cloth(shade(c, 0.75), 4.0) // collar
+            } else if flap {
+                cloth(shade(c, 0.7), 3.0)
+            } else if pocket {
+                cloth(shade(c, 0.88), 4.0)
+            } else if y >= 14 {
+                cloth(shade(c, 0.78), 4.0)
+            } else {
+                cloth(c, 6.0)
+            }
+        }
+        Avatar::Sleeve(n) => {
+            let c = shade(JACKETS[n as usize], 0.86);
+            if y >= 13 {
+                cloth(shade(c, 0.72), 3.0)
+            } else {
+                cloth(c, 6.0)
+            }
+        }
+        Avatar::Scarf(n) => {
+            let c = SCARVES[n as usize];
+            let band = (y / 3) % 2 == 1;
+            // Knit: little Vs.
+            let knit = (x as i32 + if y % 2 == 0 { 0 } else { 1 }) % 2 == 0;
+            let base = if band { shade(c, 0.78) } else { c };
+            col(add(
+                base,
+                if knit { 8 } else { -6 } + (grain(x, y, s) * 4.0) as i32,
+            ))
+        }
+        Avatar::Trousers(n) => {
+            let c = TROUSERS[n as usize];
+            let weave = (x + 2 * y) % 4 < 2;
+            if x == 0 || x == 15 {
+                cloth(shade(c, 0.8), 3.0)
+            } else {
+                col(add(
+                    c,
+                    if weave { 6 } else { -4 } + (grain(x, y, s) * 4.0) as i32,
+                ))
+            }
+        }
+        Avatar::Boots => {
+            let leather: C = (110, 72, 44);
+            if y >= 12 {
+                col(add((46, 36, 32), (grain(x, y, s) * 4.0) as i32)) // sole
+            } else if (2..10).contains(&y) && (x == 7 || x == 8) && y % 2 == 0 {
+                rgb(220, 206, 170) // laces
+            } else {
+                col(add(
+                    shade(leather, 0.9 + 0.2 * vnoise(x, y, 4, s)),
+                    (grain(x, y, s) * 5.0) as i32,
+                ))
+            }
+        }
+        Avatar::Pack | Avatar::PackFlap => {
+            let canvas: C = (150, 128, 86);
+            let strap = x == 3 || x == 12;
+            if part == Avatar::PackFlap && y < 7 {
+                if y == 6 {
+                    col(shade(canvas, 0.6))
+                } else {
+                    cloth(shade(canvas, 0.85), 5.0)
+                }
+            } else if part == Avatar::PackFlap && (7..10).contains(&y) && (7..9).contains(&x) {
+                rgb(196, 172, 96) // buckle
+            } else if strap {
+                cloth((92, 70, 48), 4.0)
+            } else {
+                cloth(canvas, 7.0)
+            }
+        }
+        Avatar::Belt => {
+            if (6..10).contains(&x) && (4..12).contains(&y) {
+                if (7..9).contains(&x) && (6..10).contains(&y) {
+                    rgb(70, 54, 40)
+                } else {
+                    rgb(204, 176, 98)
+                }
+            } else {
+                col(add((70, 50, 36), (grain(x, y, s) * 4.0) as i32))
+            }
+        }
     }
 }
