@@ -160,8 +160,15 @@ impl Drop for JobPool {
 
 /// Raw pointer that may be shared across job threads. The user guarantees that
 /// concurrent jobs only touch disjoint regions behind it.
-#[derive(Clone, Copy)]
 pub struct SyncPtr<T>(pub *mut T);
+
+// By hand: a pointer can be copied whatever it points to.
+impl<T> Clone for SyncPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for SyncPtr<T> {}
 unsafe impl<T> Send for SyncPtr<T> {}
 unsafe impl<T> Sync for SyncPtr<T> {}
 

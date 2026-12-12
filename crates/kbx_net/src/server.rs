@@ -17,6 +17,8 @@ use kbx_voxel::block::{self, AIR, BEDROCK, Block};
 use kbx_voxel::{CHUNK_W, World};
 
 use crate::conn::Conn;
+use kbx_life::weather::Weather;
+
 use crate::protocol::{ClientMsg, PROTOCOL, ServerMsg, clean_chat, valid_name};
 use kbx_life::fauna::{self, Herd};
 use kbx_math::Vec3;
@@ -68,6 +70,7 @@ pub struct Server {
     next_id: u32,
     /// Time of day, 0..1.
     pub time: f32,
+    pub weather: Weather,
     /// Real seconds per in-game day.
     pub day_seconds: f32,
     pub spawn: [f32; 3],
@@ -123,6 +126,7 @@ impl Server {
             peers: Vec::new(),
             next_id: 1,
             time: time.rem_euclid(1.0),
+            weather: Weather::new(world_seed),
             day_seconds: 600.0,
             spawn: [8.5, spawn_y as f32, 8.5],
             fluid_timer: 0.0,
@@ -148,6 +152,7 @@ impl Server {
     /// One server step. Call ~20 times per second with the elapsed time.
     pub fn tick(&mut self, dt: f32) {
         self.time = (self.time + dt / self.day_seconds).rem_euclid(1.0);
+        self.weather.update(dt);
         self.accept();
         for p in &mut self.peers {
             p.chat_tokens = (p.chat_tokens + dt).min(CHAT_BURST);
@@ -217,7 +222,7 @@ impl Server {
         self.time_timer += dt;
         if self.time_timer >= TIME_TICK {
             self.time_timer = 0.0;
-            let msg = ServerMsg::Time(self.time).encode();
+            let msg = ServerMsg::Time(self.time, self.weather.raining()).encode();
             for p in self.peers.iter_mut().filter(|p| p.name.is_some()) {
                 p.conn.send(&msg);
             }

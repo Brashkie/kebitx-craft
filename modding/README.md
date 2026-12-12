@@ -11,7 +11,17 @@ Un mod es una **biblioteca nativa** (`.dll` en Windows, `.so` en Linux) que expo
 | [`shepherd.rs`](examples/shepherd.rs) | 🦀 Rust | `/herd N` llama a N musguitos |
 | [`lucky_miner.S`](examples/lucky_miner.S) | ⚙️ ASM | Cada 10 bloques rotos, encuentras una lámpara |
 
-> ⚠️ **Un mod es código nativo, con los mismos permisos que cualquier programa tuyo.** No hay aislamiento. Instala solo mods de gente en la que confíes, o mejor, compílalos tú.
+> 🛡️ **Cada mod corre en su propio proceso**, que renuncia a sus permisos antes de cargarlo:
+>
+> | | Windows | Linux |
+> |---|:-:|:-:|
+> | Tocar la memoria del juego | ❌ | ❌ |
+> | Escribir, crear o borrar archivos tuyos | ❌ | ❌ |
+> | Abrir otros programas | ❌ | ❌ |
+> | Usar la red | ⚠️ sí | ❌ |
+> | Leer archivos | ⚠️ sí | ⚠️ sí |
+>
+> Sigue siendo código nativo: instala solo mods de gente en la que confíes, o mejor, compílalos tú.
 
 ## Instalar
 
@@ -69,7 +79,9 @@ KBX_EXPORT const KbxMod *kbx_mod(void) {
 
 **Reglas**
 - `KbxApi` solo es válido **durante la llamada** que lo recibe: no lo guardes.
-- Todo ocurre en el hilo principal. Un `tick` lento baja los FPS.
-- El juego rechaza los bloques inexistentes, las alturas imposibles y la capa 0 (devuelve 0), pero no puede protegerse de un puntero inválido: eso lo cierra.
+- El juego espera a que termine cada llamada. Un `tick` lento baja los FPS, y si una llamada pasa de **4 segundos** el juego cierra el mod y sigue.
+- Cada llamada cuesta ~15 µs por ir a otro proceso. Leer y poner bloques dentro de ella es barato: ponlos de una vez, no uno por `tick`.
+- Lo que escribas con `printf` sale por la salida de errores del juego.
+- El juego rechaza los bloques inexistentes, las alturas imposibles y la capa 0 (devuelve 0). Un puntero inválido cierra tu mod, no el juego.
 
 **Compatibilidad:** `api_version` debe coincidir con la del juego; si no, el mod se rechaza con un aviso. Las funciones nuevas se añaden siempre al final de `KbxApi`, así que un mod de la versión 1 seguirá funcionando mientras esta no cambie. Lo añadido después se marca en la cabecera (`spawn_creature`, desde la 1.6): si tu mod también debe correr en versiones anteriores, mira antes `api->size`.

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use kbx_math::Vec3;
 use kbx_native::walk::{Grid, Node, START, walk};
 
-use crate::block::{AIR, Block, is_solid, is_targetable};
+use crate::block::{AIR, Block, FLOW_1, FLOW_7, is_solid, is_targetable};
 use crate::fluid::FluidQueue;
 use crate::chunk::{ALL_CONNECTED, CHUNK_H, CHUNK_W, Column, SECTIONS};
 use crate::living::Living;
@@ -63,8 +63,11 @@ impl Hasher for ColumnHasher {
     }
 }
 
+/// The loaded columns, by chunk coordinates.
+pub type Columns = HashMap<(i32, i32), Column, ColumnHash>;
+
 pub struct World {
-    pub columns: HashMap<(i32, i32), Column, ColumnHash>,
+    pub columns: Columns,
     pub generator: Arc<WorldGen>,
     streamer: Streamer,
     pending_gen: HashSet<(i32, i32)>,
@@ -80,6 +83,8 @@ pub struct World {
     pending_save: HashSet<(i32, i32)>,
     /// Cells whose water may need to move (see `fluid.rs`).
     pub(crate) fluid: FluidQueue,
+    /// Columns whose flowing water waits for their neighbours.
+    pub(crate) asleep: HashSet<(i32, i32)>,
     /// Server mode: no meshes are ever built.
     pub headless: bool,
     /// When set, every block change is recorded in `changes` (a server
@@ -128,6 +133,7 @@ impl World {
             save_dir,
             pending_save: HashSet::new(),
             fluid: FluidQueue::default(),
+            asleep: HashSet::new(),
             headless: false,
             record_changes: false,
             changes: Vec::new(),
@@ -291,6 +297,9 @@ impl World {
                     if dist2(key.0, key.1) <= unload && !self.columns.contains_key(&key) {
                         let mut col = col;
                         col.custom = loaded; // read from disk: differs from the seed
+                        if loaded && self.simulate && col.blocks.iter().any(|b| (FLOW_1..=FLOW_7).contains(b)) {
+                            self.asleep.insert(key);
+                        }
                         self.columns.insert(key, col);
                         stats.generated += 1;
                     }
@@ -312,6 +321,10 @@ impl World {
                     }
                 }
             }
+        }
+
+        if !self.asleep.is_empty() {
+            self.wake_water();
         }
 
         // 2. Unload far columns; modified ones are handed to a streaming

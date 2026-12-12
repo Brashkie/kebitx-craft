@@ -4,6 +4,7 @@
 use std::f32::consts::TAU;
 
 pub const RATE: u32 = 44_100;
+pub const RAIN_SECONDS: f32 = 1.6;
 
 /// What a block sounds like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +29,9 @@ pub enum Sound {
     Place(Material),
     Step(Material),
     Splash,
+    /// A piece of rain without beginning or end: started again every half
+    /// of its length (`RAIN_SECONDS`), the pieces join.
+    Rain,
     Pickup,
     Click,
     Chat,
@@ -45,7 +49,7 @@ impl Sound {
         for m in Material::ALL {
             v.extend([Sound::Break(m), Sound::Place(m), Sound::Step(m)]);
         }
-        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime]);
+        v.extend([Sound::Splash, Sound::Pickup, Sound::Click, Sound::Chat, Sound::Critter, Sound::Yip, Sound::Horn, Sound::Chime, Sound::Rain]);
         v
     }
 }
@@ -114,6 +118,7 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
         Sound::Place(_) => (secs(0.14), 0.6),
         Sound::Step(_) => (secs(0.09), 0.32),
         Sound::Splash => (secs(0.5), 0.6),
+        Sound::Rain => (secs(RAIN_SECONDS), 0.34),
         Sound::Pickup => (secs(0.12), 0.35),
         Sound::Click => (secs(0.03), 0.3),
         Sound::Chat => (secs(0.16), 0.3),
@@ -175,6 +180,24 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
                 let f = 450.0 + (rng.next() * 0.5 + 0.5) * 500.0;
                 let end = (start + secs(0.05)).min(b.len());
                 tone(&mut b[start..end], f, f * 1.6, 0.015, 0.25);
+            }
+        }
+        Sound::Rain => {
+            // Two layers of noise, the far hiss and the near patter, under a
+            // window whose halves add up to one.
+            let (mut low, mut hiss, mut near, mut patter) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            let n = b.len() as f32;
+            for (i, s) in b.iter_mut().enumerate() {
+                let x = rng.next();
+                low += lp_k(900.0) * (x - low);
+                hiss += lp_k(6500.0) * ((x - low) - hiss);
+                if i % 37 == 0 && rng.next() > 0.82 {
+                    patter = 1.0; // a drop close by
+                }
+                near += lp_k(2600.0) * (rng.next() * patter - near);
+                patter *= 0.994;
+                let w = (std::f32::consts::PI * (i as f32 + 0.5) / n).sin();
+                *s = (hiss * 0.8 + near * 1.1) * w * w;
             }
         }
         Sound::Pickup => {

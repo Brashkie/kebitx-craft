@@ -5,8 +5,10 @@
  *
  *     KBX_EXPORT const KbxMod *kbx_mod(void);
  *
- * Every call happens on the game's main thread. The KbxApi pointer is only
- * valid during the callback that receives it: do not store it.
+ * The mod runs in a process of its own, without permission to write files or
+ * start programs. Every call happens on its main thread, while the game
+ * waits (4 seconds at most). The KbxApi pointer is only valid during the
+ * callback that receives it: do not store it.
  * Mods run in local worlds only, never while connected to a server.
  */
 #ifndef KEBITX_MOD_H

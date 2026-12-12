@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 
-use crate::block::{AIR, Block, emission, face_visible, occludes};
+use crate::block::{AIR, Block, emission, face_visible, occludes, water_height};
 use crate::chunk::{ALL_CONNECTED, CHUNK_W, Column, SECTIONS};
 use crate::light::Region;
 use crate::lod::LodGrid;
@@ -43,6 +43,9 @@ pub struct Quad {
     pub face: u8,
     pub block: Block,
     /// Bit 0: corners rotated by one (split along the brighter diagonal).
+    /// Water only, in eighths of a block: bits 1-3, how far the top edge is
+    /// below the top of its cell; bits 4-6, how far the bottom edge of a
+    /// side is above the bottom (where lower water touches it).
     pub flags: u8,
     /// Per-vertex sky-light brightness (AO included), 0..=255. Scaled by the
     /// time of day at render time.
@@ -67,7 +70,14 @@ impl Quad {
     #[inline]
     pub fn plane(&self, origin: [f32; 3], scale: f32) -> f32 {
         let axis = self.face as usize / 2;
-        origin[axis] + [self.x, self.y, self.z][axis] as f32 * scale
+        let at = origin[axis] + [self.x, self.y, self.z][axis] as f32 * scale;
+        if self.face == 2 { at - self.drop() } else { at }
+    }
+
+    /// How far the top edge is below the top of its cell, in blocks.
+    #[inline]
+    fn drop(&self) -> f32 {
+        (self.flags >> 1 & 7) as f32 * 0.125
     }
 
     /// Expands the quad; `origin` is the section's world position and
@@ -86,6 +96,12 @@ impl Quad {
             p[ua] += du;
             p[va] += dv;
             pos[c] = [origin[0] + p[0] * scale, origin[1] + p[1] * scale, origin[2] + p[2] * scale];
+            let top = if axis == 0 { du > 0.0 } else { axis == 1 && self.face == 2 || axis == 2 && dv > 0.0 };
+            if top {
+                pos[c][1] -= self.drop();
+            } else if axis != 1 {
+                pos[c][1] += (self.flags >> 4 & 7) as f32 * 0.125;
+            }
             // Texture space: sides keep "up" pointing up (v grows downwards).
             uv[c] = match axis {
                 0 => [dv * t, (wf - du) * t], // u-axis = y, v-axis = z
@@ -423,6 +439,14 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
             }
         }
     }
+    // Water whose surface is as high as its cell: more water, or something
+    // that nothing can be seen through, is on top.
+    let mut full = [0u32; N * N];
+    for r in 0..(s + 1) * n {
+        let up = r + n;
+        full[r] = water[up] | !(air[up] | water[up] | glass[up] | leaves[up]);
+    }
+    let height = |b: Block, full: bool| if full { 8 } else { water_height(b) };
     // Visible faces per direction: vis[face][y * s + z], bit x+1. Also which
     // slices of each direction contain any face at all.
     let inner = ((1u32 << s) - 1) << 1;
@@ -446,7 +470,19 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                     _ => m,
                 };
                 let (na, nw, ng, nl) = (al(air[rn]), al(water[rn]), al(glass[rn]), al(leaves[rn]));
-                let v = !air[rb] & (na | (nw & !water[rb]) | (ng & !glass[rb]) | (nl & !leaves[rb])) & inner;
+                let mut v = !air[rb] & (na | (nw & !water[rb]) | (ng & !glass[rb]) | (nl & !leaves[rb])) & inner;
+                // Water next to lower water shows the step between them. Most
+                // water is level: two tests of whole rows say so.
+                let both = water[rb] & nw & inner;
+                if both != 0 && axis != 1 {
+                    for x in (0..s as i32).filter(|x| both >> (x + 1) & 1 != 0) {
+                        let at = |x: i32, z: i32, r: usize| height(g.block(x + off, y + oy, z + off), full[r] >> (x + 1) & 1 != 0);
+                        let (dx, dz) = if axis == 0 { (sign, 0) } else { (0, sign) };
+                        if at(x, z, rb) > at(x + dx, z + dz, rn) {
+                            v |= 1 << (x + 1);
+                        }
+                    }
+                }
                 vis[face][y as usize * s + z as usize] = v;
                 if v != 0 {
                     slice_any[face] |= match axis {
@@ -484,7 +520,21 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                         f[axis] += sign;
                         let (sky, blk) =
                             if emission(b) > 0 { ([0; 4], [255; 4]) } else { g.vertex_light(f, ua, va) };
-                        key = b as u128 | (u32::from_le_bytes(sky) as u128) << 8 | (u32::from_le_bytes(blk) as u128) << 40;
+                        // Where the edges of water are (see `Quad::flags`).
+                        let mut edges = 0;
+                        if crate::block::is_water(b) && face != 3 {
+                            let row = |y: i32, z: i32| (y + 1) as usize * n + (z + 1) as usize;
+                            let top = height(b, full[row(p[1], p[2])] >> (p[0] + 1) & 1 != 0);
+                            edges = (8 - top) << 1;
+                            if axis != 1 {
+                                let mut q = p;
+                                q[axis] += sign;
+                                if water[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0 {
+                                    edges |= height(g.block(f[0], f[1], f[2]), full[row(q[1], q[2])] >> (q[0] + 1) & 1 != 0) << 4;
+                                }
+                            }
+                        }
+                        key = (edges as u128) << 72 | b as u128 | (u32::from_le_bytes(sky) as u128) << 8 | (u32::from_le_bytes(blk) as u128) << 40;
                     }
                     mask[j as usize * s + i as usize] = key;
                 }
@@ -534,7 +584,7 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
                         h: h as u8,
                         face: face as u8,
                         block: m as u8,
-                        flags: flip as u8,
+                        flags: flip as u8 | (m >> 72) as u8,
                         sky,
                         blk,
                     });
@@ -549,6 +599,44 @@ fn mesh_section<G: Grid>(g: &G, s: usize, oy: usize, out: &mut Vec<Quad>) {
 mod tests {
     use super::*;
     use crate::worldgen::WorldGen;
+
+    /// Water in a trench: a source, flowing water that gets lower, and the
+    /// steps between them.
+    #[test]
+    fn water_has_heights() {
+        use crate::block::{STONE, WATER, flow_block};
+        let col = |f: &dyn Fn(&mut Column)| {
+            let mut c = Column::new(0, 0);
+            (0..256).for_each(|i| (0..4).for_each(|y| c.set(i % 16, y, i / 16, STONE)));
+            f(&mut c);
+            c
+        };
+        let mid = col(&|c| {
+            c.set(4, 3, 5, WATER);
+            (5..9).for_each(|x| c.set(x, 3, 5, flow_block(12 - x as u8))); // 7, 6, 5, 4
+            c.set(12, 3, 5, WATER); // under a stone
+            c.set(12, 4, 5, STONE);
+            c.set(2, 3, 9, WATER); // two deep
+            c.set(2, 4, 9, WATER);
+            c.set(3, 3, 9, flow_block(6));
+        });
+        let flat = col(&|_| {});
+        let m = mesh_column(std::array::from_fn(|i| if i == 4 { &mid } else { &flat }), 0);
+        let quads: Vec<&Quad> = m.sections.iter().flatten().filter(|q| crate::block::is_water(q.block)).collect();
+        let ys = |q: &Quad| {
+            let c = q.corners([0.0; 3], 1.0);
+            let ys = c.pos.map(|p| p[1]);
+            (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max))
+        };
+        let top = |x: u8, z: u8| quads.iter().find(|q| q.face == 2 && q.x <= x && x < q.x + q.h && q.z == z).map(|q| ys(q).1);
+        assert_eq!([4, 5, 6, 7, 8].map(|x| top(x, 5)), [3.875, 3.875, 3.75, 3.625, 3.5].map(Some));
+        assert_eq!((top(12, 5), top(2, 9), top(3, 9)), (None, Some(4.875), Some(3.75)));
+        // Steps look towards the lower water, as tall as the difference.
+        let step = |x: u8, z: u8| quads.iter().find(|q| q.face == 0 && q.x == x + 1 && q.z == z && q.y == 3).map(|q| ys(q));
+        assert_eq!((step(4, 5), step(5, 5), step(6, 5)), (None, Some((3.75, 3.875)), Some((3.625, 3.75))));
+        assert_eq!(step(2, 9), Some((3.75, 4.0)), "under more water it is full");
+        assert!(quads.iter().all(|q| q.face != 1 || q.y != 3), "nothing looks towards higher water");
+    }
 
     /// Golden test for the whole meshing pipeline: lighting (C), AO, greedy
     /// merge and LOD. Optimizations of any language must keep the quads
@@ -571,6 +659,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(crate::persist::crc32(&bytes), 801_837_263, "{} bytes", bytes.len());
+        assert_eq!(crate::persist::crc32(&bytes), 2_200_081_658, "{} bytes", bytes.len());
     }
 }

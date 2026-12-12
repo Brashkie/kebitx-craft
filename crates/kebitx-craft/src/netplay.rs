@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kbx_life::fauna::{Kind, ray_box};
+use kbx_life::weather::Weather;
 use kbx_math::Vec3;
 use kbx_audio::Sound;
 use kbx_net::protocol::{NetBlock, ServerMsg};
@@ -57,6 +58,7 @@ pub fn run_server(cfg: ServerConfig) {
         }
     };
     server.day_seconds = cfg.day_seconds;
+    level.iter().for_each(|l| server.weather.resume(&l.weather));
     let mut mods = start_mods(&mut server, save_dir.as_deref(), Path::new("."));
 
     // Console commands arrive from a reader thread.
@@ -70,18 +72,19 @@ pub fn run_server(cfg: ServerConfig) {
         }
     });
 
-    let save = |server: &mut Server| {
+    let save = |server: &mut Server, mods: &Mods| {
         let Some(dir) = save_dir.as_deref() else { return };
         let level = Level {
             seed,
             time: server.time,
+            weather: server.weather.to_text(),
             pos: server.spawn,
             yaw: 0.0,
             pitch: 0.0,
             flying: false,
             inventory: Inventory::default(),
         };
-        match server.world.save_all().and_then(|n| level.save(dir).map(|_| n)) {
+        match server.world.save_all().and_then(|n| level.save(dir).and_then(|_| crate::save::save_variables(dir, &mods.variables())).map(|_| n)) {
             Ok(n) => println!("saved: {n} modified columns"),
             Err(e) => eprintln!("error: save failed: {e}"),
         }
@@ -104,7 +107,8 @@ pub fn run_server(cfg: ServerConfig) {
             match word.to_lowercase().as_str() {
                 "say" => server.say(rest),
                 "stop" => break 'run,
-                "save" => save(&mut server),
+                "weather" if matches!(rest, "rain" | "clear") => server.weather.set(rest == "rain"),
+                "save" => save(&mut server, &mods),
                 "list" => {
                     let players = server.players();
                     println!("{} player(s) online", players.len());
@@ -113,13 +117,13 @@ pub fn run_server(cfg: ServerConfig) {
                     }
                 }
                 "" => {}
-                other => println!("unknown command: {other} (list | say <text> | save | stop)"),
+                other => println!("unknown command: {other} (list | say <text> | weather rain|clear | save | stop)"),
             }
         }
         autosave += dt;
         if autosave >= AUTOSAVE_SECONDS {
             autosave = 0.0;
-            save(&mut server);
+            save(&mut server, &mods);
         }
         if let Some(rest) = step.checked_sub(now.elapsed()) {
             std::thread::sleep(rest);
@@ -134,7 +138,7 @@ pub fn run_server(cfg: ServerConfig) {
         mods.shutdown(&mut Host::new(world, &mut inv, herd, time, spawn, spawn, Vec3::UP));
     }
     server.shutdown();
-    save(&mut server);
+    save(&mut server, &mods);
 }
 
 /// Loads the mods and add-ons of `root` (its `mods` and `addons`) into a
@@ -143,11 +147,12 @@ pub fn run_server(cfg: ServerConfig) {
 fn start_mods(server: &mut Server, save_dir: Option<&Path>, root: &Path) -> Mods {
     let mut palette = save_dir.map(crate::save::load_palette).unwrap_or_default();
     palette.register_missing();
+    let saved = save_dir.map(crate::save::load_variables).unwrap_or_default();
     let spawn = Vec3::from(server.spawn);
     let mut inv = Inventory::default();
     let Server { world, herd, time, .. } = server;
     let mut h = Host::new(world, &mut inv, herd, time, spawn, spawn + Vec3::new(0.0, 1.62, 0.0), Vec3::new(0.0, 0.0, 1.0));
-    let mut mods = Mods::load(&root.join("mods"), &root.join("addons"), &mut palette, &mut h);
+    let mut mods = Mods::load(&root.join("mods"), &root.join("addons"), &mut palette, &saved, &mut h);
     h.lines.iter().for_each(|l| println!("{l}"));
     if let Some(dir) = save_dir {
         crate::save::save_palette(dir, &palette);
@@ -288,7 +293,7 @@ impl Online {
 
     /// Applies everything the server sent. Returns lines for the chat log
     /// (text, colour): chat, joins and leaves.
-    pub fn update(&mut self, world: &mut World, time_of_day: &mut f32, dt: f32) -> Vec<(String, u32)> {
+    pub fn update(&mut self, world: &mut World, time_of_day: &mut f32, weather: &mut Weather, dt: f32) -> Vec<(String, u32)> {
         let mut notes = Vec::new();
         for msg in self.client.poll() {
             match msg {
@@ -355,7 +360,10 @@ impl Online {
                         r.yaw_target = yaw;
                     }
                 }
-                ServerMsg::Time(t) => *time_of_day = t,
+                ServerMsg::Time(t, rain) => {
+                    *time_of_day = t;
+                    weather.follow(rain);
+                }
                 ServerMsg::Reject { reason } => notes.push((reason, CHAT_EVENT)),
                 ServerMsg::Mobs(list) => {
                     let mut next = HashMap::with_capacity(list.len());
@@ -394,10 +402,7 @@ impl Online {
             let before = r.shown;
             r.shown += (r.target - r.shown) * k;
             turn(&mut r.yaw, r.yaw_target, k);
-            let moved = Vec3::new(r.shown.x - before.x, 0.0, r.shown.z - before.z).length();
-            let speed = if dt > 0.0 { moved / dt } else { 0.0 };
-            r.walk += moved * 2.8;
-            r.swing += ((speed / 4.0).min(1.0) - r.swing) * k;
+            crate::player::animate(&mut r.walk, &mut r.swing, before, r.shown, dt);
         }
         for m in self.mobs.values_mut() {
             let before = m.shown;

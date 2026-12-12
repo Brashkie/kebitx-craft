@@ -336,6 +336,54 @@ Las nubes ya compitieron en la ronda 5, sin ASM ni Fortran. Aritmética entera d
 
 **Fortran sigue sin ganar ninguna ronda.** ASM tampoco ganó en esta versión: sus rutas siguen siendo el recorrido de visibilidad, el CRC-32 y el escalador.
 
+### Ronda 20: la luz que se para en las paredes (v1.11)
+
+Hasta dónde llega la luz de una lámpara que se mueve, en un cubo de 32³ celdas a su alrededor, en cada frame.
+
+**Primero, la fórmula.** Lo evidente es trazar un rayo de la luz a cada celda: unos 5.000 µs por lámpara. En su lugar se avanza **capa a capa** desde la luz. El rayo de una celda cruza la capa anterior entre cuatro celdas, así que su luz es la mezcla de esas cuatro, y esa mezcla se separa en dos de una dimensión. Son dos mezclas por celda y ningún rayo: **unos 12 µs**, y en la prueba del muro con una puerta coincide con los rayos en las 11.934 celdas.
+
+| Binario portable (`x86-64-v2`) | Barrido de un eje | Unir los tres ejes |
+|---|---:|---:|
+| **ASM AVX2** | **4,1 µs** | **4,5 µs** |
+| Fortran | 5,0 µs | 17,1 µs |
+| Zig | 5,1 µs | 6,8 µs |
+| C | 5,2 µs | 6,5 µs |
+| Rust | 9,0 µs | 20,8 µs |
+
+- ✅ **Gana ASM en las dos partes.** Con `native` también: 4,0 µs frente a 4,4 del siguiente, y 4,3 frente a 5,2.
+- Para unir los ejes hay que girar 32 tablas de 32×32 bytes. ASM y C lo hacen con cuatro rondas de intercalado dentro de cada mitad del registro; Zig, con cinco barajadas perfectas completas.
+- Es lo más cerca que ha estado Fortran de ganar: segundo en el barrido.
+
+### Ronda 21: lluvia y nieve (v1.11)
+
+4.096 gotas por frame. Su posición es una **fórmula del tiempo** en una caja que se repite alrededor de la cámara: no se guarda ni se mueve nada entre frames.
+
+| `x86-64-v2` | Lluvia | Nieve | Solo colocar las gotas |
+|---|---:|---:|---:|
+| **C** | **128 µs** | **42 µs** | 10,6 µs |
+| Zig | 131 µs | 46 µs | 10,5 µs |
+| Rust | 160 µs | 50 µs | 12,4 µs |
+| Fortran | 247 µs | 144 µs | 96 µs |
+
+- ✅ **Gana C**, por un 2–10% sobre Zig.
+- Colocar las gotas es barato; lo caro es pintar sus líneas. Con punto fijo 16.16 (una suma por fila en vez de convertir y redondear) y mezcla sin saltos, C pasó de 152 a 128 µs. La mejora se llevó también a Zig y Rust antes de decidir.
+- ASM no compitió aquí: la parte vectorial es un 8% del tiempo.
+
+### Ronda 22: píxeles para cualquier pantalla (v1.11)
+
+En Linux, una pantalla puede guardar el color en 8, 16, 24 o 32 bits y en cualquier orden. Es un bucle por píxel, y mi primera versión estaba escrita directamente en Rust, sin competir. Se tiró.
+
+| 1280×720, `x86-64-v2` | 16 bits | 10 bits por canal | 24 bits | 256 colores |
+|---|---:|---:|---:|---:|
+| **ASM AVX2** | **254 µs** | **275 µs** | **3.310 µs** | **2.820 µs** |
+| C | 272 µs | 358 µs | 5.860 µs | 5.830 µs |
+| Zig | 585 µs | 545 µs | 5.320 µs | 4.460 µs |
+| Fortran | 840 µs | 516 µs | 9.070 µs | 6.810 µs |
+| Rust | 1.730 µs | 770 µs | 5.730 µs | 6.600 µs |
+
+- ✅ **Gana ASM.** Con `native`, C le empata en 16 bits y queda a un 3% en 10 bits, pero pierde por un 30% o más en los otros dos.
+- El tramado sale casi gratis: un patrón fijo de 4×4 se suma a 32 canales de una vez con una instrucción (`vpaddusb`) antes de recortar.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -356,14 +404,14 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 | Lenguaje | Rutas críticas | Archivo |
 |---|---|---|
 | 🦀 **Rust** | Todo el motor y el juego, greedy meshing, rasterizador AVX2 por franjas (opaco y agua), mapa de sombras y cajas de secciones (intrínsecos), mezclador de audio | `crates/*` |
-| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 a 19 | — |
+| 🟪 **Fortran** | Ninguna todavía: compitió en las rondas 16 a 22; en la 20 quedó segundo | — |
 | ⚡ **Zig** | Ruido 2D fBm, cuevas (ruido 3D), reducción a LOD, luz por vértice y AO | `crates/kbx_native/zig/` |
-| 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c` |
-| ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), escalador de filas (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S` |
+| 🔧 **C** | Geometría del render, nubes, iluminación, agua, resplandor y rayos de sol de Vivid, lluvia y nieve, filtro de permisos de los mods en Linux, propagación de luz (cielo y bloques), gradación de color | `crates/kbx_native/c/geom.c`, `c/light.c`, `c/post.c`, `c/vivid.c`, `c/fall.c`, `c/confine.c` |
+| ⚙️ **ASM** | El código que generan los add-ons en JSON, recorrido de visibilidad, CRC-32 por plegado con `pclmulqdq` (persistencia y red), luz de las lámparas que se mueven, escalador y formatos de píxel (Linux) | `crates/kbx_native/asm/walk.S`, `asm/crc32.S`, `asm/scale.S`, `asm/lightvol.S`, `asm/pack.S` |
 
 ## Próxima ronda
 
-- **Agua de Vivid:** mirando al mar es lo más caro del frame, por los reflejos.
+- **Lado a lado con las paredes:** muestrear la luz de cada lámpara por píxel es ahora lo más caro de una noche con varias.
 - **Mallado:** el greedy meshing en Rust es lo más caro de cargar terreno nuevo.
 
 Por columna, ahora: generar 371 µs (Zig) · mallar ~720 µs (Rust, incluye 240 µs de luz en C). Candidatos:

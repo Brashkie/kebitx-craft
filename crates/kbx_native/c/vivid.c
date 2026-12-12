@@ -13,7 +13,16 @@ typedef float F8 __attribute__((vector_size(32)));
 typedef int32_t I8 __attribute__((vector_size(32)));
 typedef struct { F8 x, y, z; } V3;
 
-typedef struct { float pos[3], radius, col[3], pad; } Light;
+typedef struct {
+    float pos[3], radius, col[3];
+    float corner[3];       /* of its 32^3 cells, relative to the camera */
+    const uint16_t *cells; /* how much light arrives | open cell << 8; or null */
+} Light;
+typedef struct {
+    float r[3], u[3], f[3], fpx, cx, cy, plane;
+    int32_t width, height;
+    const uint32_t *color;
+} Mirror;
 typedef struct {
     /* Camera: basis, and pixels per unit at depth 1. */
     float r[3], u[3], f[3], fpx, cx, cy;
@@ -37,6 +46,7 @@ typedef struct {
     uint32_t width, height;
     /* First row with terrain in each column of 8 pixels. */
     const float *top;
+    const Mirror *mirror;
 } Vivid;
 
 #define S(v) ((F8){(v), (v), (v), (v), (v), (v), (v), (v)})
@@ -122,6 +132,37 @@ static inline F8 shadow(const Vivid *c, F8 u, F8 v, F8 h, I8 *inside) {
     return lit * S(0.25f);
 }
 
+/* How much of a light arrives at points (relative to the camera): between
+ * the 8 cells around each, without those that are solid. So walls neither
+ * darken what is in front of them nor let light through. */
+static inline F8 arrives(const Light *q, V3 p) {
+    const F8 hi = S(30.99f), zero = S(0.0f), half = S(0.5f);
+    F8 x = vmin(vmax(p.x - S(q->corner[0]) - half, zero), hi), y = vmin(vmax(p.y - S(q->corner[1]) - half, zero), hi), z = vmin(vmax(p.z - S(q->corner[2]) - half, zero), hi);
+    I8 ix = toi(x), iy = toi(y), iz = toi(z);
+    F8 tx = x - tof(ix), ty = y - tof(iy), tz = z - tof(iz);
+    const I8 at = (iy * 32 + iz) * 32 + ix;
+    const F8 wy[2] = {S(1.0f) - ty, ty}, wz[2] = {S(1.0f) - tz, tz};
+    F8 light = zero, open = zero;
+    /* Near the camera 8 pixels are between the same cells. */
+    const int one = any(at == SI(at[0])) == 255;
+    for (int k = 0; k < 4; k++) {
+        /* Two cells along x in one load. */
+        const int next = (k & 1) * 1024 + (k >> 1) * 32;
+        I8 v;
+        if (one) {
+            int32_t pair;
+            __builtin_memcpy(&pair, q->cells + at[0] + next, 4);
+            v = SI(pair);
+        } else {
+            v = (I8)_mm256_i32gather_epi32((const int *)q->cells, (__m256i)(at + next), 2);
+        }
+        F8 w = wy[k & 1] * wz[k >> 1], w0 = w * (S(1.0f) - tx), w1 = w * tx;
+        light += tof(v & SI(255)) * w0 + tof((v >> 16) & SI(255)) * w1;
+        open += tof((v >> 8) & SI(255)) * w0 + tof((v >> 24) & SI(255)) * w1;
+    }
+    return light / vmax(open, S(1.0f));
+}
+
 void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const float *depth, uint32_t y, float *bloom, uint8_t *solids) {
     const uint32_t w = c->width;
     const F8 ay = S((c->cy - (float)y - 0.5f) / c->fpx);
@@ -172,7 +213,13 @@ void kbx_vivid_row(const Vivid *c, uint32_t *color, const uint32_t *mat, const f
                 F8 fall = S(1.0f) - d2 * S(1.0f / (q->radius * q->radius));
                 I8 t3 = tag * 3;
                 F8 nl = (t.x * by_tag(c->normals, t3, same) + t.y * by_tag(c->normals + 1, t3, same) + t.z * by_tag(c->normals + 2, t3, same)) / vsqrt(d2 + S(0.01f));
-                F8 a = (F8)((I8)(fall * fall * (S(0.25f) + S(0.75f) * vmax(nl, S(0.0f))) / (S(1.0f) + d2 * S(0.12f))) & near);
+                F8 seen = fall * fall * (S(0.25f) + S(0.75f) * vmax(nl, S(0.0f))) / (S(1.0f) + d2 * S(0.12f));
+                if (q->cells) {
+                    /* The air in front of the surface. */
+                    const F8 h = S(0.5f);
+                    seen *= arrives(q, (V3){p.x + by_tag(c->normals, t3, same) * h, p.y + by_tag(c->normals + 1, t3, same) * h, p.z + by_tag(c->normals + 2, t3, same) * h});
+                }
+                F8 a = (F8)((I8)seen & near);
                 l.x += S(q->col[0]) * a;
                 l.y += S(q->col[1]) * a;
                 l.z += S(q->col[2]) * a;
@@ -215,9 +262,11 @@ static inline F8 vsin(F8 x) {
 
 /* Water over a finished row. `water`: 1/z of the nearest surface, 0 = none;
  * `wmat`: its sky light. `all` and `all_depth` are the whole image: what
- * is mirrored is read from pixels without water, which nobody writes. */
-void kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth, const float *water, const uint32_t *wmat, const uint32_t *all,
+ * is mirrored is read from pixels without water, which nobody writes.
+ * Returns how many groups of 8 pixels have the surface of some water. */
+int32_t kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth, const float *water, const uint32_t *wmat, const uint32_t *all,
                          const float *all_depth, const float *all_water, uint32_t stride, uint32_t y, float *bloom) {
+    int32_t surface = 0;
     const uint32_t w = c->width;
     const F8 ay = S((c->cy - (float)y - 0.5f) / c->fpx);
     const V3 base = {S(c->f[0]) + S(c->u[0]) * ay, S(c->f[1]) + S(c->u[1]) * ay, S(c->f[2]) + S(c->u[2]) * ay};
@@ -230,6 +279,7 @@ void kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth, co
         I8 m = (I8)_mm256_loadu_si256((const __m256i *)(wmat + x));
         F8 s = tof(m & SI(255)) * S(1.0f / 255.0f);
         I8 top = ((m >> 24) & SI(255)) == 2;
+        surface += any(wet & top) != 0;
         F8 ax = (S((float)x) + LANES + S(0.5f - c->cx)) / S(c->fpx);
         V3 d = {base.x + S(c->r[0]) * ax, base.y + S(c->r[1]) * ax, base.z + S(c->r[2]) * ax};
         F8 len = vsqrt(d.x * d.x + d.y * d.y + d.z * d.z), inv = S(1.0f) / len;
@@ -262,6 +312,36 @@ void kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth, co
         mir.y = tone(mir.y * S(c->exposure));
         mir.z = tone(mir.z * S(c->exposure));
         I8 want = wet & top & (fresnel > S(0.05f));
+        const Mirror *w2 = c->mirror;
+        if (w2) {
+            /* Water at the height of the mirror image: what it shows in the
+             * direction from its camera to a point a little further along
+             * the mirrored ray, on the screen of the real one or not. */
+            I8 on = want & (vabs(p.y - S(w2->plane)) < S(0.04f) + z * S(0.002f));
+            if (any(on)) {
+                const F8 far = S(14.0f);
+                V3 q = {p.x + refl.x * far, p.y - S(2.0f * w2->plane) + refl.y * far, p.z + refl.z * far};
+                F8 iz = S(w2->fpx) / vmax(dot3(q, w2->f), S(0.05f));
+                F8 mx = S(w2->cx - 0.5f) + dot3(q, w2->r) * iz, my = S(w2->cy - 0.5f) - dot3(q, w2->u) * iz;
+                mx = vmin(vmax(mx, S(0.0f)), S((float)(w2->width - 1) - 0.01f));
+                my = vmin(vmax(my, S(0.0f)), S((float)(w2->height - 1) - 0.01f));
+                I8 ix = toi(mx), iy = toi(my);
+                F8 tx = mx - tof(ix), ty = my - tof(iy);
+                I8 at = (iy * w2->width + ix) & on;
+                const int *img = (const int *)w2->color;
+                I8 t00 = (I8)_mm256_i32gather_epi32(img, (__m256i)at, 4), t10 = (I8)_mm256_i32gather_epi32(img + 1, (__m256i)at, 4);
+                I8 t01 = (I8)_mm256_i32gather_epi32(img + w2->width, (__m256i)at, 4), t11 = (I8)_mm256_i32gather_epi32(img + w2->width + 1, (__m256i)at, 4);
+                F8 *to[3] = {&mir.x, &mir.y, &mir.z};
+                for (int k = 0; k < 3; k++) {
+                    const int s8 = 16 - 8 * k;
+#define CH(t) tof(((t) >> s8) & SI(255))
+                    F8 v = mix(mix(CH(t00), CH(t10), tx), mix(CH(t01), CH(t11), tx), ty) * S(1.0f / 255.0f);
+#undef CH
+                    *to[k] = sel(on, v, *to[k]);
+                }
+                want &= ~on;
+            }
+        }
         F8 rr = dot3(refl, c->r), ru = dot3(refl, c->u), rf = dot3(refl, c->f);
         F8 px = dot3(p, c->r), py = dot3(p, c->u), pz = z;
         F8 reach = z * S(0.06f) + S(0.35f), dist = reach;
@@ -331,6 +411,7 @@ void kbx_vivid_water_row(const Vivid *c, uint32_t *color, const float *depth, co
         /* Only wet pixels: other rows may be reading the dry ones. */
         _mm256_maskstore_epi32((int *)(color + x), (__m256i)wet, (__m256i)pack(r, g, b));
     }
+    return surface;
 }
 
 /* Adds the glow of one row: `glow` has one colour per 8 pixels, taken at

@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).
@@ -43,7 +43,8 @@ pub enum ServerMsg {
     Leave { id: u32 },
     /// Positions of every player: (id, feet, yaw, pitch).
     Players(Vec<(u32, [f32; 3], f32, f32)>),
-    Time(f32),
+    /// Time of day, and whether it rains.
+    Time(f32, bool),
     /// A chat line; `from` is a player id, or 0 for the server itself.
     Chat { from: u32, text: String },
     /// Creatures near this player: (id, kind, feet, yaw, flags); flag 1 = it
@@ -262,8 +263,8 @@ impl ServerMsg {
                 }
                 7
             }
-            ServerMsg::Time(t) => {
-                w.f32(*t);
+            ServerMsg::Time(t, rain) => {
+                w.f32(*t).u8(*rain as u8);
                 8
             }
             ServerMsg::Chat { from, text } => {
@@ -367,7 +368,7 @@ impl ServerMsg {
                 }
                 ServerMsg::Players(v)
             }
-            8 => ServerMsg::Time(r.f32()?),
+            8 => ServerMsg::Time(r.f32()?, r.u8()? != 0),
             9 => ServerMsg::Chat { from: r.u32()?, text: r.str()? },
             10 => {
                 let n = r.u32()? as usize;
@@ -537,7 +538,7 @@ mod tests {
         roundtrip_server(ServerMsg::Join { id: 9, name: "Ana".into() });
         roundtrip_server(ServerMsg::Leave { id: 9 });
         roundtrip_server(ServerMsg::Players(vec![(1, [0.0, 1.0, 2.0], 0.5, 0.25)]));
-        roundtrip_server(ServerMsg::Time(0.75));
+        roundtrip_server(ServerMsg::Time(0.75, true));
         roundtrip_server(ServerMsg::Chat { from: 3, text: "buen día".into() });
         let faces = Box::new(std::array::from_fn(|f| std::array::from_fn(|i| (f * 256 + i) as u32 * 7919)));
         roundtrip_server(ServerMsg::Content {

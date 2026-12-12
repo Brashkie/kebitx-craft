@@ -3,8 +3,6 @@
 
 use std::ffi::c_void;
 
-pub const BACKEND: &str = "winmm";
-
 type HWaveOut = *mut c_void;
 
 const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
@@ -61,6 +59,10 @@ pub struct Device {
 unsafe impl Send for Device {}
 
 impl Device {
+    pub fn name(&self) -> &'static str {
+        "winmm"
+    }
+
     pub fn open(rate: u32, count: usize, len: usize) -> Option<Device> {
         let fmt = WaveFormatEx {
             format_tag: WAVE_FORMAT_PCM,

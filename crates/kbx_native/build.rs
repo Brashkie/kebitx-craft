@@ -51,10 +51,14 @@ fn main() {
         "c/post.c",
         "c/geom.c",
         "c/vivid.c",
+        "c/fall.c",
+        "c/confine.c",
         "asm/abi.h",
         "asm/crc32.S",
         "asm/scale.S",
         "asm/walk.S",
+        "asm/lightvol.S",
+        "asm/pack.S",
     ] {
         println!("cargo:rerun-if-changed={}", src(p).display());
     }
@@ -76,8 +80,11 @@ fn main() {
 
     // C -> objects -> one archive. `-ffp-contract=off`: clang would otherwise
     // fuse a*b+c into FMA and round differently from the Rust reference.
-    let c_sources = ["light", "post", "geom", "vivid"];
-    for name in c_sources {
+    let mut c_sources = vec!["light", "post", "geom", "vivid", "fall"];
+    if zig_target.contains("linux") {
+        c_sources.push("confine");
+    }
+    for name in &c_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-O3", cc_arch, "-ffp-contract=off", "-fno-stack-protector", "-c"])
             .args(pic)
@@ -87,10 +94,10 @@ fn main() {
     }
     let archive = out.join(lib_name("kbx_c", zig_target));
     let _ = std::fs::remove_file(&archive);
-    run(zig().args(["ar", "rcs"]).arg(&archive).args(c_sources.map(|n| obj(&format!("{n}.o")))));
+    run(zig().args(["ar", "rcs"]).arg(&archive).args(c_sources.iter().map(|n| obj(&format!("{n}.o")))));
 
     // Assembly (.S, preprocessed for the Win64 / System V prologues) -> archive.
-    let asm_sources = ["crc32", "scale", "walk"];
+    let asm_sources = ["crc32", "scale", "walk", "lightvol", "pack"];
     for name in asm_sources {
         run(zig()
             .args(["cc", "-target", zig_target, "-c", "-I"])

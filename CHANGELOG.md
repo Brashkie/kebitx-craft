@@ -6,6 +6,69 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.11.0] - 2026-12-11
+
+Clima, mods aislados, y adiós a casi toda la lista de limitaciones conocidas.
+
+### Añadido
+- **Clima:** ratos de lluvia entre días despejados. El cielo se cubre, el sol y las sombras se apagan, la niebla se acerca y se oye llover (sonido sintetizado).
+  - Nieva en la tundra y en las cumbres, y no cae nada en el desierto.
+  - Las gotas no atraviesan tejados, árboles ni agua, y se ven detrás de lo que tienen delante.
+  - Se guarda con el mundo y en línea lo decide el servidor. `/weather` lo dice y, en creativo, `/weather rain|clear` lo cambia. En la consola del servidor: `weather rain|clear`.
+- **Mods nativos en su propio proceso.** Siguen funcionando sin recompilar.
+  - No pueden tocar la memoria del juego. Si uno se cierra, se cuelga más de 4 segundos o no respeta el protocolo, se descarta con un aviso y el juego sigue.
+  - Antes de cargar el mod, su proceso renuncia a escribir archivos y abrir programas. En Windows, con integridad baja y un *job* de un solo proceso; en Linux, con un filtro `seccomp`, que también le quita la red.
+  - Para que sea rápido, el proceso del mod guarda una copia de las columnas que mira durante cada llamada y envía los cambios juntos: 80.000 bloques puestos y leídos en 17 ms. Una llamada cuesta ~15 µs.
+- **Vivid:**
+  - Las criaturas, los jugadores, los objetos, los bloques que caen y **tu propio cuerpo** proyectan sombra.
+  - **Las luces que se mueven no atraviesan las paredes.**
+  - **El agua refleja el mundo entero**, no solo lo que está en pantalla.
+- **Agua con alturas:** cada nivel tiene la suya, en octavos de bloque.
+- **Linux:**
+  - Sonido por **ALSA** sin biblioteca, si no hay PulseAudio ni PipeWire, con conversión a 48 y 96 kHz y a 32 bits si la tarjeta lo pide.
+  - Las **teclas muertas componen** (´ + a = á), y también funcionan **AltGr** y la segunda distribución del teclado.
+  - Pantallas de 8, 16, 24 y 30 bits, con **tramado** para que el cielo no haga bandas, y pantallas de **otra máquina** por TCP (`DISPLAY=servidor:0`, `ssh -X`).
+- `--rain`: empieza lloviendo.
+- **Tests (88 en total):** mods hostiles que se caen, se cuelgan, escriben archivos y lanzan programas; la luz tras un muro, la sombra de un cuerpo y el reflejo de una torre que no está en pantalla; el barrido de luz frente a su fórmula celda a celda; alturas del agua; agua que sigue al recargar; variables guardadas; tejados y desiertos bajo la lluvia; teclas muertas y formatos de píxel.
+- **CI en Linux:** además de lo anterior, el juego se prueba con lluvia, en una pantalla de 16 bits por TCP, en una de 256 colores y, si el equipo tiene la tarjeta de prueba del kernel, con ALSA sin servidor de sonido.
+
+### Corregido
+- El agua que fluía al guardar se quedaba quieta al recargar. Ahora sigue, también entre dos columnas.
+- El agua del borde del mundo cargado podía secarse, porque lo que aún no estaba cargado le parecía aire.
+- Las **variables de los add-ons** se perdían al salir. Ahora se guardan con el mundo (`addons.txt`), también en el servidor. Las de un add-on que quites se conservan por si vuelve.
+- En Linux, `@`, `#` o `[` no se podían escribir en el chat con teclados que usan AltGr.
+
+### Competición de lenguajes
+Las tres piezas nuevas compitieron en los cinco lenguajes **antes** de entrar en el juego, y Rust no ganó ninguna.
+- **Ronda 20, luz con paredes → ASM gana:** ×1,22 sobre Fortran, ×1,25 sobre Zig y C, ×2,2 sobre Rust. La fórmula nueva es unas 400 veces más rápida que trazar un rayo por celda.
+- **Ronda 21, lluvia y nieve → C gana:** Zig a un 2–10%, Rust a un 20–25%, Fortran ×2–3. Pasar a punto fijo la aceleró otro 20%.
+- **Ronda 22, píxeles de pantalla → ASM gana:** hasta ×1,3 sobre C y ×3–7 sobre Rust.
+- Detalle en [docs/LANGUAGE_COMPETITION.md](docs/LANGUAGE_COMPETITION.md).
+
+### Rendimiento
+1280×720, 16 chunks, binarios portables de la 1.10 y la 1.11 alternados (mediana de 5 ejecuciones de cada uno, FPS medio):
+
+| Escena | 1.10 | 1.11 | |
+|---|---:|---:|---:|
+| Volando | 196 | 194 | −1% |
+| A ras de suelo | 211 | 211 | = |
+| Mar | 310 | 312 | = |
+| Vivid, volando | 129 | 126 | −2% |
+| Vivid, a ras de suelo | 158 | 156 | −1% |
+| **Vivid, mar** | 107 | **118** | **+10%** |
+| Vivid, criaturas de día | 184 | 178 | −4% |
+| Vivid, dos lucernas junto a la cámara, de noche | 178 | 164 | −8% |
+
+- El mar gana aunque ahora refleja el mundo entero: la imagen espejo ahorra buscar el reflejo píxel a píxel. Su 1% low pasa de 38 a 80 FPS.
+- Las luces cuestan porque comprueban las paredes en cada píxel que alcanzan.
+- **Lluvia:** −2,5% en modo clásico y −1% en Vivid. Las gotas se reparten entre todos los hilos.
+- A 960×540 y 8 chunks, 24 ejecuciones de cada una: 388 → 397 FPS, con los mismos tirones.
+
+### Cambiado
+- **Multijugador:** protocolo versión 8. Cliente y servidor deben ser ambos de la 1.11.
+
+---
+
 ## [1.10.0] - 2026-12-11
 
 Criaturas nuevas desde un add-on, y ASM y Fortran compitiendo en dos rutas más.

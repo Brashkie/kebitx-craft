@@ -34,6 +34,9 @@ struct Command {
 
 pub struct Addon {
     pub name: String,
+    /// Its file, without the folder: variables are saved under it.
+    pub file: String,
+    var_names: Vec<String>,
     pub recipes: Vec<Recipe>,
     vars: Vec<i32>,
     /// When, where in `code`, and seconds since it last ran.
@@ -89,10 +92,13 @@ impl Addon {
         let mut bytes = a.finish();
         let size = bytes.len();
         bytes.push(0xCC); // never empty, even with nothing but recipes
+        let (var_names, vars) = p.vars.into_iter().unzip();
         Ok(Addon {
             name: p.name,
+            file: String::new(),
+            var_names,
             recipes: p.recipes.into_iter().map(|(inputs, output)| Recipe { inputs: inputs.into(), output }).collect(),
-            vars: p.vars.into_iter().map(|v| v.1).collect(),
+            vars,
             on,
             commands,
             code: Code::new(&bytes)?,
@@ -126,6 +132,20 @@ impl Addon {
             if self.on[i].0 == when {
                 self.run(h, self.on[i].1, args);
             }
+        }
+    }
+
+    /// Its variables: name and value.
+    pub fn variables(&self) -> impl Iterator<Item = (&str, i32)> {
+        self.var_names.iter().map(String::as_str).zip(self.vars.iter().copied())
+    }
+
+    /// Gives a variable the value it had when the world was saved. One the
+    /// add-on no longer has, or a value that is not a number, is ignored.
+    pub fn restore(&mut self, name: Option<&str>, value: Option<&str>) {
+        let at = self.var_names.iter().position(|n| Some(n.as_str()) == name);
+        if let (Some(k), Some(Ok(v))) = (at, value.map(str::parse)) {
+            self.vars[k] = v;
         }
     }
 
@@ -289,7 +309,10 @@ pub fn compile_all(files: Vec<(String, String, Language)>, palette: &mut Palette
     // 3. Compile.
     read.into_iter()
         .map(|(name, text, r)| {
-            let r = r.and_then(|(_, v)| ir::load(&v).map_err(|e| at(&name, &text, e))).and_then(Addon::build);
+            let mut r = r.and_then(|(_, v)| ir::load(&v).map_err(|e| at(&name, &text, e))).and_then(Addon::build);
+            if let Ok(a) = &mut r {
+                a.file = name.rsplit('/').next().unwrap_or("").replace(['\t', '\n'], " ");
+            }
             (name, r)
         })
         .collect()

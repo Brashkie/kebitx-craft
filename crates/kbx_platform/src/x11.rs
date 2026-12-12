@@ -1,9 +1,11 @@
 //! Linux window, input and presentation: the X11 protocol spoken directly
-//! over the server's Unix socket. No libX11, no libxcb. Also runs on
-//! Wayland desktops through XWayland.
+//! over the server's Unix socket, or over TCP to another machine. No libX11,
+//! no libxcb. Also runs on Wayland desktops through XWayland.
 
 use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
 use crate::xproto::{self, Event, Req, Setup};
@@ -41,6 +43,7 @@ struct Scratch {
 }
 
 pub struct Window {
+    /// To the server; over TCP too, only its descriptor matters.
     sock: UnixStream,
     /// Set when the connection fails: `pump` then reports the window closed.
     broken: Cell<bool>,
@@ -53,8 +56,9 @@ pub struct Window {
     utf8_string: u32,
     /// Bytes received but not yet processed.
     inbox: Vec<u8>,
-    /// (plain, shifted) keysyms by `keycode - min_keycode`.
-    keymap: Vec<(u32, u32)>,
+    /// Keysyms by `keycode - min_keycode` (see `xproto::pick_keysym`).
+    keymap: Vec<Vec<u32>>,
+    composer: xproto::Composer,
     size: (i32, i32),
     focused: bool,
     /// Pressed keys and mouse buttons, by virtual-key code.
@@ -74,12 +78,27 @@ pub struct Window {
 
 fn connect() -> Result<(UnixStream, Setup), String> {
     let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set: no X11 (or XWayland) session")?;
-    let num = xproto::parse_display(&display).ok_or_else(|| format!("unsupported DISPLAY {display:?} (only local displays)"))?;
-    let path = format!("/tmp/.X11-unix/X{num}");
-    let mut sock = UnixStream::connect(&path).map_err(|e| format!("cannot connect to {path}: {e}"))?;
+    let (server, num) = xproto::parse_display(&display).ok_or_else(|| format!("cannot understand DISPLAY {display:?}"))?;
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    // The address under which the cookie is filed. Loopback connections
+    // (`ssh -X`) use this machine's name, like local ones.
+    let mut filed = (xproto::LOCAL, name.trim().as_bytes().to_vec());
+    let mut sock = if server.is_empty() {
+        let path = format!("/tmp/.X11-unix/X{num}");
+        UnixStream::connect(&path).map_err(|e| format!("cannot connect to {path}: {e}"))?
+    } else {
+        let s = TcpStream::connect((server, 6000 + num as u16)).map_err(|e| format!("cannot connect to the display {display}: {e}"))?;
+        let _ = s.set_nodelay(true);
+        match s.peer_addr().map(|a| a.ip().to_canonical()) {
+            Ok(ip) if ip.is_loopback() => {}
+            Ok(IpAddr::V4(ip)) => filed = (xproto::INET, ip.octets().to_vec()),
+            Ok(IpAddr::V6(ip)) => filed = (xproto::INET6, ip.octets().to_vec()),
+            Err(_) => {}
+        }
+        UnixStream::from(OwnedFd::from(s))
+    };
     let auth = std::env::var("XAUTHORITY").ok().or_else(|| std::env::var("HOME").ok().map(|h| h + "/.Xauthority"));
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let cookie = auth.and_then(|p| std::fs::read(p).ok()).and_then(|f| xproto::find_cookie(&f, num, host.trim().as_bytes()));
+    let cookie = auth.and_then(|p| std::fs::read(p).ok()).and_then(|f| xproto::find_cookie(&f, num, (filed.0, &filed.1)));
 
     let io = |e: std::io::Error| format!("X11 connection: {e}");
     sock.write_all(&xproto::connect_request(cookie.as_deref())).map_err(io)?;
@@ -109,6 +128,7 @@ impl Window {
             utf8_string: 0,
             inbox: Vec::new(),
             keymap: Vec::new(),
+            composer: Default::default(),
             size: (width, height),
             focused: false,
             down: [false; 256],
@@ -131,7 +151,16 @@ impl Window {
         // CreateWindow: InputOutput, depth and visual of the root window.
         let events = KEY_PRESS | KEY_RELEASE | BUTTON_PRESS | BUTTON_RELEASE | POINTER_MOTION | STRUCTURE_NOTIFY | FOCUS_CHANGE;
         let r = Req::new(1, 0).u32(w.win).u32(w.setup.root).u16(0).u16(0).u16(width as u16).u16(height as u16);
-        w.send(&r.u16(0).u16(1).u32(0).u32(0x800).u32(events).done());
+        if w.setup.indexed {
+            // CreateColormap with every entry ours, then StoreColors; the
+            // window takes it (value mask: events, colormap).
+            let map = id + 5;
+            w.send(&Req::new(78, 1).u32(map).u32(w.setup.root).u32(w.setup.visual).done());
+            w.send(&Req::new(89, 0).u32(map).bytes(&xproto::palette()).done());
+            w.send(&r.u16(0).u16(1).u32(0).u32(0x2800).u32(events).u32(map).done());
+        } else {
+            w.send(&r.u16(0).u16(1).u32(0).u32(0x800).u32(events).done());
+        }
         w.send(&Req::new(55, 0).u32(w.gc).u32(w.win).u32(0).done()); // CreateGC
         w.set_property(wm_protocols, ATOM_ATOM, 32, &w.wm_delete.to_le_bytes());
         w.set_title(title);
@@ -193,8 +222,8 @@ impl Window {
         if per == 0 {
             return Err("the X server has no keyboard map".into());
         }
-        let sym = |k: &[u8], i: usize| xproto::u32_at(k, i).unwrap_or(0);
-        self.keymap = r[32..].chunks_exact(per).map(|k| (sym(k, 0), if per >= 8 { sym(k, 4) } else { 0 })).collect();
+        let syms = |k: &[u8]| (0..per).step_by(4).filter_map(|i| xproto::u32_at(k, i)).collect();
+        self.keymap = r[32..].chunks_exact(per).map(syms).collect();
         Ok(())
     }
 
@@ -261,15 +290,16 @@ impl Window {
 
     fn handle(&mut self, e: Event) -> bool {
         match e {
-            Event::Key { code, down, shift, caps } => {
+            Event::Key { code, down, mods } => {
                 let k = code.wrapping_sub(self.setup.min_keycode) as usize;
-                let Some(&(plain, shifted)) = self.keymap.get(k) else { return true };
+                let Some(syms) = self.keymap.get(k) else { return true };
                 // Digits on layouts that need Shift for them (AZERTY) count too.
-                if let Some(vk) = xproto::keysym_to_vk(plain).or_else(|| xproto::keysym_to_vk(shifted)) {
-                    self.set_key(vk, down);
-                }
+                let vk = syms.iter().take(2).find_map(|&s| xproto::keysym_to_vk(s));
                 if down {
-                    self.chars.extend(xproto::keysym_to_char(xproto::pick_keysym(plain, shifted, shift, caps)));
+                    self.chars.extend(self.composer.press(xproto::pick_keysym(syms, mods)));
+                }
+                if let Some(vk) = vk {
+                    self.set_key(vk, down);
                 }
             }
             Event::Button { button, down, x, y } => {
@@ -309,7 +339,7 @@ impl Window {
     }
 
     /// Characters typed since the last call, in order (`'\r'` = Enter,
-    /// `'\u{8}'` = Backspace, `'\u{1b}'` = Escape). Dead keys do not compose.
+    /// `'\u{8}'` = Backspace, `'\u{1b}'` = Escape). Dead keys compose accents.
     pub fn take_chars(&mut self) -> Vec<char> {
         std::mem::take(&mut self.chars)
     }
@@ -412,20 +442,29 @@ impl Window {
             scaled
         };
         // PutImage (ZPixmap) in strips that fit the server's request limit.
-        let rows = ((self.setup.max_request - 24) / (cw * 4)).max(1);
+        let pixels = self.setup.pixels;
+        let stride = pixels.stride(cw);
+        let rows = ((self.setup.max_request - 24) / stride).max(1);
         for (i, strip) in image[..cw * ch].chunks(rows * cw).enumerate() {
             let h = strip.len() / cw;
             packet.clear();
             packet.extend_from_slice(&[72, 2]);
-            packet.extend_from_slice(&((6 + strip.len()) as u16).to_le_bytes());
+            packet.extend_from_slice(&((6 + h * stride.div_ceil(4)) as u16).to_le_bytes());
             packet.extend_from_slice(&self.win.to_le_bytes());
             packet.extend_from_slice(&self.gc.to_le_bytes());
             for v in [cw as u16, h as u16, 0, (i * rows) as u16] {
                 packet.extend_from_slice(&v.to_le_bytes());
             }
             packet.extend_from_slice(&[0, self.setup.depth, 0, 0]);
-            // SAFETY: any u32 slice is valid as bytes; x86-64 is little-endian.
-            packet.extend_from_slice(unsafe { std::slice::from_raw_parts(strip.as_ptr() as *const u8, strip.len() * 4) });
+            if pixels.is_native() {
+                // SAFETY: any u32 slice is valid as bytes; x86-64 is little-endian.
+                packet.extend_from_slice(unsafe { std::slice::from_raw_parts(strip.as_ptr() as *const u8, strip.len() * 4) });
+            } else {
+                for (k, row) in strip.chunks_exact(cw).enumerate() {
+                    pixels.pack(i * rows + k, row, packet);
+                }
+                packet.resize(packet.len().next_multiple_of(4), 0);
+            }
             self.send(packet);
         }
     }

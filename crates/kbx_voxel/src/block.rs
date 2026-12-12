@@ -93,6 +93,13 @@ pub const fn water_level(b: Block) -> u8 {
     }
 }
 
+/// Height of the surface of water with nothing on top, in eighths.
+#[inline]
+pub const fn water_height(b: Block) -> u8 {
+    let l = water_level(b);
+    if l == 8 { 7 } else { l }
+}
+
 /// Flowing-water block for a level 1..=7.
 #[inline]
 pub const fn flow_block(level: u8) -> Block {

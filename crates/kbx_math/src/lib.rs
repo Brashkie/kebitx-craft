@@ -33,6 +33,9 @@ impl Vec3 {
     }
 
     #[inline]
+    pub fn floor(self) -> Vec3 {
+        Vec3::new(self.x.floor(), self.y.floor(), self.z.floor())
+    }
     pub fn length(self) -> f32 {
         self.dot(self).sqrt()
     }

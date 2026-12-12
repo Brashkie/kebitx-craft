@@ -34,6 +34,8 @@ pub(crate) const NEAR: f32 = 0.05;
 const BANDS_PER_THREAD: usize = 3;
 /// Side of a coarse depth tile, in pixels.
 pub(crate) const TILE: usize = 8;
+/// How many times smaller the mirror image of water is, each way.
+const MIRROR_SCALE: usize = 2;
 /// With fewer quads than this, the geometry phase runs on one thread.
 const INLINE_QUADS: usize = 1000;
 /// Default directional light per face (0..=256): +X, -X, +Y, -Y, +Z, -Z.
@@ -116,6 +118,8 @@ pub(crate) struct View {
     tan_y: f32,
     pub w: f32,
     pub h: f32,
+    /// Nothing below this height is drawn.
+    clip: f32,
     /// Frustum planes: normal and least distance of the points inside (with
     /// a little slack for rounding), relative to the camera.
     planes: [(Vec3, f32); 5],
@@ -146,6 +150,7 @@ impl View {
             tan_y,
             w,
             h,
+            clip: f32::NEG_INFINITY,
         }
     }
 
@@ -287,6 +292,14 @@ pub struct Renderer {
     vig_x: Vec<u16>,
     vig_y: Vec<u16>,
     pub mipmaps: bool,
+    /// Vivid mode: the world turned over at the height of the water, smaller,
+    /// for the water to mirror; and that height, if it was drawn.
+    mirror: Option<(Box<Renderer>, f32)>,
+    mirrored: bool,
+    /// There was the surface of some water to see in the last frame.
+    wet: bool,
+    /// This one is a mirror image: nothing below here, and no water.
+    clip: Option<f32>,
     /// Use the AVX2 rasterizer (only settable when the CPU supports it).
     simd: bool,
     pub stats: RenderStats,
@@ -318,6 +331,10 @@ impl Renderer {
             vig_x: vignette(width, 0.20),
             vig_y: vignette(height, 0.26),
             mipmaps: true,
+            mirror: None,
+            mirrored: false,
+            wet: false,
+            clip: None,
             simd: Self::simd_supported(),
             stats: RenderStats::default(),
         }
@@ -412,10 +429,70 @@ impl Renderer {
         }
     }
 
+    /// Vivid mode, before `render`: draws what the water of the view will
+    /// mirror, whether it is on the screen or not. `near`: every item around
+    /// the camera, seen or not, the nearest first.
+    pub fn render_mirror(&mut self, cam: &Camera, near: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
+        self.mirrored = false;
+        if !self.vivid_on() || !self.wet {
+            return;
+        }
+        let view = View::new(cam, self.width, self.height);
+        let Some(plane) = crate::vivid::mirror_height(near.iter().filter(|it| view.aabb_visible(it.min, it.max)), cam.pos) else { return };
+        // Half the pixels each way: waves blur it anyway.
+        let size = ((self.width / MIRROR_SCALE).next_multiple_of(8), (self.height / MIRROR_SCALE).max(2));
+        let (mut m, _) = match self.mirror.take() {
+            Some(m) if (m.0.width, m.0.height) == size => m,
+            _ => (Box::new(Renderer::new(size.0, size.1)), 0.0),
+        };
+        m.set_vivid(true);
+        (m.grading, m.clouds, m.clip) = (false, None, Some(plane));
+        (m.fog_start, m.fog_end, m.mipmaps) = (self.fog_start, self.fog_end, self.mipmaps);
+        let (v, w) = (self.vivid.as_mut().unwrap(), m.vivid.as_mut().unwrap());
+        v.cast_moving(free);
+        v.lend(w);
+        let under = Vec3::new(cam.pos.x, 2.0 * plane - cam.pos.y, cam.pos.z);
+        m.render(&Camera { pos: under, yaw: cam.yaw, pitch: -cam.pitch, fov_y: cam.fov_y }, near, free, textures, pool);
+        self.vivid.as_mut().unwrap().lend(m.vivid.as_mut().unwrap());
+        // `lend` copies the moment too: both have the same one.
+        self.mirror = Some((m, plane));
+        self.mirrored = true;
+    }
+
+    /// Draws rain or snow over the finished image, behind what is nearer.
+    /// `q` says which and how; the camera and the screen are filled in here.
+    pub fn draw_fall(&mut self, cam: &Camera, q: &kbx_native::fall::Fall, top: &[f32], seed: &[f32], pool: &JobPool) {
+        let v = View::new(cam, self.width, self.height);
+        let xyz = |v: Vec3| [v.x, v.y, v.z];
+        let q = kbx_native::fall::Fall {
+            r: xyz(v.r),
+            u: xyz(v.u),
+            f: xyz(v.f),
+            fpx: v.fpx,
+            cx: v.cx,
+            cy: v.cy,
+            w: self.width as i32,
+            h: self.height as i32,
+            ..q.clone()
+        };
+        // Every band places all the drops (cheap) and draws its part.
+        let bands = pool.threads();
+        let rows = self.height.div_ceil(bands);
+        let (color, depth) = (SyncPtr(self.color.as_mut_ptr()), SyncPtr(self.depth.as_mut_ptr()));
+        let h = self.height;
+        pool.run(bands, |b| {
+            let part = kbx_native::fall::Fall { y0: (b * rows).min(h) as i32, y1: ((b + 1) * rows).min(h) as i32, ..q.clone() };
+            // SAFETY: the buffers have the size of the image; bands cover
+            // disjoint rows.
+            unsafe { kbx_native::fall::draw(&part, top, color.get(), depth.get(), seed) };
+        });
+    }
+
     /// Draws `items`. Pass them sorted near to far: the order is preserved
     /// through the pipeline, so the depth test rejects hidden pixels early.
     pub fn render(&mut self, cam: &Camera, items: &[DrawItem], free: &[FreeQuad], textures: &Textures, pool: &JobPool) {
-        let view = View::new(cam, self.width, self.height);
+        let mut view = View::new(cam, self.width, self.height);
+        view.clip = self.clip.unwrap_or(f32::NEG_INFINITY);
         let lighting = Lighting {
             mip_scale: if self.mipmaps { 16.0 / view.fpx * MIP_BIAS } else { 0.0 },
             // Vivid mode lights each pixel later: here, which face it is.
@@ -454,7 +531,21 @@ impl Renderer {
         let seen: Vec<AtomicBool> = rects.iter().map(|_| AtomicBool::new(false)).collect();
         let redo: Vec<AtomicBool> = (0..bands).map(|_| AtomicBool::new(false)).collect();
 
-        let frame = self.vivid_on().then(|| self.vivid.as_mut().unwrap().frame(&view, self.fog_start, self.fog_end));
+        // The mirror image was drawn with the shadows of what moves.
+        let mirrored = std::mem::take(&mut self.mirrored);
+        let reflection = self.clip.is_some();
+        let frame = self.vivid_on().then(|| {
+            let v = self.vivid.as_mut().unwrap();
+            if !mirrored && !reflection {
+                v.cast_moving(free);
+            }
+            v.frame(&view, self.fog_start, self.fog_end)
+        });
+        let mirror = self.mirror.as_ref().filter(|_| mirrored).map(|(m, plane)| {
+            let under = Vec3::new(cam.pos.x, 2.0 * plane - cam.pos.y, cam.pos.z);
+            let v = View::new(&Camera { pos: under, yaw: cam.yaw, pitch: -cam.pitch, fov_y: cam.fov_y }, m.width, m.height);
+            crate::vivid::mirror_of(&v, plane - cam.pos.y, &m.color)
+        });
         let Renderer {
             vivid: vivid_state,
             width,
@@ -512,6 +603,9 @@ impl Renderer {
                 for item in &items[bounds[t]..bounds[t + 1]] {
                     let origin = [item.origin.x, item.origin.y, item.origin.z];
                     setup_batch(view, lighting, item.quads, origin, item.scale, &mut out.tris, &mut out.water);
+                }
+                if reflection {
+                    out.water.clear();
                 }
                 out.bin(band_h);
             });
@@ -667,7 +761,8 @@ impl Renderer {
         }
 
         // Vivid mode: water needs the whole lit image, and the glow the water.
-        if let Some((f, v)) = vivid {
+        let surface = std::sync::atomic::AtomicU32::new(0);
+        if let Some((f, v)) = vivid.filter(|_| !reflection) {
             let wet = lists.iter().flatten().any(|l| !l.lock().unwrap().water.is_empty());
             timed(&mut raster_ms, &|| {
                 let image = (cptr, dptr);
@@ -675,11 +770,13 @@ impl Renderer {
                     let tops = crate::vivid::tops(v, width, height);
                     let mut f = f.clone();
                     f.top = tops.as_ptr();
+                    f.mirror = mirror.as_ref().map_or(std::ptr::null(), |m| m);
                     let f = &f;
                     pool.run(bands, |b| {
                         // SAFETY: each band writes its own rows, and only
                         // pixels with water, which are never mirrored.
-                        unsafe { crate::vivid::water_rows(f, v, b * band_h..((b + 1) * band_h).min(height), width, height, image) };
+                        let n = unsafe { crate::vivid::water_rows(f, v, b * band_h..((b + 1) * band_h).min(height), width, height, image) };
+                        surface.fetch_add(n as u32, Relaxed);
                     });
                 }
                 let glow = crate::vivid::glow(f, v, width, height, image.1.get(), pool);
@@ -695,6 +792,7 @@ impl Renderer {
             });
         }
 
+        self.wet = surface.into_inner() > 0;
         self.stats = RenderStats {
             items_total: items.len(),
             items_visible: visible.len(),
@@ -874,6 +972,7 @@ fn setup_batch(
         mip_scale: lighting.mip_scale,
         origin,
         scale,
+        clip: view.clip,
         kind: &KIND[lighting.vivid as usize],
         face_shade: lighting.face_shade,
     };
@@ -967,6 +1066,11 @@ fn emit(
     shade: u16,
     out: &mut Vec<Tri>,
 ) {
+    // In a mirror image nothing is under the water.
+    if pos.iter().all(|p| p[1] <= view.clip) {
+        return;
+    }
+    let pos = &pos.map(|[x, y, z]| [x, y.max(view.clip), z]);
     let mut cv = [ClipVert::default(); 4];
     let mut all_out = 0x1F;
     let mut all_front = true;

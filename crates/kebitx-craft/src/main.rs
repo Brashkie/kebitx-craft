@@ -7,10 +7,12 @@ mod entity;
 mod hud;
 mod inventory;
 mod menu;
+mod modhost;
 mod mods;
 mod netplay;
 mod player;
 mod png;
+mod rain;
 mod save;
 mod sound;
 mod stats;
@@ -22,6 +24,7 @@ use kbx_jobs::JobPool;
 use kbx_math::Vec3;
 use kbx_platform::{Window, keys};
 use kbx_life::fauna::Kind;
+use kbx_life::weather::Weather;
 use kbx_render::vivid::PointLight;
 use kbx_render::{Camera, DrawItem, FreeQuad, Renderer, Textures};
 use kbx_voxel::block::{self, BEDROCK, HOTBAR, drop_of};
@@ -51,6 +54,8 @@ struct Config {
     view: Option<[f32; 5]>,
     /// Start time of day (0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight).
     time: f32,
+    /// It rains from the start.
+    rain: bool,
     no_simd: bool,
     no_mips: bool,
     no_clouds: bool,
@@ -91,6 +96,7 @@ fn parse_args() -> Config {
         shot: None,
         view: None,
         time: 0.18,
+        rain: false,
         no_simd: false,
         no_mips: false,
         no_clouds: false,
@@ -118,7 +124,7 @@ fn parse_args() -> Config {
             "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
              \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
-             \x20             [--threads N] [--time T] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--mute] [--no-mods]\n\
+             \x20             [--threads N] [--time T] [--rain] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--mute] [--no-mods]\n\
              \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav] [--check-addon FILE.json]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
         );
@@ -132,6 +138,7 @@ fn parse_args() -> Config {
             "--no-clouds" => Some(&mut c.no_clouds),
             "--no-grading" => Some(&mut c.no_grading),
             "--vivid" => Some(&mut c.vivid),
+            "--rain" => Some(&mut c.rain),
             "--mute" => Some(&mut c.mute),
             "--no-mods" => Some(&mut c.no_mods),
             "--no-save" => Some(&mut c.no_save),
@@ -255,10 +262,11 @@ impl Ui {
 }
 
 /// Built-in chat commands (never sent to the server). `None` if unknown.
-fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, seed: u32, pos: Vec3, time: f32) -> Option<String> {
+#[allow(clippy::too_many_arguments)]
+fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, weather: Option<&mut Weather>, seed: u32, pos: Vec3, time: f32) -> Option<String> {
     let mut words = cmd.split_whitespace();
     Some(match words.next().unwrap_or("") {
-        "/help" => "commands: /help /seed /pos /time /mods /give".to_string(),
+        "/help" => "commands: /help /seed /pos /time /weather /mods /give".to_string(),
         "/give" if !inv.creative => "/give works in creative mode (C)".to_string(),
         "/give" => {
             let (name, count) = (words.next().unwrap_or(""), words.next().map_or(Some(64), |n| n.parse().ok()));
@@ -267,6 +275,16 @@ fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, seed: u32, po
                 _ => "usage: /give BLOCK [COUNT]".to_string(),
             }
         }
+        "/weather" => match (words.next(), weather) {
+            (None, Some(w)) => format!("weather: {}", if w.raining() { "rain" } else { "clear" }),
+            (Some(to @ ("rain" | "clear")), Some(w)) if inv.creative => {
+                w.set(to == "rain");
+                format!("weather: {to}")
+            }
+            (Some("rain" | "clear"), Some(_)) => "/weather works in creative mode (C)".to_string(),
+            (_, None) => "the server decides the weather".to_string(),
+            _ => "usage: /weather rain|clear".to_string(),
+        },
         "/seed" => format!("seed: {seed}"),
         "/pos" => format!("position: {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z),
         "/time" => format!("time: {}", daycycle::clock(time)),
@@ -277,6 +295,9 @@ fn chat_command(cmd: &str, mods: &mods::Mods, inv: &mut Inventory, seed: u32, po
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--mod-host") {
+        modhost::run(); // this process is for a mod (see `mods`)
+    }
     let mut cfg = parse_args();
     let bench = cfg.bench_frames.is_some();
     if let Some(path) = &cfg.check_addon {
@@ -421,6 +442,8 @@ fn main() {
     let mut cam = Camera { pos: player.eye(), yaw: 0.6, pitch: -0.15, fov_y: 70f32.to_radians() };
     let mut inv = Inventory::default();
     let mut time_of_day = cfg.time;
+    let mut weather = Weather::new(seed);
+    let mut falling = rain::Rain::new();
     if let Some(l) = &level {
         player.pos = Vec3::new(l.pos[0], l.pos[1], l.pos[2]);
         player.flying = l.flying;
@@ -428,6 +451,10 @@ fn main() {
         cam.pitch = l.pitch;
         inv = l.inventory.clone();
         time_of_day = l.time;
+        weather.resume(&l.weather);
+    }
+    if cfg.rain {
+        weather.resume("1,3600");
     }
     inv.creative |= cfg.creative;
     if let Some(o) = &online {
@@ -476,18 +503,19 @@ fn main() {
     let mut phase = [0.0f64; 9];
     let mut last = Instant::now();
 
-    let save_everything = |world: &mut World, player: &Player, cam: &Camera, inv: &Inventory, time: f32| {
+    let save_everything = |world: &mut World, player: &Player, cam: &Camera, inv: &Inventory, time: f32, weather: &Weather, mods: &mods::Mods| {
         let Some(dir) = save_dir.as_deref() else { return };
         let level = Level {
             seed,
             time,
+            weather: weather.to_text(),
             pos: [player.pos.x, player.pos.y, player.pos.z],
             yaw: cam.yaw,
             pitch: cam.pitch,
             flying: player.flying,
             inventory: inv.clone(),
         };
-        match world.save_all().and_then(|n| level.save(dir).map(|_| n)) {
+        match world.save_all().and_then(|n| level.save(dir).and_then(|_| save::save_variables(dir, &mods.variables())).map(|_| n)) {
             Ok(n) => println!("saved: {n} modified columns + level.dat"),
             Err(e) => eprintln!("error: save failed: {e}"),
         }
@@ -518,8 +546,9 @@ fn main() {
     // never in benchmarks.
     let mut game_mods = mods::Mods::default();
     if online.is_none() && !bench && !cfg.no_mods {
+        let saved = save_dir.as_deref().map(save::load_variables).unwrap_or_default();
         let dirs = (std::path::Path::new("mods"), std::path::Path::new("addons"));
-        game_mods = with_mods!(h => mods::Mods::load(dirs.0, dirs.1, &mut palette, &mut h));
+        game_mods = with_mods!(h => mods::Mods::load(dirs.0, dirs.1, &mut palette, &saved, &mut h));
         ui.recipes.extend(game_mods.take_recipes());
         if let Some(dir) = &save_dir {
             save::save_palette(dir, &palette);
@@ -550,7 +579,7 @@ fn main() {
                         open = false;
                         if let Some(text) = kbx_net::protocol::clean_chat(&line) {
                             if text.starts_with('/') {
-                                match chat_command(&text, &game_mods, &mut inv, seed, player.pos, time_of_day) {
+                                match chat_command(&text, &game_mods, &mut inv, online.is_none().then_some(&mut weather), seed, player.pos, time_of_day) {
                                     Some(line) => ui.log(line, netplay::CHAT_EVENT),
                                     None => {
                                         if online.is_some() {
@@ -702,7 +731,7 @@ fn main() {
         }
         // Online: apply what the server sent (edits, columns, players, time).
         if let Some(o) = &mut online {
-            for (line, color) in o.update(&mut world, &mut time_of_day, dt) {
+            for (line, color) in o.update(&mut world, &mut time_of_day, &mut weather, dt) {
                 ui.log(line, color);
                 sfx.play(kbx_audio::Sound::Chat, 0.6);
             }
@@ -727,6 +756,7 @@ fn main() {
         if !bench {
             let speed = if keys.down(keys::key(b'T')) { 60.0 } else { 1.0 };
             time_of_day = (time_of_day + dt * speed / daycycle::DAY_SECONDS).rem_euclid(1.0);
+            weather.update(dt * speed);
         }
 
         let fwd = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
@@ -870,12 +900,17 @@ fn main() {
         autosave_timer += dt;
         if autosave_timer >= AUTOSAVE_SECONDS {
             autosave_timer = 0.0;
-            save_everything(&mut world, &player, &cam, &inv, time_of_day);
+            save_everything(&mut world, &player, &cam, &inv, time_of_day, &weather, &game_mods);
         }
 
         // ---- Render ------------------------------------------------------
         let t_render = Instant::now();
-        let sky = daycycle::sky_at(time_of_day);
+        falling.update(&world, cam.pos, weather.rain, &sfx, dt);
+        let sky = daycycle::sky_at(time_of_day, weather.rain);
+        // Rain hides what is far.
+        let far = (cfg.distance * CHUNK_W as i32) as f32 - 6.0;
+        renderer.fog_end = far * (1.0 - 0.3 * weather.rain);
+        renderer.fog_start = renderer.fog_end * (0.55 - 0.4 * weather.rain);
         renderer.light = sky.light;
         renderer.face_shade = sky.face_shade;
         if let Some(cl) = &mut renderer.clouds {
@@ -900,7 +935,7 @@ fn main() {
         if renderer.vivid_on() {
             let held = inv.held() == Some(block::LAMP);
             let v = renderer.vivid.as_mut().unwrap();
-            v.ambience = daycycle::ambience_at(time_of_day);
+            v.ambience = daycycle::ambience_at(time_of_day, weather.rain);
             v.time += dt;
             v.lights.clear();
             if held {
@@ -911,11 +946,26 @@ fn main() {
                 v.lights.push(PointLight { pos: g, radius: 7.0, color: [1.1, 0.55, 0.2] });
             }
             entities.lights(&mut v.lights);
+            v.block_lights(cam.pos, &world, &pool);
+            // The player's own body: nobody sees it, but the sun does.
+            v.unseen.clear();
+            entity::push_avatar(&mut v.unseen, player.pos, cam.yaw, player.walk, player.swing, 0.0);
             if v.needs_shadows(cam.pos, world.mesh_version()) {
                 let near = world.sections_around(cam.pos, kbx_render::vivid::Vivid::shadow_reach());
                 let items: Vec<DrawItem> = near.iter().map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col)).collect();
                 v.draw_shadows(cam.pos, world.mesh_version(), &items, &pool);
             }
+        }
+        if renderer.vivid_on() {
+            // What water mirrors may be anywhere around, seen or not.
+            let mut near = world.sections_around(cam.pos, renderer.fog_end.min(112.0));
+            let d2 = |&(cx, cz, ..): &(i32, i32, usize, &kbx_voxel::Column)| {
+                let (x, z) = ((cx * 16 + 8) as f32 - cam.pos.x, (cz * 16 + 8) as f32 - cam.pos.z);
+                x * x + z * z
+            };
+            near.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            let near: Vec<DrawItem> = near.iter().map(|&(cx, cz, sy, col)| draw_item(cx, cz, sy, col)).collect();
+            renderer.render_mirror(&cam, &near, &free_quads, &textures, &pool);
         }
         {
             let visible = world.visible_sections(cam.pos, cfg.distance, &renderer.frustum_planes(&cam));
@@ -926,11 +976,15 @@ fn main() {
             renderer.render(&cam, &items, &free_quads, &textures, &pool);
         }
         let disc = renderer.height as f32 * 0.035;
-        if sky.sun_height > -0.1 {
+        // Neither sun nor moon through the clouds.
+        if sky.sun_height > -0.1 && weather.rain < 0.5 {
             renderer.draw_sky_disc(&cam, sky.sun_dir, disc, 0xFFF4D6);
         }
-        if sky.sun_height < 0.1 {
+        if sky.sun_height < 0.1 && weather.rain < 0.5 {
             renderer.draw_sky_disc(&cam, -sky.sun_dir, disc * 0.8, 0xDDE3EE);
+        }
+        if weather.rain > 0.0 {
+            falling.draw(&mut renderer, &cam, weather.rain, sky.horizon, &pool);
         }
         {
             let (w, h) = (renderer.width, renderer.height);
@@ -1017,7 +1071,7 @@ fn main() {
     }
 
     with_mods!(h => game_mods.shutdown(&mut h));
-    save_everything(&mut world, &player, &cam, &inv, time_of_day);
+    save_everything(&mut world, &player, &cam, &inv, time_of_day, &weather, &game_mods);
     if let Some(o) = &mut online {
         o.disconnect();
     }
@@ -1119,8 +1173,6 @@ fn apply_settings(st: &menu::Settings, lod: Option<i32>, seed: u32, world: &mut 
         0 => 10_000,
         n => n,
     };
-    r.fog_end = (st.distance * CHUNK_W as i32) as f32 - 6.0;
-    r.fog_start = r.fog_end * 0.55;
     if st.clouds != r.clouds.is_some() {
         r.clouds = st.clouds.then(|| daycycle::cloud_layer(seed));
     }

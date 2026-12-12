@@ -9,8 +9,8 @@ Se escribe en **YAML** (`.yaml`, `.yml`) o en **TOML** (`.toml`), lo que te resu
 | Se escribe en | YAML o TOML | C, Zig, Rust o ASM |
 | Necesitas | Un editor de texto | Un compilador |
 | Velocidad | Código máquina, ×14,5 más rápido que interpretado | Código máquina optimizado, con SIMD e hilos |
-| Puede tocar | Solo lo que dice esta página | Todo, como cualquier programa |
-| Si tiene un error | Se avisa con línea y columna | Puede cerrar el juego |
+| Puede tocar | Solo lo que dice esta página | Lo que dice su interfaz; corre aislado en su propio proceso |
+| Si tiene un error | Se avisa con línea y columna | Se cierra él, no el juego |
 | En un servidor | Sí, para todos | Sí, para todos |
 
 ## Instalar
@@ -86,7 +86,7 @@ do = ["rotos += 1", { say = "llevas {rotos} piedras del fondo" }]
 | `name` | Nombre del add-on (obligatorio) |
 | `blocks` | Bloques nuevos |
 | `creatures` | Criaturas nuevas |
-| `vars` | Variables propias y su valor inicial. Duran mientras el mundo está abierto |
+| `vars` | Variables propias y su valor inicial. **Se guardan con el mundo.** Si cambias el valor inicial de una, los mundos donde ya existía conservan el suyo |
 | `on` | Lista de reglas |
 | `commands` | Comandos del chat |
 | `recipes` | Recetas de crafteo |

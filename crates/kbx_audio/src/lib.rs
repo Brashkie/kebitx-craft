@@ -7,17 +7,16 @@ pub mod synth;
 #[path = "winmm.rs"]
 mod device;
 #[cfg(target_os = "linux")]
-#[path = "pulse.rs"]
+#[path = "linux.rs"]
 mod device;
 // Pure protocol code: also built for tests on every system.
+#[cfg(any(target_os = "linux", test))]
+mod alsaproto;
 #[cfg(any(target_os = "linux", test))]
 mod pulseproto;
 
 #[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("kbx_audio implements Windows (winmm) and Linux (PulseAudio protocol).");
-
-/// The sound system this build talks to.
-pub use device::BACKEND;
+compile_error!("kbx_audio implements Windows (winmm) and Linux (PulseAudio protocol, ALSA).");
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -81,6 +80,8 @@ pub fn mix_out(out: &mut [i16], acc: &[i32], master: i32) {
 
 /// The game's audio output. Dropping it stops the mixer thread.
 pub struct Audio {
+    /// The sound system that plays.
+    pub backend: &'static str,
     mixer: Arc<Mutex<Mixer>>,
     bank: HashMap<Sound, Vec<Arc<[i16]>>>,
     next: AtomicU32,
@@ -93,6 +94,7 @@ impl Audio {
     /// there is no audio device (the game then runs silent).
     pub fn new() -> Option<Audio> {
         let mut device = device::Device::open(RATE, BUF_COUNT, BUF_LEN)?;
+        let backend = device.name();
         let bank = Sound::all()
             .into_iter()
             .map(|s| (s, (0..VARIANTS).map(|v| Arc::from(synth::render(s, v))).collect()))
@@ -109,7 +111,7 @@ impl Audio {
                 }
             })
             .ok()?;
-        Some(Audio { mixer, bank, next: AtomicU32::new(0), stop, thread: Some(thread) })
+        Some(Audio { backend, mixer, bank, next: AtomicU32::new(0), stop, thread: Some(thread) })
     }
 
     /// Plays a sound at `gain` (0..1), centred; variants rotate so repeats differ.
@@ -171,7 +173,7 @@ mod tests {
     fn every_sound_is_audible_bounded_and_deterministic() {
         for s in Sound::all() {
             let a = synth::render(s, 0);
-            assert!(a.len() > 1000 && a.len() < RATE as usize, "{s:?}: {} samples", a.len());
+            assert!(a.len() > 1000 && a.len() < 2 * RATE as usize, "{s:?}: {} samples", a.len());
             let peak = a.iter().map(|x| x.unsigned_abs()).max().unwrap();
             assert!(peak > 5000, "{s:?} is too quiet ({peak})");
             assert!(a == synth::render(s, 0), "{s:?} is not deterministic");

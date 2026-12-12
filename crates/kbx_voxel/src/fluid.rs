@@ -12,7 +12,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::block::{AIR, WATER, flow_block, is_solid, is_water, water_level};
+use crate::block::{AIR, FLOW_1, FLOW_7, WATER, flow_block, is_solid, is_water, water_level};
 use crate::world::World;
 
 const NEIGHBOURS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -48,6 +48,24 @@ impl FluidQueue {
 }
 
 impl World {
+    /// The columns whose flowing water stopped because the world around them
+    /// was not there (they were saved like that, or it is still loading).
+    pub(crate) fn wake_water(&mut self) {
+        let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let here = |w: &World, (x, z): (i32, i32)| w.columns.contains_key(&(x, z));
+        let ready: Vec<(i32, i32)> =
+            self.asleep.iter().copied().filter(|&k| !here(self, k) || sides.iter().all(|d| here(self, (k.0 + d.0, k.1 + d.1)))).collect();
+        for k in ready {
+            self.asleep.remove(&k);
+            let Some(col) = self.columns.get(&k) else { continue };
+            let w = crate::chunk::CHUNK_W;
+            for (i, _) in col.blocks.iter().enumerate().filter(|(_, b)| (FLOW_1..=FLOW_7).contains(b)) {
+                let (x, y, z) = (i % w, i / (w * w), i / w % w);
+                self.fluid.schedule_around([k.0 * w as i32 + x as i32, y as i32, k.1 * w as i32 + z as i32]);
+            }
+        }
+    }
+
     /// Level a non-source cell should have given its neighbours (0 = dry).
     fn wanted_level(&self, [x, y, z]: [i32; 3]) -> u8 {
         if is_water(self.get_block(x, y + 1, z)) {
@@ -77,6 +95,14 @@ impl World {
             let Some(p) = self.fluid.queue.pop_front() else { break };
             self.fluid.queued.remove(&p);
             if !self.is_loaded(p[0], p[2]) {
+                continue;
+            }
+            // What is not loaded would look dry: wait for it.
+            let w = crate::chunk::CHUNK_W as i32;
+            let (lx, lz) = (p[0].rem_euclid(w), p[2].rem_euclid(w));
+            let edge = lx == 0 || lz == 0 || lx == w - 1 || lz == w - 1;
+            if edge && ![(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| self.is_loaded(p[0] + d.0, p[2] + d.1)) {
+                self.asleep.insert((p[0].div_euclid(w), p[2].div_euclid(w)));
                 continue;
             }
             let cur = self.get_block(p[0], p[1], p[2]);
@@ -148,6 +174,41 @@ mod tests {
         for x in 1..=8 {
             assert_eq!(w.get_block(x, y, 0), AIR, "water left at x={x}");
         }
+    }
+
+    /// A world saved while water was on its way goes on when it is opened,
+    /// and only then: the blocks of the first second are the saved ones.
+    #[test]
+    fn saved_water_goes_on() {
+        let dir = std::env::temp_dir().join(format!("kbx-water-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let y = 120;
+        {
+            let mut w = World::new(7, 2, Some(dir.clone()));
+            settle(&mut w);
+            for x in 13..=21 {
+                for z in -1..=1 {
+                    w.set_block(x, y - 1, z, STONE);
+                    if z != 0 || x == 13 || x == 21 {
+                        w.set_block(x, y, z, STONE);
+                    }
+                }
+            }
+            w.tick_fluids(10_000);
+            w.set_block(14, y, 0, WATER);
+            (0..2).for_each(|_| { w.tick_fluids(10_000); });
+            assert!(is_water(w.get_block(15, y, 0)) && w.get_block(19, y, 0) == AIR);
+            w.save_all().unwrap();
+        }
+        let mut w = World::new(7, 2, Some(dir.clone()));
+        settle(&mut w);
+        for _ in 0..20 {
+            w.tick_fluids(10_000);
+        }
+        // Across the border between two columns (x = 16) too.
+        assert_eq!((15..=20).map(|x| water_level(w.get_block(x, y, 0))).collect::<Vec<_>>(), [7, 6, 5, 4, 3, 2]);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Water poured off a ledge falls straight down without spreading in

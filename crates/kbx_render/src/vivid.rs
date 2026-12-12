@@ -16,11 +16,12 @@ use std::ops::Range;
 
 use kbx_jobs::{JobPool, SyncPtr};
 use kbx_math::Vec3;
-use kbx_native::vivid::{Frame, Image, Light};
-use kbx_voxel::block;
+use kbx_native::lightvol::{self, Cells};
+use kbx_native::vivid::{Frame, Image, Light, Mirror};
+use kbx_voxel::{CHUNK_W, World, block, world::Columns};
 
-use crate::raster::{DrawItem, TILE, View};
-use crate::shadow::{Caster, cast};
+use crate::raster::{DrawItem, FreeQuad, TILE, View};
+use crate::shadow::{Caster, bounds, cast, cast_free};
 
 /// Texels along a side of the shadow map, and blocks it covers.
 const SHADOW_SIZE: usize = 1536;
@@ -84,11 +85,28 @@ struct Shadow {
     /// World position (relative to the centre) -> texel column, row, height.
     su: Vec3,
     sv: Vec3,
+    /// What moves is drawn over the map anew in every frame: the texels that
+    /// were there before, to put them back.
+    under: Vec<f32>,
+    /// Where they go: first and last column, first and last row.
+    moved: Vec<[usize; 4]>,
+}
+
+/// Where the light of a moving light arrives.
+struct Volume {
+    /// Cell of the light and `World::mesh_version` `cells` is for.
+    key: ([i32; 3], u64),
+    cells: Cells,
+    light: Vec<u16>,
 }
 
 pub struct Vivid {
     pub ambience: Ambience,
     pub lights: Vec<PointLight>,
+    /// Bodies that cast a shadow but are not drawn: the player's own.
+    pub unseen: Vec<FreeQuad>,
+    /// One for each of the first of `lights`, after `block_lights`.
+    volumes: Vec<Volume>,
     /// Seconds, for the waves.
     pub time: f32,
     shadow: Shadow,
@@ -184,8 +202,10 @@ impl Vivid {
                 exposure: 1.0,
             },
             lights: Vec::new(),
+            unseen: Vec::new(),
+            volumes: Vec::new(),
             time: 0.0,
-            shadow: Shadow { map: Vec::new(), key: None, drawn: 0.0, su: Vec3::ZERO, sv: Vec3::ZERO },
+            shadow: Shadow { map: Vec::new(), key: None, drawn: 0.0, su: Vec3::ZERO, sv: Vec3::ZERO, under: Vec::new(), moved: Vec::new() },
             mat: vec![0; n],
             water: vec![0.0; n],
             water_mat: vec![0; n],
@@ -271,10 +291,106 @@ impl Vivid {
                 unsafe { cast(&c, it.quads) };
             }
         });
+        self.shadow.moved.clear(); // gone with the old map
         (self.shadow.su, self.shadow.sv) = (su, sv);
         self.shadow.key = Some(ShadowKey { centre: eye, sun, version });
         self.shadow.drawn = self.time;
         self.shadow_ms = start.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    /// Draws the shadows of what moves (`quads`, boxes of 6, and `unseen`)
+    /// in place of those of the last frame.
+    pub(crate) fn cast_moving(&mut self, quads: &[FreeQuad]) {
+        const N: usize = SHADOW_SIZE;
+        let s = &mut self.shadow;
+        let Some(key) = s.key else { return };
+        // Back to the terrain, last first: the places may overlap.
+        let mut end = s.under.len();
+        for &[x0, x1, y0, y1] in s.moved.iter().rev() {
+            let w = x1 - x0 + 1;
+            end -= w * (y1 - y0 + 1);
+            for (k, y) in (y0..=y1).enumerate() {
+                s.map[y * N + x0..][..w].copy_from_slice(&s.under[end + k * w..][..w]);
+            }
+        }
+        (s.under.clear(), s.moved.clear());
+        let half = N as f32 * 0.5;
+        // World positions -> the map.
+        let row = |v: Vec3, c: f32| [v.x, v.y, v.z, c - v.dot(key.centre)];
+        let c = Caster {
+            su: row(s.su, half),
+            sv: row(s.sv, half),
+            sh: row(key.sun, 0.0),
+            grad: [[0.0; 2]; 3],
+            origin: [0.0; 3],
+            scale: 1.0,
+            see_through: &SEE_THROUGH,
+            map: s.map.as_mut_ptr(),
+            n: N as i32,
+            y0: 0,
+            y1: N as i32,
+        };
+        for part in quads.chunks(6).chain(self.unseen.chunks(6)) {
+            let Some(at @ [x0, x1, y0, y1]) = bounds(&c, part.iter().flat_map(|q| q.pos)) else { continue };
+            for y in y0..=y1 {
+                s.under.extend_from_slice(&s.map[y * N + x0..=y * N + x1]);
+            }
+            s.moved.push(at);
+            for q in part {
+                // SAFETY: vivid mode exists only with AVX2; the map is ours.
+                unsafe { cast_free(&c, &q.pos) };
+            }
+        }
+    }
+
+    /// Finds out where each of the nearest lights arrives in `world`: not
+    /// behind its walls. Sorts `lights`, the nearest to `eye` first.
+    pub fn block_lights(&mut self, eye: Vec3, world: &World, pool: &JobPool) {
+        self.lights.sort_by(|p, q| (p.pos - eye).length().total_cmp(&(q.pos - eye).length()));
+        self.lights.truncate(MAX_LIGHTS);
+        let version = world.mesh_version();
+        let cell = |l: &PointLight| [l.pos.x, l.pos.y, l.pos.z].map(|v| v.floor() as i32);
+        // A volume whose cells are still right goes to the light that is in
+        // that cell now, whatever its place in the list was.
+        for (i, l) in self.lights.iter().enumerate() {
+            let key = (cell(l), version);
+            if let Some(j) = (i..self.volumes.len()).find(|&j| self.volumes[j].key == key) {
+                self.volumes.swap(i, j);
+            } else {
+                // Any after `i` may still be right for another light: the
+                // new one is made at the end and swapped in.
+                let key = ([i32::MIN; 3], 0);
+                let spare = (i..self.volumes.len()).rev().find(|&j| !self.lights[i..].iter().any(|l| self.volumes[j].key == (cell(l), version)));
+                let j = spare.unwrap_or_else(|| {
+                    self.volumes.push(Volume { key, cells: Cells::default(), light: vec![0; lightvol::CELLS] });
+                    self.volumes.len() - 1
+                });
+                self.volumes.swap(i, j);
+            }
+        }
+        let (lights, columns) = (&self.lights, &world.columns);
+        let out = SyncPtr(self.volumes.as_mut_ptr());
+        pool.run(lights.len(), |i| {
+            // SAFETY: every task has its own volume.
+            let v = unsafe { &mut *out.get().add(i) };
+            let l = &lights[i];
+            let key = (cell(l), version);
+            if v.key != key {
+                v.key = key;
+                fill_cells(&mut v.cells, key.0, columns);
+            }
+            let frac = [l.pos.x, l.pos.y, l.pos.z].map(|p| p - p.floor());
+            // SAFETY: vivid mode exists only with AVX2.
+            unsafe { v.cells.light(frac, (l.radius.ceil() as i32 + 1).clamp(1, 16), &mut v.light) };
+        });
+    }
+
+    /// Lends to `other` what does not depend on the view (or takes it back).
+    pub(crate) fn lend(&mut self, other: &mut Vivid) {
+        std::mem::swap(&mut self.lights, &mut other.lights);
+        std::mem::swap(&mut self.volumes, &mut other.volumes);
+        std::mem::swap(&mut self.shadow, &mut other.shadow);
+        (other.ambience, other.time) = (self.ambience, self.time);
     }
 
     /// Everything the kernels need for one frame.
@@ -289,9 +405,13 @@ impl Vivid {
             self.tables.bias[tag] = 0.06 + 0.9 / TEXELS * ((1.0 - d * d).max(0.0).sqrt() / d.max(0.15));
             self.tables.up[tag] = n.y * 0.5 + 0.5;
         }
-        let mut lights = self.lights.clone();
-        lights.sort_by(|p, q| (p.pos - v.pos).length().total_cmp(&(q.pos - v.pos).length()));
-        self.near = lights.iter().take(MAX_LIGHTS).map(|l| Light { pos: xyz(l.pos - v.pos), radius: l.radius, color: l.color, pad: 0.0 }).collect();
+        let volumes = self.volumes.iter().map(Some).chain(std::iter::repeat(None));
+        self.near = (self.lights.iter().take(MAX_LIGHTS).zip(volumes))
+            .map(|(l, vol)| {
+                let corner = l.pos.floor() - Vec3::new(1.0, 1.0, 1.0) * lightvol::CENTRE as f32;
+                Light { pos: xyz(l.pos - v.pos), radius: l.radius, color: l.color, corner: xyz(corner - v.pos), cells: vol.map_or(std::ptr::null(), |v| v.light.as_ptr()) }
+            })
+            .collect();
         // The map was drawn around another point: shift by how far we went.
         let shift = self.shadow.key.map_or(Vec3::ZERO, |k| v.pos - k.centre);
         let half = SHADOW_SIZE as f32 * 0.5;
@@ -331,6 +451,7 @@ impl Vivid {
             width: (v.w as u32).next_multiple_of(8),
             height: v.h as u32,
             top: std::ptr::null(),
+            mirror: std::ptr::null(),
         }
     }
 
@@ -346,6 +467,68 @@ impl Vivid {
             shafts: self.ambience.shafts,
         }
     }
+}
+
+/// Which cells around the one at `centre` light goes through.
+fn fill_cells(cells: &mut Cells, centre: [i32; 3], columns: &Columns) {
+    const W: i32 = CHUNK_W as i32;
+    const H: i32 = kbx_voxel::chunk::CHUNK_H as i32;
+    let [x0, y0, z0] = centre.map(|c| c - lightvol::CENTRE as i32);
+    // At most 3 x 3 columns; what is not loaded is open.
+    let (cx, cz) = (x0.div_euclid(W), z0.div_euclid(W));
+    let near: [_; 9] = std::array::from_fn(|i| columns.get(&(cx + i as i32 % 3, cz + i as i32 / 3)));
+    cells.fill(|y, z, row| {
+        let (y, z) = (y0 + y as i32, z0 + z as i32);
+        if !(0..H).contains(&y) {
+            return row.fill(if y < 0 { 0 } else { 255 });
+        }
+        let (k, lz) = ((z.div_euclid(W) - cz) as usize, z.rem_euclid(W));
+        for (i, c) in near[k * 3..][..3].iter().enumerate() {
+            let from = (cx + i as i32) * W - x0;
+            let (a, b) = (from.max(0), (from + W).min(lightvol::SIDE as i32));
+            if a >= b {
+                continue;
+            }
+            let part = &mut row[a as usize..b as usize];
+            match c {
+                Some(c) => {
+                    let blocks = &c.blocks[((y * W + lz) * W + a - from) as usize..][..part.len()];
+                    part.iter_mut().zip(blocks).for_each(|(p, &b)| *p = SEE_THROUGH[b as usize] * 255);
+                }
+                None => part.fill(255),
+            }
+        }
+    });
+}
+
+/// The height of the water that fills most of the view, if any: the one
+/// whose mirror image is worth drawing.
+pub(crate) fn mirror_height<'a>(items: impl Iterator<Item = &'a DrawItem<'a>>, eye: Vec3) -> Option<f32> {
+    let mut found: Vec<(f32, f32)> = Vec::new();
+    for it in items {
+        let d = (it.min + it.max) * 0.5 - eye;
+        let d2 = d.dot(d);
+        if d2 > 80.0 * 80.0 {
+            continue;
+        }
+        for q in it.quads.iter().filter(|q| q.face == 2 && block::is_water(q.block)) {
+            let y = q.plane([it.origin.x, it.origin.y, it.origin.z], it.scale);
+            let weight = q.w as f32 * q.h as f32 * it.scale * it.scale / (d2 + 64.0);
+            match found.iter_mut().find(|f| f.0 == y) {
+                Some(f) => f.1 += weight,
+                None => found.push((y, weight)),
+            }
+        }
+    }
+    found.into_iter().filter(|f| eye.y > f.0 + 0.1).max_by(|a, b| a.1.total_cmp(&b.1)).filter(|f| f.1 > 0.02).map(|f| f.0)
+}
+
+/// What the water kernel needs to know of a mirror image.
+pub(crate) fn mirror_of(v: &View, plane: f32, color: &[u32]) -> Mirror {
+    let xyz = |v: Vec3| [v.x, v.y, v.z];
+    let (width, height) = (v.w as i32, v.h as i32);
+    assert!(color.len() == (width * height) as usize && width > 1 && height > 1);
+    Mirror { r: xyz(v.r), u: xyz(v.u), f: xyz(v.f), fpx: v.fpx, cx: v.cx, cy: v.cy, plane, width, height, color: color.as_ptr() }
 }
 
 /// A row with room up to a multiple of 8 pixels.
@@ -389,12 +572,14 @@ pub(crate) fn tops(v: Buffers, width: usize, height: usize) -> Vec<f32> {
     (0..w).map(|x| ((0..h).find(|y| solids[y * w + x] != 0).unwrap_or(h) * TILE) as f32).collect()
 }
 
-/// Draws the water of rows `ys` over the lit image.
+/// Draws the water of rows `ys` over the lit image. Returns how much of its
+/// surface there is to see (groups of 8 pixels).
 ///
 /// # Safety
 /// `image` is the whole image; nobody else writes these rows, nor any pixel
 /// without water.
-pub(crate) unsafe fn water_rows(f: &Frame, v: Buffers, ys: Range<usize>, width: usize, height: usize, image: (SyncPtr<u32>, SyncPtr<f32>)) {
+pub(crate) unsafe fn water_rows(f: &Frame, v: Buffers, ys: Range<usize>, width: usize, height: usize, image: (SyncPtr<u32>, SyncPtr<f32>)) -> i32 {
+    let mut surface = 0;
     let tiles = width.div_ceil(TILE) * 3;
     let (mut c, mut w, mut m, mut d) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let image = (image.0.get(), image.1.get() as *const f32);
@@ -408,20 +593,21 @@ pub(crate) unsafe fn water_rows(f: &Frame, v: Buffers, ys: Range<usize>, width: 
             let depth = std::slice::from_raw_parts(image.1.add(at), width);
             let bloom = std::slice::from_raw_parts_mut(v.bloom.get().add(y / TILE * tiles), tiles);
             if width % 8 == 0 {
-                kbx_native::vivid::water_row(f, image.0.add(at), depth, water, mat, all, y as u32, bloom);
+                surface += kbx_native::vivid::water_row(f, image.0.add(at), depth, water, mat, all, y as u32, bloom);
             } else {
                 let row = std::slice::from_raw_parts_mut(image.0.add(at), width);
                 padded(row, &mut c);
                 padded(water, &mut w);
                 padded(mat, &mut m);
                 padded(depth, &mut d);
-                kbx_native::vivid::water_row(f, c.as_mut_ptr(), &d, &w, &m, all, y as u32, bloom);
+                surface += kbx_native::vivid::water_row(f, c.as_mut_ptr(), &d, &w, &m, all, y as u32, bloom);
                 for (x, p) in row.iter_mut().enumerate().filter(|(x, _)| water[*x] > 0.0) {
                     *p = c[x];
                 }
             }
         }
     }
+    surface
 }
 
 /// Light to add, one colour per 8x8 tile.
@@ -636,6 +822,120 @@ mod tests {
             let (a, b) = (render(0, size, &|_| {}), render(5, size, &|_| {}));
             assert!(a.color == b.color, "{size:?}");
         }
+    }
+
+    /// On a platform in the sky: a lamp beside a wall, a body in the sun, and
+    /// a tower that only the water of a pool shows.
+    #[test]
+    fn walls_stop_lights_bodies_cast_shadows_and_water_mirrors_everything() {
+        if !Renderer::simd_supported() {
+            return;
+        }
+        let mut world = World::new(7, 2, None);
+        let settle = |w: &mut World| {
+            while w.stream(0, 0, 2).pending > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        settle(&mut world);
+        for i in 0..32 * 32 {
+            let (x, z) = (i % 32 - 8, i / 32 - 8);
+            world.set_block(x, 100, z, if (2..14).contains(&x) && z > 12 { block::WATER } else { block::STONE });
+            world.set_block(x, 99, z, block::STONE);
+        }
+        for i in 0..6 * 12 {
+            world.set_block(0, 101 + i / 12, i % 12 - 4, block::STONE); // the wall, at x = 0
+        }
+        for i in 0..12 * 12 {
+            world.set_block(2 + i % 12, 101 + i / 12, 23, block::LAMP); // the tower
+        }
+        settle(&mut world);
+        let textures = Textures::generate();
+        let pool = JobPool::new(2);
+        let all = world.sections_around(Vec3::new(8.0, 100.0, 8.0), 40.0);
+        let items: Vec<DrawItem> = all
+            .iter()
+            .map(|&(cx, cz, sy, col)| {
+                let min = Vec3::new(cx as f32 * 16.0, sy as f32 * 16.0, cz as f32 * 16.0);
+                DrawItem { quads: &col.sections[sy], origin: min, scale: 1.0, min, max: min + Vec3::new(16.0, 16.0, 16.0) }
+            })
+            .collect();
+        let shot = |cam: &Camera, free: &[FreeQuad], mirror: bool, setup: &dyn Fn(&mut Vivid)| {
+            let mut r = Renderer::new(320, 240);
+            (r.grading, r.fog_start, r.fog_end) = (false, 1000.0, 2000.0);
+            r.set_vivid(true);
+            let v = r.vivid.as_mut().unwrap();
+            v.ambience.sun_dir = Vec3::new(0.0, 0.8, 0.6);
+            setup(v);
+            v.block_lights(cam.pos, &world, &pool);
+            v.draw_shadows(cam.pos, 1, &items, &pool);
+            for _ in 0..3 {
+                if mirror {
+                    r.render_mirror(cam, &items, free, &textures, &pool);
+                }
+                r.render(cam, &items, free, &textures, &pool);
+            }
+            r
+        };
+        let light = |r: &Renderer, cam: &Camera, p: Vec3| {
+            let (x, y) = r.project_point(cam, p).expect("in front");
+            let c = r.color[y as usize * r.width + x as usize];
+            [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v as i32)
+        };
+        let sum = |c: [i32; 3]| c.iter().sum::<i32>();
+
+        // Night: the lamp is 2 blocks before the wall.
+        let above = Camera { pos: Vec3::new(0.5, 113.0, 1.0), yaw: 0.0, pitch: -1.5, fov_y: 1.3 };
+        let night = |on: bool| {
+            shot(&above, &[], false, &move |v| {
+                (v.ambience.sun, v.ambience.sky, v.ambience.ground) = ([0.0; 3], [0.02; 3], [0.01; 3]);
+                if on {
+                    v.lights.push(PointLight { pos: Vec3::new(-1.6, 102.3, 1.4), radius: 9.0, color: [2.0, 1.5, 1.0] });
+                }
+            })
+        };
+        let (dark, lit) = (night(false), night(true));
+        let at = |x: f32| Vec3::new(x, 101.0, 1.5);
+        assert!(sum(light(&lit, &above, at(-3.0))) > sum(light(&dark, &above, at(-3.0))) + 120, "its side is lit");
+        for x in [1.3, 2.0, 3.5] {
+            // (A little is the glow of the lit side, which is on the image.)
+            let more = sum(light(&lit, &above, at(x))) - sum(light(&dark, &above, at(x)));
+            assert!(more < 12, "light behind the wall at {x}: {more}");
+        }
+
+        // Day: a box in the air, sun from +z: the shadow is on the -z side.
+        let box_at = |c: Vec3| -> Vec<FreeQuad> {
+            let h = 0.5;
+            let p = |x: f32, y: f32, z: f32| [c.x + x * h, c.y + y * h, c.z + z * h];
+            let faces = [
+                [p(1.0, -1.0, 1.0), p(1.0, -1.0, -1.0), p(1.0, 1.0, -1.0), p(1.0, 1.0, 1.0)],
+                [p(-1.0, -1.0, -1.0), p(-1.0, -1.0, 1.0), p(-1.0, 1.0, 1.0), p(-1.0, 1.0, -1.0)],
+                [p(-1.0, -1.0, 1.0), p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0), p(-1.0, 1.0, 1.0)],
+                [p(1.0, -1.0, -1.0), p(-1.0, -1.0, -1.0), p(-1.0, 1.0, -1.0), p(1.0, 1.0, -1.0)],
+                [p(-1.0, 1.0, 1.0), p(1.0, 1.0, 1.0), p(1.0, 1.0, -1.0), p(-1.0, 1.0, -1.0)],
+                [p(-1.0, -1.0, -1.0), p(1.0, -1.0, -1.0), p(1.0, -1.0, 1.0), p(-1.0, -1.0, 1.0)],
+            ];
+            faces.map(|pos| FreeQuad { pos, uv: [[0.0; 2]; 4], tex: 3, shade: 256, light: 255.0, glow: 0.0 }).to_vec()
+        };
+        let body = box_at(Vec3::new(6.0, 104.0, 3.0));
+        let (alone, with) = (shot(&above, &[], false, &|_| {}), shot(&above, &body, false, &|_| {}));
+        let shade = Vec3::new(6.0, 101.0, 3.0 - 3.0 * 0.75);
+        assert!(sum(light(&with, &above, shade)) * 10 < sum(light(&alone, &above, shade)) * 7, "no shadow");
+        assert_eq!(light(&with, &above, Vec3::new(3.0, 101.0, 4.0)), light(&alone, &above, Vec3::new(3.0, 101.0, 4.0)));
+        // It leaves no trace when it goes; the player's own body is not drawn.
+        let mut r = shot(&above, &body, false, &|_| {});
+        r.render(&above, &items, &[], &textures, &pool);
+        assert!(r.color == alone.color, "the shadow stayed");
+        let own = shot(&above, &[], false, &|v| v.unseen = box_at(Vec3::new(6.0, 104.0, 3.0)));
+        assert_eq!(light(&own, &above, shade), light(&with, &above, shade));
+
+        // Looking down at the pool: the tower is above the top of the image.
+        let down = Camera { pos: Vec3::new(8.0, 102.2, 11.5), yaw: 0.0, pitch: -0.55, fov_y: 0.8 };
+        let (without, mirrors) = (shot(&down, &[], false, &|_| {}), shot(&down, &[], true, &|_| {}));
+        assert!(without.project_point(&down, Vec3::new(8.0, 106.0, 23.0)).is_none_or(|p| p.1 < 0.0), "the tower is on the screen");
+        let pond = Vec3::new(8.0, 100.875, 17.2);
+        let (a, b) = (light(&without, &down, pond), light(&mirrors, &down, pond));
+        assert!(b[0] - b[2] > a[0] - a[2] + 25, "no warm reflection of the lamps: {a:?} -> {b:?}");
     }
 
     #[test]

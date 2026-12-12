@@ -22,6 +22,18 @@ pub struct Player {
     pub on_ground: bool,
     pub flying: bool,
     pub in_water: bool,
+    /// Limbs: see `animate`.
+    pub walk: f32,
+    pub swing: f32,
+}
+
+/// The limbs of a player who moved to `to` from `from` in `dt` seconds: the
+/// phase of the walk, and how much they swing (0..1).
+pub fn animate(walk: &mut f32, swing: &mut f32, from: Vec3, to: Vec3, dt: f32) {
+    let moved = Vec3::new(to.x - from.x, 0.0, to.z - from.z).length();
+    let speed = if dt > 0.0 { moved / dt } else { 0.0 };
+    *walk += moved * 2.8;
+    *swing += ((speed / 4.0).min(1.0) - *swing) * (dt * 12.0).min(1.0);
 }
 
 pub struct MoveInput {
@@ -38,7 +50,7 @@ impl MoveInput {
 
 impl Player {
     pub fn new(pos: Vec3) -> Player {
-        Player { pos, vel: Vec3::ZERO, on_ground: false, flying: false, in_water: false }
+        Player { pos, vel: Vec3::ZERO, on_ground: false, flying: false, in_water: false, walk: 0.0, swing: 0.0 }
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -61,6 +73,7 @@ impl Player {
     }
 
     pub fn update(&mut self, world: &World, input: &MoveInput, dt: f32) {
+        let before = self.pos;
         let mut wish = input.wish;
         wish.y = 0.0;
         let wish = wish.normalize();
@@ -99,5 +112,6 @@ impl Player {
             unbury(world, &mut self.pos, HALF_WIDTH, HEIGHT);
         }
         self.on_ground = move_box(world, &mut self.pos, &mut self.vel, HALF_WIDTH, HEIGHT, dt);
+        animate(&mut self.walk, &mut self.swing, before, self.pos, if self.flying { 0.0 } else { dt });
     }
 }

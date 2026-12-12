@@ -8,6 +8,7 @@ compile_error!("kbx_platform implements Windows (Win32) and Linux (X11).");
 
 mod code;
 mod library;
+pub mod sandbox;
 #[cfg(windows)]
 mod win32;
 #[cfg(target_os = "linux")]

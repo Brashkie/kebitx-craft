@@ -253,6 +253,7 @@ pub mod vlight {
 pub mod blit {
     unsafe extern "C" {
         fn kbx_asm_scale_row(dst: *mut u32, n: usize, src: *const u32, src_w: usize, step: u32);
+        fn kbx_asm_pack_row(dst: *mut u8, src: *const u32, n: usize, p: *const Pack);
     }
 
     /// `dst[i] = src[(i * step) >> 16]` with `step = src.len() * 65536 /
@@ -273,6 +274,41 @@ pub mod blit {
         }
     }
 
+    /// How a screen stores its pixels (layout shared with `asm/pack.S`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Pack {
+        /// Each channel goes right, then left, then under its mask.
+        pub right: [u32; 3],
+        pub left: [u32; 3],
+        pub mask: [u32; 3],
+        /// Added to every 8 pixels (saturating, by channel).
+        pub dither: [u32; 8],
+        /// Of a pixel, 1 to 4, lowest first.
+        pub bytes: u32,
+    }
+
+    /// A row of 0x00RRGGBB pixels as `p` says.
+    pub fn pack_row(dst: &mut [u8], src: &[u32], p: &Pack) {
+        assert!((1..=4).contains(&p.bytes) && dst.len() >= src.len() * p.bytes as usize);
+        assert!(p.right.iter().chain(&p.left).all(|&s| s < 32));
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is present and the lengths are checked.
+            unsafe { kbx_asm_pack_row(dst.as_mut_ptr(), src.as_ptr(), src.len(), p) }
+        } else {
+            pack_row_scalar(dst, src, p);
+        }
+    }
+
+    fn pack_row_scalar(dst: &mut [u8], src: &[u32], p: &Pack) {
+        for (i, (d, &s)) in dst.chunks_exact_mut(p.bytes as usize).zip(src).enumerate() {
+            let (a, b) = (s.to_le_bytes(), p.dither[i % 8].to_le_bytes());
+            let v = u32::from_le_bytes(std::array::from_fn(|k| a[k].saturating_add(b[k])));
+            let out = (0..3).fold(0, |o, c| o | v >> p.right[c] << p.left[c] & p.mask[c]);
+            d.copy_from_slice(&out.to_le_bytes()[..p.bytes as usize]);
+        }
+    }
+
     fn scale_row_scalar(dst: &mut [u32], src: &[u32], step: u32) {
         for (i, d) in dst.iter_mut().enumerate() {
             *d = src[((i as u64 * step as u64) >> 16) as usize];
@@ -282,6 +318,26 @@ pub mod blit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn assembly_packing_matches_scalar() {
+            let src: Vec<u32> = (0..300u32).map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+            let dither = |k: u32| std::array::from_fn(|i| (i as u32 * 5 % 8) * k);
+            let formats = [
+                Pack { right: [8, 5, 3], left: [0; 3], mask: [0xF800, 0x7E0, 0x1F], dither: dither(0x01_0001), bytes: 2 },
+                Pack { right: [16, 8, 0], left: [22, 12, 2], mask: [0x3FC0_0000, 0xF_F000, 0x3FC], dither: [0; 8], bytes: 4 },
+                Pack { right: [0; 3], left: [0; 3], mask: [0xFF_0000, 0xFF00, 0xFF], dither: [0; 8], bytes: 3 },
+                Pack { right: [16, 11, 6], left: [0; 3], mask: [0xE0, 0x1C, 3], dither: dither(0x03_0303), bytes: 1 },
+            ];
+            for p in &formats {
+                for n in [0, 1, 7, 8, 9, 15, 16, 17, 33, 300] {
+                    let (mut a, mut b) = (vec![7u8; n * p.bytes as usize + 5], vec![7u8; n * p.bytes as usize + 5]);
+                    pack_row(&mut a, &src[..n], p);
+                    pack_row_scalar(&mut b, &src[..n], p);
+                    assert!(a == b, "{n} pixels of {} bytes", p.bytes);
+                }
+            }
+        }
 
         #[test]
         fn assembly_scaling_matches_scalar() {
@@ -319,6 +375,8 @@ pub mod geom {
         pub mip_scale: f32,
         pub origin: [f32; 3],
         pub scale: f32,
+        /// Nothing below this height is drawn (the mirror image of water).
+        pub clip: f32,
         /// By block id: 1 water, 2 shines (its triangles get `GLOW`).
         pub kind: &'static [u8; 256],
         pub face_shade: [u16; 6],
@@ -573,12 +631,33 @@ pub mod walk {
 pub mod vivid {
     /// A light that moves: position relative to the camera.
     #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    #[derive(Clone, Copy, Debug)]
     pub struct Light {
         pub pos: [f32; 3],
         pub radius: f32,
         pub color: [f32; 3],
-        pub pad: f32,
+        /// Corner of its cube of cells, and where its light arrives there
+        /// (see `lightvol`), or null: everywhere.
+        pub corner: [f32; 3],
+        pub cells: *const u16,
+    }
+
+    /// The world seen from under the water, for what it mirrors.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Mirror {
+        /// Camera of the mirror image.
+        pub r: [f32; 3],
+        pub u: [f32; 3],
+        pub f: [f32; 3],
+        pub fpx: f32,
+        pub cx: f32,
+        pub cy: f32,
+        /// Height of the water, relative to the real camera.
+        pub plane: f32,
+        pub width: i32,
+        pub height: i32,
+        pub color: *const u32,
     }
 
     /// The frame, as the lighting kernels read it (see `c/vivid.c`).
@@ -621,8 +700,12 @@ pub mod vivid {
         pub height: u32,
         /// First row with terrain, per 8 columns (water only).
         pub top: *const f32,
+        /// Null if there is none (water only).
+        pub mirror: *const Mirror,
     }
     // SAFETY: the kernels only read through these pointers.
+    unsafe impl Send for Light {}
+    unsafe impl Sync for Light {}
     unsafe impl Sync for Frame {}
 
     unsafe extern "C" {
@@ -640,7 +723,7 @@ pub mod vivid {
             stride: u32,
             y: u32,
             bloom: *mut f32,
-        );
+        ) -> i32;
         fn kbx_vivid_glow_row(color: *mut u32, w: usize, glow: *const f32);
         #[allow(clippy::too_many_arguments)]
         fn kbx_vivid_shafts_row(open: *const f32, out: *mut f32, w: i32, h: i32, y: i32, sx: f32, sy: f32, strength: f32, glow: *const f32);
@@ -668,13 +751,14 @@ pub mod vivid {
         pub stride: u32,
     }
 
-    /// Draws the water of row `y` over the lit image.
+    /// Draws the water of row `y` over the lit image. Returns how many
+    /// groups of 8 pixels have the surface of some water.
     ///
     /// # Safety
     /// As `row`; `all` must hold `c.height` rows of `stride` pixels, and no
     /// one may be writing its pixels without water.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn water_row(c: &Frame, color: *mut u32, depth: &[f32], water: &[f32], wmat: &[u32], all: Image, y: u32, bloom: &mut [f32]) {
+    pub unsafe fn water_row(c: &Frame, color: *mut u32, depth: &[f32], water: &[f32], wmat: &[u32], all: Image, y: u32, bloom: &mut [f32]) -> i32 {
         let w = c.width as usize;
         assert!(w % 8 == 0 && depth.len() >= w && water.len() >= w && wmat.len() >= w && bloom.len() >= w / 8 * 3);
         unsafe {
@@ -702,4 +786,310 @@ pub mod vivid {
         unsafe { kbx_vivid_glow_row(color.as_mut_ptr(), color.len(), glow.as_ptr()) }
     }
 
+}
+
+/// Where the light of a moving lamp arrives: not behind walls.
+pub mod lightvol {
+    /// Cells along a side of the cube; the light is in cell `CENTRE`^3.
+    pub const SIDE: usize = 32;
+    pub const CENTRE: usize = 15;
+    pub const CELLS: usize = SIDE * SIDE * SIDE;
+
+    unsafe extern "C" {
+        fn kbx_asm_light_sweep(vis: *mut u8, air: *const u8, frac: *const f32, reach: i32);
+        fn kbx_asm_light_merge(out: *mut u16, y: *const u8, z: *const u8, x: *const u8, air: *const u8);
+    }
+
+    /// The cells around a light that let it through (255) or not (0), in the
+    /// three orders the sweep wants: slabs of y (rows z), of z (rows y) and
+    /// of x (rows y, then z along them).
+    pub struct Cells {
+        air: Box<[[u8; CELLS]; 3]>,
+        vis: Box<[[u8; CELLS]; 3]>,
+    }
+
+    impl Default for Cells {
+        fn default() -> Cells {
+            Cells { air: Box::new([[0; CELLS]; 3]), vis: Box::new([[0; CELLS]; 3]) }
+        }
+    }
+
+    impl Cells {
+        /// Sets every cell: `row(y, z, out)` writes the 32 cells along x.
+        pub fn fill(&mut self, mut row: impl FnMut(usize, usize, &mut [u8])) {
+            for y in 0..SIDE {
+                for z in 0..SIDE {
+                    let at = (y * SIDE + z) * SIDE;
+                    row(y, z, &mut self.air[0][at..at + SIDE]);
+                    let line: [u8; SIDE] = self.air[0][at..at + SIDE].try_into().unwrap();
+                    self.air[1][(z * SIDE + y) * SIDE..][..SIDE].copy_from_slice(&line);
+                    for (x, &a) in line.iter().enumerate() {
+                        self.air[2][(x * SIDE + y) * SIDE + z] = a;
+                    }
+                }
+            }
+        }
+
+        /// For every cell (x fastest, then z, then y) how much light gets
+        /// there in the low byte, and in the high one whether it is open.
+        /// The light is at `frac` (x, y, z) inside its cell.
+        ///
+        /// # Safety
+        /// AVX2.
+        pub unsafe fn light(&mut self, frac: [f32; 3], reach: i32, out: &mut [u16]) {
+            assert!(out.len() == CELLS && (1..=16).contains(&reach));
+            let [x, y, z] = frac.map(|f| f.clamp(0.0, 0.999));
+            for (k, f) in [[y, z, x], [z, y, x], [x, y, z]].iter().enumerate() {
+                self.vis[k].fill(0);
+                // SAFETY: both arrays have 32^3 cells; AVX2 by contract.
+                unsafe { kbx_asm_light_sweep(self.vis[k].as_mut_ptr(), self.air[k].as_ptr(), f.as_ptr(), reach) };
+            }
+            // The cell of the light itself belongs to no sweep.
+            self.vis[0][(CENTRE * SIDE + CENTRE) * SIDE + CENTRE] = 255;
+            unsafe { kbx_asm_light_merge(out.as_mut_ptr(), self.vis[0].as_ptr(), self.vis[1].as_ptr(), self.vis[2].as_ptr(), self.air[0].as_ptr()) }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The formula, cell by cell: a blend of the four cells the ray to
+        /// the light crosses one slab before.
+        fn by_hand(air: &dyn Fn([i32; 3]) -> bool, frac: [f32; 3], reach: i32) -> Vec<u16> {
+            let c0 = CENTRE as i32;
+            let mut vis = vec![0u32; CELLS];
+            let at = |p: [i32; 3]| ((p[1] * 32 + p[2]) * 32 + p[0]) as usize;
+            for axis in [0usize, 2, 1] {
+                // x first and y last: on ties y wins, then z.
+                let (b, c) = match axis { 1 => (2, 0), 2 => (1, 0), _ => (1, 2) };
+                let mut mine = vec![0u32; CELLS];
+                for i in 0..CELLS as i32 {
+                    let p = [i % 32, i / 1024, i / 32 % 32];
+                    if p[axis] == c0 && air(p) { mine[at(p)] = 255; }
+                }
+                // The slab of the light counts as lit: rays start there.
+                mine[at([c0; 3])] = 255;
+                for dir in [1i32, -1] {
+                    for s in 1..=reach.min(if dir > 0 { 16 } else { 15 }) {
+                        let inv = 256.0 / (s as f32 + if dir > 0 { 0.5 - frac[axis] } else { frac[axis] - 0.5 });
+                        let side = |j: i32, a: usize| {
+                            let far = if frac[a] < 0.5 { 15 } else { 16 };
+                            let w = (((j - 15) as f32 + 0.5 - frac[a]).abs() * inv).min(256.0) as u32;
+                            (if j >= far { j - 1 } else { j + 1 }, w)
+                        };
+                        for i in 0..1024 {
+                            let mut p = [0; 3];
+                            (p[axis], p[b], p[c]) = (c0 + dir * s, i / 32, i % 32);
+                            let ((nb, wb), (nc, wc)) = (side(p[b], b), side(p[c], c));
+                            let old = |jb: i32, jc: i32| {
+                                let mut q = p;
+                                (q[axis], q[b], q[c]) = (p[axis] - dir, jb, jc);
+                                mine[at(q)]
+                            };
+                            let row = |jb: i32| (old(jb, p[c]) * (256 - wc) + old(jb, nc) * wc + 128) >> 8;
+                            let v = (row(p[b]) * (256 - wb) + row(nb) * wb + 128) >> 8;
+                            mine[at(p)] = if air(p) { v } else { 0 };
+                        }
+                    }
+                }
+                for i in 0..CELLS as i32 {
+                    let p = [i % 32, i / 1024, i / 32 % 32];
+                    let d = p.map(|v| (v - c0).abs());
+                    if d[axis] >= d[b].max(d[c]) { vis[at(p)] = if d[axis] == 0 { 255 } else { mine[at(p)] }; }
+                }
+            }
+            (0..CELLS as i32).map(|i| vis[i as usize] as u16 | if air([i % 32, i / 1024, i / 32 % 32]) { 0xFF00 } else { 0 }).collect()
+        }
+
+        #[test]
+        fn light_follows_the_formula_and_stops_at_walls() {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                return;
+            }
+            let mut cells = Cells::default();
+            let mut out = vec![0u16; CELLS];
+            // A wall at x = 20 with a hole, and some scattered blocks.
+            let walls: [&dyn Fn([i32; 3]) -> bool; 2] = [
+                &|[x, y, z]| x != 20 || ((13..17).contains(&y) && (14..18).contains(&z)),
+                &|[x, y, z]| (x * 7 + y * 13 + z * 5) % 11 != 0,
+            ];
+            for (air, frac, reach) in [(walls[0], [0.3, 0.7, 0.2], 16), (walls[1], [0.5, 0.0, 0.99], 16), (walls[0], [0.0, 0.5, 0.5], 9)] {
+                cells.fill(|y, z, row| row.iter_mut().enumerate().for_each(|(x, c)| *c = if air([x as i32, y as i32, z as i32]) { 255 } else { 0 }));
+                // SAFETY: AVX2 was checked.
+                unsafe { cells.light(frac, reach, &mut out) };
+                let want = by_hand(air, frac, reach);
+                let wrong = out.iter().zip(&want).position(|(a, b)| a != b);
+                assert!(wrong.is_none(), "cell {wrong:?}");
+                if frac[0] == 0.3 {
+                    let at = |x: usize, y: usize, z: usize| out[(y * 32 + z) * 32 + x] & 255;
+                    assert!(at(19, 25, 15) == 255 && at(25, 15, 16) == 255, "in the room, through the hole");
+                    assert!(at(22, 25, 15) == 0 && at(24, 15, 25) == 0, "behind the wall");
+                }
+            }
+        }
+    }
+}
+
+/// Rain and snow (C, `c/fall.c`).
+pub mod fall {
+    /// Cells along a side of `top`; drops are drawn inside them only.
+    pub const GRID: usize = 32;
+
+    /// One kind of drop, as the kernel reads it. Positions are relative to
+    /// the camera.
+    #[repr(C)]
+    #[derive(Clone)]
+    pub struct Fall {
+        pub r: [f32; 3],
+        pub u: [f32; 3],
+        pub f: [f32; 3],
+        pub fpx: f32,
+        pub cx: f32,
+        pub cy: f32,
+        /// Where the pattern is (in boxes), the size of the box, and the way
+        /// from one end of a streak to the other.
+        pub shift: [f32; 3],
+        pub size: [f32; 3],
+        pub step: [f32; 3],
+        /// Sideways swing (blocks) and its phase (turns).
+        pub sway: f32,
+        pub phase: f32,
+        /// Width of a drop, in blocks.
+        pub width: f32,
+        /// Corner of the `GRID * GRID` heights.
+        pub org: [f32; 2],
+        pub w: i32,
+        pub h: i32,
+        /// Rows of the image to draw: `y0..y1`.
+        pub y0: i32,
+        pub y1: i32,
+        pub color: u32,
+        /// 0 to 256.
+        pub alpha: f32,
+        /// Filled in by `draw`.
+        pub top: *const f32,
+    }
+    // SAFETY: `top` is only followed inside `draw`, which sets it.
+    unsafe impl Sync for Fall {}
+
+    impl Default for Fall {
+        fn default() -> Fall {
+            Fall {
+                r: [0.0; 3],
+                u: [0.0; 3],
+                f: [0.0; 3],
+                fpx: 1.0,
+                cx: 0.0,
+                cy: 0.0,
+                shift: [0.0; 3],
+                size: [1.0; 3],
+                step: [0.0; 3],
+                sway: 0.0,
+                phase: 0.0,
+                width: 0.0,
+                org: [0.0; 2],
+                w: 1,
+                h: 1,
+                y0: 0,
+                y1: 1,
+                color: 0,
+                alpha: 0.0,
+                top: std::ptr::null(),
+            }
+        }
+    }
+
+    unsafe extern "C" {
+        fn kbx_fall_avx2(q: *const Fall, color: *mut u32, depth: *const f32, seed: *const f32, n: i32);
+        fn kbx_fall_sse41(q: *const Fall, color: *mut u32, depth: *const f32, seed: *const f32, n: i32);
+    }
+
+    /// Draws the drops of `seed` (three runs of numbers in 0..1: x, y, z)
+    /// over rows `y0..y1` of an image with its depths (1 / distance, 0 =
+    /// sky).
+    ///
+    /// # Safety
+    /// `color` and `depth` hold `w * h` values, and nobody else touches those
+    /// rows of `color` or writes those of `depth`.
+    pub unsafe fn draw(q: &Fall, top: &[f32], color: *mut u32, depth: *const f32, seed: &[f32]) {
+        let n = seed.len() / 3 / 8 * 8;
+        assert!(top.len() >= GRID * GRID && q.w > 0 && q.h > 0 && seed.len() == 3 * n);
+        assert!(0 <= q.y0 && q.y0 <= q.y1 && q.y1 <= q.h);
+        assert!((0.0..=256.0).contains(&q.alpha) && q.w < 32_000);
+        let q = Fall { top: top.as_ptr(), ..q.clone() };
+        // SAFETY: sizes checked; pixels are clipped to the image and columns
+        // to the grid; the CPU has what each version needs.
+        unsafe {
+            let f = if std::arch::is_x86_feature_detected!("avx2") {
+                kbx_fall_avx2
+            } else if std::arch::is_x86_feature_detected!("sse4.1") {
+                kbx_fall_sse41
+            } else {
+                return;
+            };
+            f(&q, color, depth, seed.as_ptr(), n as i32);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn drops_fall_in_front_of_what_is_far_and_not_under_roofs() {
+            let (w, h) = (320usize, 200usize);
+            let mut r = 7u32;
+            let seed: Vec<f32> = (0..3 * 2048).map(|_| { r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (r >> 8) as f32 / 16_777_216.0 }).collect();
+            let q = Fall {
+                r: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0], f: [0.0, 0.0, 1.0], fpx: 160.0, cx: 160.0, cy: 100.0,
+                shift: [0.1, 0.2, 0.3], size: [30.0, 20.0, 30.0], step: [0.05, -0.8, 0.0], sway: 0.0, phase: 0.0, width: 0.02,
+                org: [-16.0, -16.0], w: w as i32, h: h as i32, y0: 0, y1: h as i32, color: 0xFF_FFFF, alpha: 200.0, top: std::ptr::null(),
+            };
+            let count = |q: &Fall, roof: f32, near: f32| {
+                let (mut img, mut parts) = (vec![0u32; w * h], vec![0u32; w * h]);
+                let depth = vec![near; w * h];
+                // SAFETY: both have the size of the image.
+                unsafe {
+                    draw(q, &[roof; GRID * GRID], img.as_mut_ptr(), depth.as_ptr(), &seed);
+                    for y0 in (0..h as i32).step_by(37) {
+                        let part = Fall { y0, y1: (y0 + 37).min(h as i32), ..q.clone() };
+                        draw(&part, &[roof; GRID * GRID], parts.as_mut_ptr(), depth.as_ptr(), &seed);
+                    }
+                }
+                assert!(img == parts, "in parts it is the same");
+                img.iter().filter(|&&p| p != 0).count()
+            };
+            let open = count(&q, -100.0, 0.0);
+            assert!(open > 1000, "{open}");
+            assert_eq!(count(&q, 100.0, 0.0), 0, "under a roof");
+            assert_eq!(count(&q, -100.0, 10.0), 0, "behind a wall at the nose");
+            let wall = count(&q, -100.0, 0.2);
+            assert!(wall > 0 && wall < open, "only the drops before a wall at 5 blocks: {wall}");
+            // Wild values stay inside the image.
+            for k in 0..200 {
+                let s = k as f32 * 0.37;
+                let (a, b) = (s.sin(), s.cos());
+                let wild = Fall { r: [b, 0.0, -a], f: [a * b, a, b * b], u: [0.0, b, a], fpx: 10.0 + s * 900.0, shift: [s * 1e3, -s, s], step: [a * 3.0, -2.0, b], sway: s, width: 1.0, ..q.clone() };
+                count(&wild, -100.0, 0.0);
+            }
+        }
+    }
+}
+
+/// Giving up permissions before running code of others (C, `c/confine.c`).
+#[cfg(target_os = "linux")]
+pub mod confine {
+    unsafe extern "C" {
+        fn kbx_confine() -> i32;
+    }
+
+    /// For the whole process and for good; the error is an `errno`.
+    pub fn confine() -> Result<(), i32> {
+        // SAFETY: no arguments; it only changes what the kernel allows us.
+        match unsafe { kbx_confine() } {
+            0 => Ok(()),
+            e => Err(e),
+        }
+    }
 }

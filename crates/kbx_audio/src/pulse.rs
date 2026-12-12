@@ -1,6 +1,6 @@
 //! Linux audio output: the PulseAudio native protocol spoken directly over
-//! the server's Unix socket (PipeWire offers the same one). No libpulse, no
-//! ALSA library. If there is no server the game runs silent.
+//! the server's Unix socket (PipeWire offers the same one). No libpulse.
+//! Without a server, `alsa` plays.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -8,8 +8,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::pulseproto::{self as proto, Message};
-
-pub const BACKEND: &str = "PulseAudio / PipeWire";
 
 /// An open stereo 16-bit output refilled in blocks of `len` frames.
 pub struct Device {

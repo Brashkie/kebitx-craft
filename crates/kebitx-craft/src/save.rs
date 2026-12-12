@@ -19,16 +19,43 @@ pub fn save_palette(dir: &Path, p: &Palette) {
     if p.is_empty() {
         return;
     }
-    let write = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(PALETTE), format!("# Blocks of add-ons in this world: never change these ids by hand\n{}", p.to_text())));
+    let write = replace(&dir.join(PALETTE), &format!("# Blocks of add-ons in this world: never change these ids by hand\n{}", p.to_text()));
     if let Err(e) = write {
         eprintln!("error: cannot save {PALETTE}: {e}");
     }
+}
+
+/// The variables of the add-ons (see `Mods::variables`).
+pub const VARIABLES: &str = "addons.txt";
+
+pub fn load_variables(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join(VARIABLES)).unwrap_or_default()
+}
+
+/// Writes a whole file or leaves the one there was.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, path)
+}
+
+pub fn save_variables(dir: &Path, text: &str) -> std::io::Result<()> {
+    // Nothing to keep, and nothing to take back.
+    if text.is_empty() && !dir.join(VARIABLES).exists() {
+        return Ok(());
+    }
+    replace(&dir.join(VARIABLES), &format!("# Variables of add-ons in this world: file, name, value\n{text}"))
 }
 
 #[derive(Clone)]
 pub struct Level {
     pub seed: u32,
     pub time: f32,
+    /// `Weather::to_text`.
+    pub weather: String,
     pub pos: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
@@ -39,7 +66,7 @@ pub struct Level {
 impl Level {
     pub fn to_text(&self) -> String {
         let mut s = String::from("# Kebitx level\nversion=1\n");
-        s += &format!("seed={}\ntime={}\n", self.seed, self.time);
+        s += &format!("seed={}\ntime={}\nweather={}\n", self.seed, self.time, self.weather);
         s += &format!("pos={},{},{}\nlook={},{}\n", self.pos[0], self.pos[1], self.pos[2], self.yaw, self.pitch);
         s += &format!("flying={}\ncreative={}\nselected={}\n", self.flying as u8, self.inventory.creative as u8, self.inventory.selected);
         for (i, st) in self.inventory.slots.iter().enumerate() {
@@ -54,6 +81,7 @@ impl Level {
         let mut lv = Level {
             seed: 0,
             time: 0.18,
+            weather: String::new(),
             pos: [8.5, 80.0, 8.5],
             yaw: 0.0,
             pitch: 0.0,
@@ -70,6 +98,7 @@ impl Level {
                     lv.seed = v.trim().parse().ok()?;
                     has_seed = true;
                 }
+                "weather" => lv.weather = v.trim().to_string(),
                 "time" => lv.time = v.trim().parse().ok()?,
                 "pos" => {
                     let f = floats(v)?;
@@ -100,10 +129,7 @@ impl Level {
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join("level.tmp");
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(tmp, dir.join(FILE))
+        replace(&dir.join(FILE), &self.to_text())
     }
 }
 
@@ -118,9 +144,9 @@ mod tests {
         inv.add(DIRT, 70);
         inv.add(BRICK, 3);
         inv.selected = 4;
-        let lv = Level { seed: 99, time: 0.6, pos: [1.5, 70.0, -3.25], yaw: 1.0, pitch: -0.5, flying: true, inventory: inv };
+        let lv = Level { seed: 99, time: 0.6, weather: "1,42".into(), pos: [1.5, 70.0, -3.25], yaw: 1.0, pitch: -0.5, flying: true, inventory: inv };
         let back = Level::from_text(&lv.to_text()).unwrap();
-        assert_eq!(back.seed, 99);
+        assert_eq!((back.seed, back.weather.as_str()), (99, "1,42"));
         assert_eq!(back.pos, [1.5, 70.0, -3.25]);
         assert!(back.flying);
         assert_eq!(back.inventory.selected, 4);

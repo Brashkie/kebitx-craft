@@ -18,6 +18,7 @@ typedef struct {
     float pos[3], r[3], u[3], f[3];
     float fpx, cx, cy, tan_x, tan_y, w, h, mip_scale;
     float origin[3], scale;
+    float clip; /* nothing below this height */
     /* Per block: 1 water, 2 shines (drawn with its own colours). */
     const uint8_t *kind;
     uint16_t face_shade[6];
@@ -37,6 +38,7 @@ size_t kbx_geom(const Ctx *c, const Quad *quads, size_t n, Tri *op, size_t *opn,
         const Quad *q = &quads[qi];
         unsigned axis = q->face / 2;
         float plane = c->origin[axis] + (float)q->p[axis] * c->scale;
+        if (q->face == 2) plane -= (float)(q->flags >> 1 & 7) * 0.125f; /* the surface of water */
         float d = c->pos[axis] - plane;
         if ((q->face & 1) ? d >= 0.0f : d <= 0.0f) continue;
         unsigned ua = (axis + 1) % 3, va = (axis + 2) % 3;
@@ -53,6 +55,17 @@ size_t kbx_geom(const Ctx *c, const Quad *quads, size_t n, Tri *op, size_t *opn,
         p[axis] = S4(plane);
         p[ua] = S4(c->origin[ua]) + (S4((float)q->p[ua]) + du) * S4(c->scale);
         p[va] = S4(c->origin[va]) + (S4((float)q->p[va]) + dv) * S4(c->scale);
+        if (q->flags > 1 && axis != 1) { /* sides of water: lower top, raised bottom */
+            F4 low = S4((float)(q->flags >> 4 & 7) * 0.125f), high = S4((float)(q->flags >> 1 & 7) * -0.125f);
+            I4 up = (axis == 0 ? du : dv) > S4(0.0f);
+            p[1] += (F4)((up & (I4)high) | (~up & (I4)low));
+        }
+        I4 over = p[1] > S4(c->clip);
+        int above = mask(over);
+        if (above != 15) {
+            if (!above) continue;
+            p[1] = (F4)((over & (I4)p[1]) | (~over & (I4)S4(c->clip)));
+        }
         F4 dx = p[0] - S4(c->pos[0]), dy = p[1] - S4(c->pos[1]), dz = p[2] - S4(c->pos[2]);
         F4 x = dx * S4(c->r[0]) + dy * S4(c->r[1]) + dz * S4(c->r[2]);
         F4 y = dx * S4(c->u[0]) + dy * S4(c->u[1]) + dz * S4(c->u[2]);

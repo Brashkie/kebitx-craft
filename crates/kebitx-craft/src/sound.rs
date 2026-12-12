@@ -37,7 +37,7 @@ impl Sfx {
     }
 
     pub fn describe(&self) -> String {
-        if self.audio.is_some() { format!("{} 44.1 kHz stereo, synthesised", kbx_audio::BACKEND) } else { "off (muted, or no audio device)".into() }
+        self.audio.as_ref().map_or("off (muted, or no audio device)".into(), |a| format!("{} 44.1 kHz stereo, synthesised", a.backend))
     }
 
     pub fn play(&self, s: Sound, gain: f32) {

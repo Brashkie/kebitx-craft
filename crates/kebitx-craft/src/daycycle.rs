@@ -41,7 +41,15 @@ fn to_light(c: [f32; 3]) -> [u32; 3] {
     c.map(|v| v.clamp(0.0, 256.0) as u32)
 }
 
-pub fn sky_at(time: f32) -> Sky {
+/// `c` with part of its colour gone, and darker: light through clouds.
+fn dull(c: u32, rain: f32) -> u32 {
+    let grey = ((c >> 16 & 255) * 77 + (c >> 8 & 255) * 150 + (c & 255) * 29) >> 8;
+    let grey = (grey * 13 / 16) << 16 | (grey * 14 / 16) << 8 | grey * 15 / 16;
+    lerp_rgb(c, lerp_rgb(grey, 0, 0.22), rain * 0.85)
+}
+
+/// The sky at a time of day, `rain` (0..1) of it covered.
+pub fn sky_at(time: f32, rain: f32) -> Sky {
     let angle = time.rem_euclid(1.0) * std::f32::consts::TAU;
     // The sun crosses the sky from east (+X) to west, tilted towards +Z.
     let sun_dir = Vec3::new(angle.cos(), angle.sin(), 0.3).normalize();
@@ -60,7 +68,10 @@ pub fn sky_at(time: f32) -> Sky {
     let sky_dusk = [80.0, 62.0, 96.0];
     let sky_night = [14.0, 20.0, 40.0];
     let sun = mix3(moon, mix3(sun_noon, sun_dusk, glow), day);
-    let skyl = mix3(sky_night, mix3(sky_noon, sky_dusk, glow), day);
+    let white = (sun[0] + sun[1] + sun[2]) / 3.0;
+    let sun = mix3(sun, [white * 0.36, white * 0.38, white * 0.41], rain);
+    // What the clouds keep from the sun they scatter, without colour.
+    let skyl = mix3(mix3(sky_night, mix3(sky_noon, sky_dusk, glow), day), mix3([14.0, 17.0, 24.0], [84.0, 90.0, 102.0], day), rain);
     let light = LightColors { sun: to_light(sun), sky: to_light(skyl), lamp: [256, 168, 86] };
 
     let zenith = lerp_rgb(0x03050C, 0x3E7CD0, day);
@@ -71,6 +82,7 @@ pub fn sky_at(time: f32) -> Sky {
     let mut cloud = lerp_rgb(0x2A3040, 0xF6F8FC, day);
     cloud = lerp_rgb(cloud, 0xF8A878, glow * 0.8);
     let cloud_opacity = 0.55 + 0.35 * day;
+    let (zenith, horizon, cloud) = (lerp_rgb(dull(zenith, rain), dull(horizon, rain), rain * 0.5), dull(horizon, rain), dull(cloud, rain));
 
     // Faces turned towards the light source (sun by day, moon by night)
     // are brighter; the shading turns with the sun over the day.
@@ -87,7 +99,7 @@ pub fn sky_at(time: f32) -> Sky {
         let lambert = n.dot(l).max(0.0);
         // Top faces keep most of the skylight even with a low sun.
         let sky = if n.y > 0.5 { 0.25 } else { 0.0 };
-        (150.0 + 106.0 * (lambert + sky).min(1.0)) as u16
+        (150.0 + 106.0 * (lambert + sky).min(1.0) * (1.0 - 0.4 * rain)) as u16
     });
 
     Sky { light, zenith, horizon, cloud, cloud_opacity, sun_dir, sun_height: h, face_shade }
@@ -95,8 +107,8 @@ pub fn sky_at(time: f32) -> Sky {
 
 /// The same sky for vivid mode: linear colours, with a much wider range
 /// between sun and shadow (the tone curve brings it to the screen).
-pub fn ambience_at(time: f32) -> Ambience {
-    let sky = sky_at(time);
+pub fn ambience_at(time: f32, rain: f32) -> Ambience {
+    let sky = sky_at(time, rain);
     let h = sky.sun_height;
     let day = smoothstep(-0.18, 0.25, h);
     let glow = (1.0 - (h - 0.03).abs() / 0.3).clamp(0.0, 1.0);
@@ -109,7 +121,9 @@ pub fn ambience_at(time: f32) -> Ambience {
         let k = smoothstep(0.0, 0.2, -h);
         (-sky.sun_dir, [0.24, 0.33, 0.56].map(|v| v * k))
     };
+    let sun = sun.map(|v| v * (1.0 - 0.94 * rain));
     let skyl = mix3([0.055, 0.085, 0.170], mix3([0.24, 0.36, 0.62], [0.27, 0.21, 0.36], glow), day);
+    let skyl = mix3(skyl, mix3([0.05, 0.06, 0.085], [0.40, 0.44, 0.52], day), rain);
     let ground = std::array::from_fn(|k| skyl[k] * 0.35 + sun[k] * [0.045, 0.045, 0.03][k]);
     let linear = |c: u32, k: f32| -> [f32; 3] {
         std::array::from_fn(|i| {
@@ -125,8 +139,8 @@ pub fn ambience_at(time: f32) -> Ambience {
         lamp: [2.4, 1.25, 0.5],
         horizon: linear(sky.horizon, 0.62),
         zenith: linear(sky.zenith, 0.62),
-        glow: if h > 0.0 { mix3([0.55, 0.46, 0.32], [1.5, 0.55, 0.14], glow).map(|v| v * smoothstep(-0.02, 0.1, h)) } else { [0.05, 0.07, 0.12] },
-        shafts: 0.30 * smoothstep(0.0, 0.1, h) * (1.0 - 0.6 * smoothstep(0.35, 0.8, h)),
+        glow: if h > 0.0 { mix3([0.55, 0.46, 0.32], [1.5, 0.55, 0.14], glow).map(|v| v * smoothstep(-0.02, 0.1, h)) } else { [0.05, 0.07, 0.12] }.map(|v| v * (1.0 - rain)),
+        shafts: 0.30 * smoothstep(0.0, 0.1, h) * (1.0 - 0.6 * smoothstep(0.35, 0.8, h)) * (1.0 - rain),
         exposure: 1.0,
     }
 }

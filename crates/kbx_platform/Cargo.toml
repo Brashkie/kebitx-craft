@@ -10,3 +10,7 @@ repository.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kbx_native = { path = "../kbx_native" }
+
+# The X11 protocol code is tested on every system.
+[dev-dependencies]
+kbx_native = { path = "../kbx_native" }

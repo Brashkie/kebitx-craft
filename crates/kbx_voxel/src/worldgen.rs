@@ -84,6 +84,13 @@ impl WorldGen {
         }
     }
 
+    /// Biome of every cell of a column, x fastest.
+    pub fn biomes(&self, cx: i32, cz: i32) -> [Biome; CHUNK_W * CHUNK_W] {
+        let (mut heights, mut biomes) = ([0; CHUNK_W * CHUNK_W], [Biome::Plains; CHUNK_W * CHUNK_W]);
+        self.climate(cx, cz, &mut heights, &mut biomes);
+        biomes
+    }
+
     /// Cave carving for one (x, z) line, y in `4..=cave_top`: "spaghetti"
     /// tunnels where two 3D noise fields are both near zero, plus deep
     /// caverns that widen with depth. Computed entirely by the Zig SIMD

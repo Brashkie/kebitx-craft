@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-compite-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.10.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.11.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -55,7 +55,7 @@ Desde la v0.9, Kebitx Craft tiene un estilo visual propio, pensado para no parec
 
 - **Luz de color:** el sol es cálido, las sombras toman el azul del cielo y las lámparas dan una luz ámbar. Al atardecer todo vira a naranja; de noche, a azul luna.
 - **Sombreado por dirección del sol:** las caras se iluminan según dónde está el sol en cada momento, no con un sombreado fijo por eje.
-- **Agua translúcida:** se dibuja en una segunda pasada con mezcla alfa, sin escribir profundidad, así que se ve el fondo y lo que hay detrás.
+- **Agua translúcida**, con la superficie a la altura de su nivel: se dibuja en una segunda pasada con mezcla alfa, sin escribir profundidad, así que se ve el fondo y lo que hay detrás.
 - **Nubes pintadas:** una capa de nubes suaves a 118 bloques de altura que se mueve con el viento y toma el color del cielo: blancas a mediodía y rosadas al atardecer.
 - **Gradación de color y viñeta:** curva de tono con luces cálidas y sombras frías, como en un etalonaje de cine (tecla **G** para compararlo).
 - **Texturas rediseñadas:** piedra en capas, pradera con flores, arena con ondas, agua con cáusticas, ladrillo de terracota, lámparas de cristal ámbar. Todas generadas por código y repetibles sin costuras.
@@ -78,7 +78,9 @@ Iluminación moderna, **opcional y todavía sin GPU**. Se activa en el menú (**
 </tr>
 </table>
 
-- **Sombras** del sol y de la luna que giran con la hora, con bordes suaves.
+- **Sombras** del sol y de la luna que giran con la hora, con bordes suaves. También las proyectan las criaturas, los jugadores (tú incluido), los objetos y los bloques que caen.
+- **Luces que respetan las paredes:** la luz de una lámpara en movimiento dobla por las puertas y se queda en su habitación.
+- **El agua refleja todo el mundo**, también lo que no está en pantalla: se dibuja el mundo visto desde debajo del agua, a un cuarto de los píxeles.
 - **Resplandor** en las lámparas y el sol, **rayos** entre las montañas, bruma con el color del cielo y curva de tono de cine.
 - **Cómo va tan rápido:** primero se guarda qué hay en cada píxel, y luego se ilumina **una sola vez**, de 8 en 8 píxeles, en C con AVX2. El mapa de sombras se conserva entre frames.
 
@@ -94,8 +96,11 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 
 ## 🏞️ Un mundo que cambia solo
 
+<img src="docs/images/rain.png" alt="Lluvia en modo Vivid, con el cielo cubierto" width="100%">
+
+- **Clima:** la lluvia llega, cubre el cielo, acerca la niebla y se va. En la tundra y en las cumbres **nieva**; en el desierto no cae nada. Las gotas se paran en los tejados y bajo techo se oyen lejos.
 - **Arena con física:** sin apoyo cae, se hunde despacio en el agua y se amontona donde aterriza. ¡Cuidado al cavar debajo!
-- **Agua** que fluye, cae en cascada y se seca sin su fuente.
+- **Agua** que fluye, baja de altura al alejarse, cae en cascada y se seca sin su fuente. Si sales a medias, sigue fluyendo al volver.
 - **Hierba** que se extiende a la tierra de al lado y muere si la tapas, y **hojas** que se secan cuando talas el árbol.
 - En el multijugador lo simula el servidor, igual para todos.
 
@@ -123,7 +128,7 @@ Necesita un procesador con AVX2 (casi todos desde 2013) y unos 15 MB más de RAM
 **El sonido se sintetiza entero por código al arrancar**: no hay ni un solo archivo de audio en el proyecto.
 - Cada material (piedra, tierra, arena, madera, cristal, hojas y nieve) tiene su sonido al romper, al colocar y al pisarlo. Hay además chapoteo, recoger objetos, clic, aviso de chat y la voz de cada criatura.
 - Se combinan ruido filtrado, envolventes y osciladores, con 3 variantes por sonido para que no se repitan.
-- Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola: `winmm.dll` con FFI propia en Windows, y el protocolo de PulseAudio (que también habla PipeWire) por su socket en Linux, sin `libpulse`. Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
+- Un mezclador en su propio hilo mantiene ~29 ms de audio **estéreo** en cola: `winmm.dll` con FFI propia en Windows, y en Linux, el protocolo de PulseAudio (que también habla PipeWire) por su socket o, si no hay servidor de sonido, ALSA directamente con el kernel. Sin `libpulse` ni `libasound`. Cada sonido del mundo baja con la distancia y suena hacia el lado de donde viene.
 - `--sound-test sonidos.wav` escribe todos los sonidos a un WAV para escucharlos sin jugar.
 
 <img src="docs/images/menu.png" alt="Menú de pausa con los ajustes" width="100%">
@@ -143,7 +148,7 @@ Hay **dos niveles**, y los dos acaban en código máquina:
 |---|---|---|
 | Para | Cualquiera, con un editor de texto | Quien quiere control total del hardware |
 | Se escribe en | Reglas: "cuando pase esto, haz aquello" | C, Zig, Rust o ensamblador |
-| Seguridad | Solo hace lo que el motor permite y no puede colgar el juego | Permisos completos: instala solo lo que sea de confianza |
+| Seguridad | Solo hace lo que el motor permite y no puede colgar el juego | Cada uno en **su propio proceso**, sin permiso para escribir archivos ni abrir programas |
 
 ### 📄 Add-ons en YAML o TOML
 
@@ -161,6 +166,7 @@ on:
 Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado.
 - Añaden reglas, comandos del chat, recetas, **bloques nuevos** con su textura (que pueden brillar, ser transparentes o caer) y **criaturas nuevas** con su propio cuerpo.
 - **En un servidor funcionan para todos:** cada jugador recibe los bloques y las recetas al entrar, sin instalar nada.
+- Sus variables **se guardan con el mundo**.
 - Los errores se avisan con su línea y columna, y los `.json` de antes siguen sirviendo.
 
 📄 Guía completa y cuatro ejemplos en **[modding/addons/README.md](modding/addons/README.md)**.
@@ -174,6 +180,8 @@ static void hello(const KbxApi *api) { api->log(api->ctx, "hola desde un mod"); 
 ```
 
 Pueden leer y cambiar el mundo, reaccionar a lo que hace el jugador, añadir comandos al chat, dar objetos, cambiar la hora y hacer aparecer criaturas. Se copian en la carpeta `mods`, y funcionan en mundos locales y en el servidor dedicado.
+
+**Si un mod falla, solo cae él.** Corre en otro proceso, así que no puede tocar la memoria del juego; si se cierra o tarda más de 4 segundos, el juego lo avisa y sigue. Antes de cargarlo, ese proceso renuncia a sus permisos. Una llamada cuesta ~15 µs.
 
 📄 Guía, ejemplos e instrucciones en **[modding/README.md](modding/README.md)**.
 
@@ -195,10 +203,10 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
 - **Servidor dedicado y autoritativo, sin ventana:**
   - Valida cada edición (alcance, bloque permitido, objetivo). Si una no es válida, corrige al cliente.
   - Simula el agua para todos.
-  - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `save` y `stop`).
+  - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `weather`, `save` y `stop`).
 - **Solo viaja lo necesario:** el terreno es determinista a partir de la semilla, así que el servidor envía **únicamente las columnas modificadas**, comprimidas con el formato `.kbxc` (~1–3 KB cada una). Todo lo demás lo genera cada cliente.
-- **Jugadores visibles:** avatar con cabeza, cuerpo, brazos y piernas que se balancean al caminar, movimiento interpolado, nombre flotante y hora del día sincronizada.
-- **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos`, `/time` y `/mods`.
+- **Jugadores visibles:** avatar con cabeza, cuerpo, brazos y piernas que se balancean al caminar, movimiento interpolado, nombre flotante, y hora del día y clima sincronizados.
+- **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos`, `/time`, `/weather` y `/mods`.
 - **Probado de punta a punta:** un test arranca un servidor real y tres clientes sobre TCP local y comprueba entradas y salidas, nombres duplicados, ediciones compartidas, correcciones, posiciones, chat, el límite de spam y la entrega de columnas modificadas a quien entra tarde.
 
 ---
@@ -250,6 +258,9 @@ Cada ruta crítica la ocupa el lenguaje que demostró ser el más rápido.
 | Rasterizador (AVX2) | 🦀 **Rust** | C a menos del 5% estable, Zig −50%; ×1,4 sobre el anterior gracias a un nuevo descarte |
 | **CRC-32** (guardado y red) | ⚙️ **ASM** (`pclmulqdq`) | **×50** sobre Rust, ×11,6 sobre C |
 | Gradación de color | 🔧 **C** | ×1,55 sobre Rust; el ASM con *gathers* empató con Rust |
+| Luz que se para en las paredes (Vivid) | ⚙️ **ASM** AVX2 | ×1,22 sobre Fortran, ×1,25 sobre Zig y C, ×2,2 sobre Rust (ronda 20) |
+| Lluvia y nieve | 🔧 **C** | Zig a un 2–10%, Rust a un 20–25%, Fortran ×2–3 (ronda 21) |
+| Píxeles de 8 a 30 bits (Linux) | ⚙️ **ASM** AVX2 | Hasta ×1,3 sobre C, ×2 sobre Zig y Fortran, ×3–7 sobre Rust (ronda 22) |
 | Nubes | 🔧 **C** | ×1,11 sobre Rust; Fortran y ASM también por detrás (ronda 19) |
 | Mezclador de audio | 🦀 **Rust** | C y Zig a menos del 5% |
 | Resplandor de Vivid | 🔧 **C** | ASM a un 7%, Rust a un 3% (ronda 18) |
@@ -294,11 +305,11 @@ flowchart LR
 | `kebitx-craft` | El juego (`kebitx-craft.exe`): bucle, jugador, criaturas, entidades, inventario, crafteo, HUD, chat, menú y ajustes, día y noche, sonidos, guardado, juego en línea y servidor dedicado |
 | `kbx_voxel` | Mundo: chunks, generación, luz, LOD, meshing, streaming, agua, persistencia |
 | `kbx_render` | Rasterizador por CPU, shader de spans AVX2 y escalar, texturas y mipmaps |
-| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación, modo Vivid) y **ASM** (visibilidad, CRC-32, escalador), todos compilados con el toolchain de Zig |
-| `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas y criaturas |
+| `kbx_native` | Ganadores no-Rust: **Zig** (ruido, LOD, luz por vértice), **C** (geometría, luz, gradación, modo Vivid, lluvia, permisos en Linux) y **ASM** (visibilidad, CRC-32, luz de las lámparas, píxeles de pantalla), todos compilados con el toolchain de Zig |
+| `kbx_life` | Simulación compartida por el juego y el servidor: física de cajas, criaturas y clima |
 | `kbx_net` | Multijugador: protocolo binario propio, conexión TCP no bloqueante, servidor autoritativo, cliente y chat |
-| `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm` y protocolo PulseAudio propio |
-| `kbx_platform` | Ventana, entrada y memoria: FFI Win32 propia en Windows; protocolo X11 propio por socket en Linux |
+| `kbx_audio` | Sonido: sintetizador propio, mezclador en su propio hilo, FFI a `winmm`, protocolo PulseAudio propio y ALSA por el kernel |
+| `kbx_platform` | Ventana, entrada y memoria: FFI Win32 propia en Windows; protocolo X11 propio por socket en Linux; procesos aislados para los mods |
 | `kbx_jobs` | Pool de hilos persistente |
 | `kbx_math` | Vectores |
 | `kbx_bench` | Perfilador de subsistemas |
@@ -337,7 +348,7 @@ flowchart LR
 - Por franja: opacos → agua con mezcla alfa, también en AVX2 → nubes sobre los píxeles de cielo → gradación de color.
 
 **Agua**
-- Autómata celular con niveles 1–8.
+- Autómata celular con niveles 1–8, y cada nivel con su altura.
 - Cola sin duplicados y trabajo acotado por tick.
 
 **Persistencia**
@@ -387,6 +398,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.8 | = 1.7 | = 1.7 | Modo Vivid opcional, rondas 14 y 15, física de bloques |
 | 1.9 | = 1.8 | = 1.8 | Bloques y add-ons en YAML/TOML, también en el servidor; rondas 16 y 17 (Fortran) |
 | 1.10 | = 1.9 | +1,7% | Criaturas desde un add-on; rondas 18 y 19 (nubes en C) |
+| 1.11 | = 1.10 | = 1.10 (mar con Vivid: **+10%**) | Clima, mods aislados, Vivid completo; rondas 20 a 22 (ASM, C y ASM) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -398,7 +410,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 **Descargar:** la última versión está en [Releases → Latest](https://github.com/Brashkie/kebitx-craft/releases/latest), con su suma SHA-256. No hay que instalar nada.
 - **Windows:** `.zip` con `kebitx-craft.exe`.
-- **Linux (x86-64):** `.tar.gz` con `kebitx-craft`. Necesita una sesión X11, o Wayland con XWayland. El servidor dedicado (`--server`) funciona sin pantalla.
+- **Linux (x86-64):** `.tar.gz` con `kebitx-craft`. Necesita una sesión X11 (local o remota), o Wayland con XWayland. El servidor dedicado (`--server`) funciona sin pantalla.
 
 **Compilar desde el código:**
 
@@ -412,7 +424,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 75 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 88 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -438,7 +450,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | Opción | Descripción |
 |---|---|
 | `--world NAME` | Mundo a cargar o crear en `saves/NAME` (por defecto `world`; en servidor, `server`) |
-| `--server` | Servidor dedicado, sin ventana (consola: `list`, `say <texto>`, `save`, `stop`) |
+| `--server` | Servidor dedicado, sin ventana (consola: `list`, `say <texto>`, `weather rain\|clear`, `save`, `stop`) |
 | `--port N` | Puerto del servidor (por defecto 25599) |
 | `--connect HOST[:PUERTO]` | Unirse a un servidor |
 | `--name NOMBRE` | Nombre en línea (1–16 letras, dígitos, `_` o `-`) |
@@ -450,6 +462,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | `--lod N` | Chunks a partir de los cuales se usa LOD (0 = desactivado) |
 | `--threads N` | Hilos de render |
 | `--time T` | Hora inicial: 0 amanecer · 0.25 mediodía · 0.5 atardecer · 0.75 medianoche |
+| `--rain` | Empieza lloviendo |
 | `--no-simd` / `--no-mips` | Rasterizador escalar / sin mipmaps (para comparar) |
 | `--no-clouds` / `--no-grading` | Sin nubes / sin gradación de color (para PCs lentos o para comparar) |
 | `--vivid` | Activa el modo Vivid |
@@ -488,19 +501,17 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.8**: Modo Vivid (sombras, luces dinámicas, reflejos, resplandor); rondas 14 y 15; arena con física, hierba y hojas vivas
 - [x] **1.9**: Add-ons en YAML y TOML con bloques nuevos; mods y add-ons en el servidor dedicado; Fortran entra en la competición
 - [x] **1.10**: Criaturas desde un add-on; rondas 18 y 19 con ASM y Fortran
-- [ ] **1.11**: Clima (lluvia y nieve)
+- [x] **1.11**: Clima; mods aislados en su proceso; sombras de criaturas, luces que respetan paredes y reflejos de todo el mundo; ALSA y X11 completo en Linux; rondas 20 a 22
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
-- **Vivid:** las criaturas y los jugadores reciben sombras, pero no las proyectan; las luces que se mueven atraviesan las paredes; el agua solo refleja lo que se ve en pantalla.
-- **Agua:** ocupa el bloque entero (sin alturas por nivel); el agua que fluía al guardar queda quieta al recargar, hasta que algo cambia cerca.
-- **Mods y add-ons:** los mods son código nativo sin aislamiento; los add-ons sí están limitados, pero sus variables no se guardan al salir.
-- **Linux:**
-  - El sonido necesita PulseAudio o PipeWire; no habla con ALSA directamente.
-  - Las teclas muertas no componen tildes en el chat; la `ñ` y los signos de tu teclado sí funcionan.
-  - Solo pantallas locales de 24 bits.
+- **Vivid:** el agua refleja entera una sola altura a la vez, la que más se ve. Las demás (un estanque en un cerro, agua que fluye) solo reflejan lo que está en pantalla.
+- **Agua:** la superficie baja en escalones de un octavo de bloque, no en pendiente.
+- **Clima:** la nieve cae, pero no se acumula.
+- **Mods nativos:** en Windows, un mod aislado todavía puede leer archivos y usar la red. En Linux puede leer archivos, pero no usar la red. Instala solo los de gente en la que confíes.
+- **Linux:** en las pantallas antiguas de paleta, solo las de 256 colores. Las conexiones X11 remotas van sin cifrar, como siempre en X11: usa `ssh -X`.
 - **Multijugador:**
   - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
   - El inventario y los objetos caídos son de cada jugador.
