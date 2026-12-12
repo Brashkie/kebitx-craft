@@ -183,6 +183,11 @@ pub mod light {
     pub const H: usize = 128;
     pub const RVOL: usize = RW * RW * H;
     const LAYER: usize = RW * RW;
+    /// The rows (z) `compute` lights, every x and y: the centre column, its
+    /// border and the LOD window. The flood only works out the cells that can
+    /// reach them (round 30), so the other rows of the output are left as
+    /// they were. Fixed in `fortran/flood.F90` and `c/bits.c`.
+    pub const ROWS: std::ops::Range<usize> = 14..34;
 
     // Planes: a word per row of cells along x, with a margin of one row.
     const STRIDE: usize = RW + 2;
@@ -286,7 +291,8 @@ pub mod light {
         }
     }
 
-    /// Sky and lamp light (0..=15) of every cell; x fastest, then z, then y.
+    /// Sky and lamp light (0..=15) of the cells of rows `ROWS`; x fastest,
+    /// then z, then y.
     pub fn compute(blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
         compute_with(
             std::arch::is_x86_feature_detected!("avx2"),
@@ -462,7 +468,10 @@ pub mod light {
                         continue;
                     }
                     compute_with(avx2, &blocks, &mut sky, &mut blk, &of, &mut s);
-                    let wrong = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(x, y)| x != y);
+                    let wrong = |a: &[u8], b: &[u8]| {
+                        (a.iter().zip(b).enumerate())
+                            .position(|(i, (x, y))| ROWS.contains(&(i / RW % RW)) && x != y)
+                    };
                     assert_eq!(
                         (wrong(&sky, &want_sky), wrong(&blk, &want_blk)),
                         (None, None),

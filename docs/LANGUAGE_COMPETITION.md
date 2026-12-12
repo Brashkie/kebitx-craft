@@ -494,6 +494,48 @@ En la ronda 25 faltó ASM.
 
 - ✅ **Zig se queda**, un 21% por delante de ASM. Las cinco dan los mismos bits en 45 casos (9 columnas, 5 alturas).
 
+### Ronda 29: copiar las 9 columnas de una región (v1.16)
+
+Antes de mallar una columna, el hilo principal copia sus 3×3 columnas a un búfer de 48×128×48 bloques (295 KB). Estaba escrito en Rust desde el principio y nunca había competido.
+
+**Primero, la fórmula.** La copia iba columna a columna: 16 bytes por paso, calculando los dos índices cada vez. Ahora recorre el destino en orden, una banda de 16 filas tras otra: cada fila son tres trozos de 16 bytes, uno de cada columna de la banda, con sus tres orígenes ya calculados. Pasa de 29 a 16 µs, en el mismo Rust.
+
+También se probó a copiar solo hasta el techo del terreno, que está entre la capa 41 y la 83 de 128. Ahorra otro 5%, pero obliga a pasar entre hilos qué capas de cada búfer quedaron sucias. No compensa.
+
+| Por región, 48 vecindarios reales | `x86-64-v2` | `native` |
+|---|---:|---:|
+| **Rust por bandas (titular)** | **15,9–16,7 µs** | **15,8–16,0 µs** |
+| ASM SSE4.1 | 16,1–16,8 µs | 15,6–16,2 µs |
+| C | 17,3–17,9 µs | 16,7 µs |
+| Zig | 17,2–17,7 µs | 16,6–17,1 µs |
+| Fortran (secciones de arreglo en 3D) | 24,3–25,8 µs | 24,0–24,6 µs |
+| *La copia de antes, columna a columna* | *28,7–29,1 µs* | *29,7–30,1 µs* |
+
+- ✅ **Rust se queda**, empatado con ASM (menos de un 2%). La copia está limitada por la memoria: escribir 295 KB cuesta lo mismo en cualquier lenguaje.
+- Fortran copiando fila a fila tardaba 150 µs: no vectorizaba a través de los punteros. Asignando secciones de arreglo, una columna entera de golpe, bajó a 24 µs.
+- Las cinco versiones dan los mismos bytes que la copia anterior, sobre búferes sucios de la región anterior.
+
+### Ronda 30: la propagación de la luz, solo donde se lee (v1.16)
+
+La ronda 23 enfrentó a los cinco lenguajes con la fórmula de los bits por nivel. Esta vez la mejora vuelve a estar en la fórmula.
+
+**Primero, la fórmula.** La luz se calculaba en las 48 filas (z) de la región, pero el mallador solo lee las filas 14 a 33: la columna del centro, su borde y la ventana del LOD. Un bit del nivel L solo llega a L − 1 filas de distancia, así que cada nivel se calcula solo en las filas que aún pueden alcanzar a esas 20: las 48 en el nivel 15, y solo 20 en el nivel 1. Además:
+- los vecinos del nivel 1 ya no se calculan, porque nadie los usa;
+- la suma de los niveles y el paso a bytes se hacen solo en las 20 filas.
+
+| Solo la propagación, por región | `x86-64-v2` | `native` | *Ronda 23, `x86-64-v2`* |
+|---|---:|---:|---:|
+| **Fortran (titular)** | **59,9–60,5 µs** | **60,5–61,1 µs** | *77,5–78,0 µs* |
+| C | 62,7–63,7 µs | 62,2–67,2 µs | *82,1–85,8 µs* |
+| Zig | 62,8–64,1 µs | 62,2–67,4 µs | *82,2–82,9 µs* |
+| ASM AVX2 | 75,3–76,6 µs | 75,0–80,7 µs | *85,5–87,2 µs* |
+| Rust | 84–92 µs | 80,8–84,8 µs | *94,8–95,2 µs* |
+
+- 🟪 **Fortran se queda**, entre un 4% y un 7% por delante de C y Zig. Su bucle recorre exactamente las filas de cada nivel.
+- C, Zig y Rust van de 4 en 4 filas, y ASM de 8 en 8. Por eso a ASM le toca más trabajo de sobra y gana menos con la fórmula.
+- Las cinco versiones dan la luz de la inundación con cola en las 20 filas, en 32 regiones: 6 reales y 26 con bloques y lámparas al azar. En el motor, la huella *golden* de las mallas no cambia ni un bit.
+- **Bits a bytes (C):** al convertir solo las 20 filas, baja a menos de la mitad.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -521,7 +563,7 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 ## Próxima ronda
 
-- **La luz de la región** (unos 160 µs por columna): ahora es lo más caro de cargar un mundo. Copiar las 9 columnas, 25 µs (Rust, nunca compitió); bloques a bits, 26 µs (C); propagación, 87 µs (Fortran); bits a bytes, 20 µs (C).
+- **La luz de la región** (120 µs por columna tras las rondas 29 y 30, antes ~160): sigue siendo lo más caro de cargar un mundo. Copia, 16 µs (Rust); bloques a bits, 26 µs (C, empató con Rust en la ronda 23 y no se puede recortar: el nivel 15 necesita las 48 filas); propagación, 60 µs (Fortran).
 - **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más.
 - **Rutas que nunca vieron Fortran o ASM:** el mapa de sombras y el agua (rondas 13 y 14), el mezclador de audio, la geometría del render (ronda 9) y la compresión RLE (ronda 6).
 

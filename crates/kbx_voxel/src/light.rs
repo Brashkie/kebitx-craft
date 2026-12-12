@@ -7,12 +7,17 @@
 //! there: no global light state, no cross-chunk update queues.
 
 use crate::block::{AIR, BEDROCK, Block, emission, is_clear, is_water, opacity};
-use crate::chunk::{CHUNK_H, CHUNK_W, Column};
+use crate::chunk::{CHUNK_H, CHUNK_W, COLUMN_VOLUME, Column};
 
 /// Width of the region in blocks (3 columns).
 pub const RW: usize = CHUNK_W * 3;
 const RVOL: usize = RW * RW * CHUNK_H;
 const _: () = assert!(RW == kbx_native::light::RW && CHUNK_H == kbx_native::light::H);
+/// Light is worked out only on the rows z the mesher reads: the centre
+/// column and a border of one block, or of two in the LOD window.
+const _: () = assert!(
+    kbx_native::light::ROWS.start <= CHUNK_W - 2 && kbx_native::light::ROWS.end >= 2 * CHUNK_W + 2
+);
 
 pub struct Region {
     pub blocks: Box<[Block]>,
@@ -76,7 +81,8 @@ impl Region {
         }
     }
 
-    /// Combined light max(sky, block) at region coordinates.
+    /// Combined light max(sky, block) at region coordinates (z in
+    /// `kbx_native::light::ROWS`).
     #[inline]
     pub fn light(&self, x: i32, y: i32, z: i32) -> u8 {
         if y < 0 {
@@ -96,12 +102,14 @@ impl Region {
         self.scratch.row(y, z)
     }
 
-    /// The whole sky and block light arrays (for verification).
+    /// The sky and block light arrays; only rows `kbx_native::light::ROWS`
+    /// are lit.
     pub fn light_arrays(&self) -> (&[u8], &[u8]) {
         (&self.sky, &self.blk)
     }
 
-    /// (sky light, block light) at region coordinates.
+    /// (sky light, block light) at region coordinates (z in
+    /// `kbx_native::light::ROWS`).
     #[inline]
     pub fn light_pair(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
         if y < 0 {
@@ -114,7 +122,7 @@ impl Region {
         }
     }
 
-    /// Computes sky and block light for the whole region.
+    /// Computes sky and block light for the rows the mesher reads.
     pub fn compute_light(&mut self) {
         kbx_native::light::compute(
             &self.blocks,
@@ -133,14 +141,23 @@ pub fn new_block_buffer() -> Box<[Block]> {
 
 /// Copies 3x3 columns into a region-sized block buffer;
 /// `cols[(dz + 1) * 3 + (dx + 1)]`, centre = 4.
+///
+/// The destination in order, a band of 16 rows at a time: each row is a
+/// piece of 16 blocks from each of the band's 3 columns. Language-competition
+/// round 29: x1.8 over the column-by-column copy it replaced, tied with ASM.
 pub fn copy_columns(dst: &mut [Block], cols: [&Column; 9]) {
-    for (n, col) in cols.iter().enumerate() {
-        let (ox, oz) = ((n % 3) * CHUNK_W, (n / 3) * CHUNK_W);
-        for y in 0..CHUNK_H {
-            for z in 0..CHUNK_W {
-                let src = Column::index(0, y, z);
-                let d = Region::idx(ox, y, oz + z);
-                dst[d..d + CHUNK_W].copy_from_slice(&col.blocks[src..src + CHUNK_W]);
+    const LAYER: usize = CHUNK_W * CHUNK_W;
+    let cols: [&[Block; COLUMN_VOLUME]; 9] = cols.map(|c| (&*c.blocks).try_into().unwrap());
+    let (pieces, rest) = dst.as_chunks_mut::<CHUNK_W>();
+    assert!(rest.is_empty() && pieces.len() == RVOL / CHUNK_W);
+    for (y, layer) in pieces.chunks_exact_mut(3 * RW).enumerate() {
+        for (band, rows) in layer.chunks_exact_mut(3 * CHUNK_W).enumerate() {
+            let src: [&[Block]; 3] =
+                std::array::from_fn(|k| &cols[band * 3 + k][y * LAYER..][..LAYER]);
+            for (z, row) in rows.chunks_exact_mut(3).enumerate() {
+                for (piece, s) in row.iter_mut().zip(src) {
+                    piece.copy_from_slice(&s[z * CHUNK_W..][..CHUNK_W]);
+                }
             }
         }
     }

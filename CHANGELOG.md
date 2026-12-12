@@ -6,6 +6,37 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.16.0] - 2026-12-12
+
+**La luz de cada región, más barata.** Dos rutas antiguas vuelven a competir, cada una con una fórmula mejor antes de la carrera. Las mallas salen idénticas bit a bit (la huella *golden* no cambia).
+
+### Rendimiento
+Binarios portables de la 1.15 y la 1.16 alternados, mediana de 5 ejecuciones:
+
+| Cargar el mundo | 1.15 | 1.16 | |
+|---|---:|---:|---:|
+| 960×540 · 8 chunks | 36 ms | 36 ms | = |
+| 1280×720 · 16 chunks | 107 ms | **99 ms** | **−7%** |
+| 24 chunks | 228 ms | **217 ms** | **−5%** |
+| 32 chunks | 471 ms | **441 ms** | **−6%** |
+
+| Por columna (`kbx_bench`) | 1.15 | 1.16 | |
+|---|---:|---:|---:|
+| Luz de la región de 3×3 columnas, con la copia | ~160 µs | **120 µs** | −25% |
+| Mallar, con la luz | 297 µs | **228 µs** | −23% |
+| Mallar lejos (media resolución), con la luz | 316 µs | **250 µs** | −21% |
+
+A 8 chunks la carga ya la marcan otras cosas, y no cambia.
+
+- **Ronda 29, copiar las 9 columnas de una región (Rust, en el hilo principal):** recorre el destino en orden, una banda de 16 filas tras otra. Baja de 29 a 16 µs por región. Rust empata con ASM y se queda; C, Zig y Fortran quedan detrás.
+- **Ronda 30, la propagación de la luz (Fortran):** el mallador solo lee 20 de las 48 filas de la región. Cada nivel de luz se calcula ahora solo en las filas que aún pueden llegar a ellas. La propagación baja de 78 a 60 µs y el paso a bytes a menos de la mitad. Fortran se queda, entre un 4% y un 7% por delante de C y Zig.
+- Los FPS no cambian.
+
+### Medido para la próxima ronda
+- La luz de una región cuesta ahora unos 104 µs más la copia: bloques a bits, 26 µs (C), que no se puede recortar porque el nivel 15 necesita las 48 filas; propagación, 60 µs (Fortran); bits a bytes, unos 9 µs (C).
+
+---
+
 ## [1.15.0] - 2026-12-12
 
 **Un avatar propio, y un menú nuevo.**

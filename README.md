@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.15.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.16.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -407,8 +407,8 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 | Configuración | FPS medio | 1% low | 0.1% low | RAM | Carga inicial |
 |---|---:|---:|---:|---:|---:|
-| 960×540 · 8 chunks | **~395** | ~180 | ~165 | 79 MB | 40 ms |
-| 1280×720 · 16 chunks | **~190** | ~115 | ~105 | 109 MB | 120 ms |
+| 960×540 · 8 chunks | **~395** | ~180 | ~165 | 79 MB | 36 ms |
+| 1280×720 · 16 chunks | **~190** | ~115 | ~105 | 109 MB | 100 ms |
 
 <sub>Los ajustes del menú (<code>kebitx-craft.cfg</code>) se ignoran en modo benchmark para que sea reproducible. Con <code>--no-clouds</code> se gana un ~5%. Si quieres más FPS a 16 chunks, <code>--lod 6</code> da ~210.</sub>
 
@@ -444,6 +444,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.13 | −15% | −9% (24 chunks: −1%) | Bosques mucho más densos (hasta +52% de triángulos); cargar el mundo **×2**; ronda 25 (Zig) |
 | 1.14 | = 1.13 | = 1.13 | Cargar el mundo un **22–30%** más rápido; rondas 26 (Fortran), 27 (ASM) y 28 (Zig) |
 | 1.15 | = 1.14 | = 1.14 | Avatar propio que cada jugador viste a su gusto, cámara en tercera persona, menú nuevo |
+| 1.16 | = 1.15 | = 1.15 | Cargar el mundo un **5–7%** más rápido (mallar, −23%); rondas 29 (Rust) y 30 (Fortran, fórmula nueva) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -554,6 +555,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.13**: Árboles todos distintos, seis criaturas nuevas, construcciones en los add-ons; cargar el mundo ×2 más rápido; ronda 25
 - [x] **1.14**: Rondas antiguas con todos los lenguajes: luz por vértice en Fortran, LOD en ASM, cuevas en Zig con fórmula nueva; cargar el mundo hasta un 30% más rápido
 - [x] **1.15**: Avatar nuevo con colores a elegir, también en línea; cámara en tercera persona; menú con pestañas, vista previa y ajustes nuevos
+- [x] **1.16**: La luz de cada región, más barata: copia ×1,8 y propagación solo donde se lee (rondas 29 y 30)
 
 ---
 

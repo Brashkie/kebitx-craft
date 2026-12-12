@@ -69,11 +69,13 @@ int32_t NAME(kbx_bits_rows)(const uint8_t *blocks, int32_t layers, const uint8_t
     return !NONE(fifth);
 }
 
-/* Four planes of bits to a byte per cell, 0..15. */
+/* Four planes of bits to a byte per cell, 0..15; only rows z = 14..33,
+ * the ones the flood works out (the other rows of `out` are left as they are). */
 void NAME(kbx_bits_bytes)(const uint64_t *planes, int32_t layers, uint8_t *out) {
     static const uint8_t spread[32] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3};
     const V sh = LOAD(spread), bit = ALL64(BIT_OF_BYTE);
-    for (int i = 0; i < layers * SIDE; i += 2) {
+    for (int r = 0; r < layers * 10; r++) {
+        const int i = r / 10 * SIDE + 14 + r % 10 * 2;
         const uint64_t *p = planes + (i / SIDE + 1) * STRIDE + i % SIDE + 1;
         for (int at = 0; at < 96; at += W) {
             V o = ZERO;
