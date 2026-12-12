@@ -57,7 +57,9 @@ echo "loudest sample: $peak of 32767"
 rm smoke/sound.raw
 [ "$peak" -gt 500 ] || { echo "::error::opening the menu made no sound"; exit 1; }
 
-xdotool key Up      # wraps to "Save and quit"
+xdotool key Up      # wraps to the buttons, on "Resume"
+sleep 0.5
+xdotool key Right   # "Save and quit"
 sleep 0.5
 xdotool key Return
 for _ in $(seq 50); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done
