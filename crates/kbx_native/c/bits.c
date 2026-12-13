@@ -1,7 +1,11 @@
 /* Rows of blocks to rows of bits and back, for the light (see
  * `fortran/flood.F90`). Language-competition round 23: as fast as Rust; ASM
  * was 1 us of 100 ahead in one of the two, not worth a second version for
- * CPUs without AVX2. This file is built twice: WIDE says with which width. */
+ * CPUs without AVX2. Round 31 (blocks to bits, now also against Zig and
+ * Fortran): the masks of each step kept apart and joined at the end made C
+ * x1.3 faster, with and without AVX2, level with Zig, ASM and Rust; looking
+ * a class byte up per block instead lost (x2.2 slower). This file is built
+ * twice: WIDE says with which width. */
 #include <immintrin.h>
 #include <stdint.h>
 
@@ -44,26 +48,27 @@ enum { STRIDE = 50, PLANE = 50 * 130, SIDE = 48, LAYER = SIDE * SIDE };
  * half h / 8 says whether block h * 16 + l is in it (each 16 bytes twice), so
  * that one shuffle looks up as many blocks as fit. */
 int32_t NAME(kbx_bits_rows)(const uint8_t *blocks, int32_t layers, const uint8_t *sets, uint64_t *out) {
+    enum { STEPS = 96 / W };
     V t[5][2], fifth = ZERO;
     for (int k = 0; k < 10; k++) t[k / 2][k % 2] = LOAD(sets + k * 32);
     const V bit = ALL64(BIT_OF_BYTE), low = ALL(15);
     for (int y = 0; y < layers; y++)
         for (int z = 0; z < SIDE; z += 2) { /* two rows: 96 cells */
-            uint32_t m[4][3] = {{0}};
-            for (int at = 0; at < 96; at += W) {
-                const V v = LOAD(blocks + (y * SIDE + z) * SIDE + at), lo = AND(v, low);
+            uint32_t m[4][STEPS];
+            for (int j = 0; j < STEPS; j++) {
+                const V v = LOAD(blocks + (y * SIDE + z) * SIDE + j * W), lo = AND(v, low);
                 const V hi = OP(shuffle_epi8, bit, AND(OP(srli_epi16, v, 4), low));
 #define IN(c) AND(OP(blendv_epi8, OP(shuffle_epi8, t[c][0], lo), OP(shuffle_epi8, t[c][1], lo), v), hi)
                 fifth = OR(fifth, IN(4));
-                for (int c = 0; c < 4; c++) {
-                    const uint32_t not_in = (uint32_t)OP(movemask_epi8, OP(cmpeq_epi8, IN(c), ZERO));
-                    m[c][at / 32] |= (~not_in & (0xFFFFFFFFu >> (32 - W))) << at % 32;
-                }
+                for (int c = 0; c < 4; c++)
+                    m[c][j] = ~(uint32_t)OP(movemask_epi8, OP(cmpeq_epi8, IN(c), ZERO)) & (0xFFFFFFFFu >> (32 - W));
             }
             for (int c = 0; c < 4; c++) {
+                unsigned __int128 two = 0;
+                for (int j = 0; j < STEPS; j++) two |= (unsigned __int128)m[c][j] << (j * W);
                 uint64_t *o = out + c * PLANE + (y + 1) * STRIDE + z + 1;
-                o[0] = m[c][0] | (uint64_t)(m[c][1] & 0xFFFF) << 32;
-                o[1] = m[c][1] >> 16 | (uint64_t)m[c][2] << 16;
+                o[0] = (uint64_t)two & ((1ull << SIDE) - 1);
+                o[1] = (uint64_t)(two >> SIDE);
             }
         }
     return !NONE(fifth);

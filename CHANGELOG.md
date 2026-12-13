@@ -6,6 +6,22 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.17.0] - 2026-12-12
+
+**Ronda 31: bloques a bits, con los cinco lenguajes.**
+
+### Rendimiento
+- **Bloques a bits (C):** el paso previo a la propagación de la luz. Esta vez compitieron también Zig y Fortran, y se probó una fórmula nueva: una búsqueda de un byte de clase por bloque. La fórmula nueva perdió, a menos de la mitad de velocidad.
+  - El C de antes perdía un 25% contra Zig, ASM y Rust, por la forma de su bucle. Reescrito, empata con ellos y se queda.
+  - Baja de 26 a 20 µs por región con AVX2, y de 59 a 46 µs sin AVX2.
+- La luz de una región baja de 120 a unos 115 µs. Mallar una columna gana un 2–3%: no se nota en la carga del mundo, que ya mejoró en la 1.16.
+- Las mallas salen idénticas bit a bit (la huella *golden* no cambia), y los FPS no cambian.
+
+### Arreglado
+- **CI de Linux:** la prueba de humo pulsaba ↑ y Return para guardar y salir, como en el menú anterior. Con las pestañas de la 1.15, ↑ deja seleccionado RESUME, y hace falta → para llegar a SAVE AND QUIT. El juego no tenía ningún fallo.
+
+---
+
 ## [1.16.0] - 2026-12-12
 
 **La luz de cada región, más barata.** Dos rutas antiguas vuelven a competir, cada una con una fórmula mejor antes de la carrera. Las mallas salen idénticas bit a bit (la huella *golden* no cambia).

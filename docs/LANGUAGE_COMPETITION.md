@@ -536,6 +536,33 @@ La ronda 23 enfrentó a los cinco lenguajes con la fórmula de los bits por nive
 - Las cinco versiones dan la luz de la inundación con cola en las 20 filas, en 32 regiones: 6 reales y 26 con bloques y lámparas al azar. En el motor, la huella *golden* de las mallas no cambia ni un bit.
 - **Bits a bytes (C):** al convertir solo las 20 filas, baja a menos de la mitad.
 
+### Ronda 31: bloques a bits, ahora con Zig y Fortran (v1.17)
+
+Antes de propagar la luz, cada bloque de la región se convierte en un bit en cuatro planos: luz sin pérdida, hojas, agua y transparente. Un quinto conjunto dice si hay lámparas. En la ronda 23 compitieron C, Rust y ASM; faltaban Zig y Fortran.
+
+**Primero, la fórmula.** Se probaron dos:
+- **A, la de siempre:** cada conjunto es una tabla de bits que se consulta con dos `pshufb`, 32 bloques a la vez.
+- **B, nueva:** una búsqueda escalar da un byte de clase por bloque, y cada conjunto sale de un desplazamiento y un `movemask`.
+
+B pierde en todos los lenguajes en que se escribió: la búsqueda byte a byte cuesta más que las diez consultas vectoriales juntas.
+
+| Por región, 6 vecindarios reales | `x86-64-v2` | `native` |
+|---|---:|---:|
+| **C, reescrito (titular)** | **20,1–20,2 µs** | **19,3–19,7 µs** |
+| Zig A (`pshufb` por intrínseco de LLVM) | 19,6–20,1 µs | 20,1–20,2 µs |
+| ASM A | 19,8–21,7 µs | 19,8 µs |
+| Rust A | 19,7–22,0 µs | 20,5–20,6 µs |
+| Rust B | 43,8–44,3 µs | 69–93 µs |
+| C B | 44,3–45,1 µs | 69–93 µs |
+| Fortran B (sin `pshufb`, escalar) | 282–290 µs | 218 µs |
+| *El C de antes* | *25,8–29,9 µs* | *25,6 µs* |
+| *El C de antes, sin AVX2* | *59,2–60,4 µs* | *54,8 µs* |
+
+- ✅ **C se queda**, reescrito. El C de antes perdía un 25% contra Zig, ASM y Rust, pero el motivo era la forma del bucle, no el lenguaje: juntaba la máscara de cada paso con desplazamientos variables. Ahora guarda las máscaras aparte y las une al final, igual que los demás, y queda empatado con ellos (por debajo del 5%).
+- La versión sin AVX2 mejora en la misma proporción: de 59 a 46 µs.
+- Fortran no tiene `pshufb`. Escrito como bucle escalar, el compilador no lo vectoriza.
+- Todas las versiones dan los mismos bits y el mismo aviso de lámparas en 19 regiones: 6 reales, 12 con todos los bloques al azar y una vacía.
+
 ### Fuera de concurso: el código que genera el propio juego (v1.7)
 
 Los add-ons en JSON no pasan por ningún compilador externo: Kebitx escribe directamente las instrucciones x86-64. 99.999 vueltas de un bucle con condiciones, divisiones y sumas:
@@ -563,8 +590,8 @@ Es ×14,5 más rápido que interpretar, y ×1,5 más lento que C optimizado: el 
 
 ## Próxima ronda
 
-- **La luz de la región** (120 µs por columna tras las rondas 29 y 30, antes ~160): sigue siendo lo más caro de cargar un mundo. Copia, 16 µs (Rust); bloques a bits, 26 µs (C, empató con Rust en la ronda 23 y no se puede recortar: el nivel 15 necesita las 48 filas); propagación, 60 µs (Fortran).
-- **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más.
+- **La luz de la región** (120 µs por columna tras las rondas 29 y 30, antes ~160): sigue siendo lo más caro de cargar un mundo. Copia, 16 µs (Rust); bloques a bits, 20 µs (C, ronda 31); propagación, 60 µs (Fortran).
+- **Rasterizado:** tres cuartas partes de un frame en modo clásico, y los bosques de la 1.13 lo cargan más. En la ronda 10 solo compitieron Rust, C y Zig: faltan ASM y Fortran.
 - **Rutas que nunca vieron Fortran o ASM:** el mapa de sombras y el agua (rondas 13 y 14), el mezclador de audio, la geometría del render (ronda 9) y la compresión RLE (ronda 6).
 
 ## Reproducir

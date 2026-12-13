@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.16.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.17.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -445,6 +445,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.14 | = 1.13 | = 1.13 | Cargar el mundo un **22–30%** más rápido; rondas 26 (Fortran), 27 (ASM) y 28 (Zig) |
 | 1.15 | = 1.14 | = 1.14 | Avatar propio que cada jugador viste a su gusto, cámara en tercera persona, menú nuevo |
 | 1.16 | = 1.15 | = 1.15 | Cargar el mundo un **5–7%** más rápido (mallar, −23%); rondas 29 (Rust) y 30 (Fortran, fórmula nueva) |
+| 1.17 | = 1.16 | = 1.16 | Ronda 31 con los cinco lenguajes: bloques a bits ×1,3 (C reescrito) |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -556,6 +557,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.14**: Rondas antiguas con todos los lenguajes: luz por vértice en Fortran, LOD en ASM, cuevas en Zig con fórmula nueva; cargar el mundo hasta un 30% más rápido
 - [x] **1.15**: Avatar nuevo con colores a elegir, también en línea; cámara en tercera persona; menú con pestañas, vista previa y ajustes nuevos
 - [x] **1.16**: La luz de cada región, más barata: copia ×1,8 y propagación solo donde se lee (rondas 29 y 30)
+- [x] **1.17**: Ronda 31, bloques a bits con Zig y Fortran: C reescrito ×1,3
 
 ---
 
