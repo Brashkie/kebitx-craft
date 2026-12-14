@@ -6,6 +6,40 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [Sin publicar]
+
+**Primeros pasos hacia ARM64.**
+
+### Añadido
+- **Linux ARM64:** todo el motor compila para `aarch64-unknown-linux-gnu`, y el CI añade un job en una máquina ARM real (`ubuntu-24.04-arm`). Compila sin avisos, pasa todas las pruebas y dibuja frames en un servidor X virtual.
+- **Versiones portables (`_port`) de los núcleos nativos** que el juego necesita en cualquier CPU:
+  - el ruido del terreno y las cuevas (Zig, `@Vector`);
+  - bloques a bits y bits a bytes (C escalar);
+  - la propagación de la luz (Fortran);
+  - la lluvia y la nieve (C con vectores genéricos);
+  - la reducción a LOD (Zig, el subcampeón de la ronda 27).
+
+  En x86-64 también se compilan, y **las pruebas comprueban que dan exactamente los mismos bits** que las versiones AVX2 y SSE4.1: ruido, cuevas, LOD, lluvia y luz (esta, contra la inundación con cola).
+- **Add-ons en cualquier CPU:** un intérprete ejecuta el mismo programa que el compilador convierte en x86-64, paso a paso: mismo orden de evaluación, misma aritmética, mismas llamadas y mismo combustible.
+  - Sustituye al intérprete de referencia que había en las pruebas desde la 1.7, y va más rápido que él: ×11,4 del código máquina, antes ×14,5.
+  - La prueba diferencial lo compara con el código máquina en 4.000 programas aleatorios.
+  - `KBX_ADDON_ENGINE=interpreter` lo usa también en x86-64. El CI repite así todas las pruebas de add-ons, y pasan las 104.
+  - En x86-64 sin SSE4.1, los add-ons ya no se rechazan: van con el intérprete.
+- **Mods aislados en Linux ARM64:** el filtro seccomp elige la arquitectura, y las llamadas antiguas que ARM64 no tiene (`open`, `fork`, `unlink`…) se bloquean solo en x86-64. Sus versiones `…at` se bloquean en las dos.
+
+### Limitaciones en ARM64, por ahora
+- Se dibuja con el rasterizador escalar: el de AVX2, el modo Vivid y la luz de las lámparas que se mueven son de x86-64.
+- Los add-ons van con el intérprete, no compilados: un evento normal sobra, pero un bucle muy largo tarda unas 11 veces más.
+- El ejemplo de mod en ensamblador es x86-64: su prueba se salta en ARM.
+- CRC-32, escalado, formatos de píxel y recorrido de visibilidad usan sus versiones en Rust, que ya existían para las CPUs sin AVX2.
+
+### Cambiado
+- `kbx_native`: un solo `Build` (AVX2, SSE4.1 o portable) decide qué versión corre; lo que solo existe para x86-64 tiene fuera de x86 un sustituto que nunca se llama.
+- Al compilar para otra arquitectura, `target-cpu=native` ya no se pasa a Zig ni a C: se refería a la CPU de este PC, no a la de destino.
+- **104 tests.**
+
+---
+
 ## [1.18.0] - 2026-12-13
 
 **Servidores públicos más seguros, y tres criaturas nuevas.**

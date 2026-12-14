@@ -90,9 +90,15 @@ static inline __attribute__((always_inline)) void fall(const Fall *q, uint32_t *
     }
 }
 
+#if defined(__x86_64__)
 __attribute__((target("avx2"))) void kbx_fall_avx2(const Fall *q, uint32_t *color, const float *depth, const float *seed, int32_t n) {
     fall(q, color, depth, seed, n);
 }
 __attribute__((target("sse4.1"))) void kbx_fall_sse41(const Fall *q, uint32_t *color, const float *depth, const float *seed, int32_t n) {
+    fall(q, color, depth, seed, n);
+}
+#endif
+/* Any CPU (ARM64; on x86-64, for the tests). */
+void kbx_fall_port(const Fall *q, uint32_t *color, const float *depth, const float *seed, int32_t n) {
     fall(q, color, depth, seed, n);
 }

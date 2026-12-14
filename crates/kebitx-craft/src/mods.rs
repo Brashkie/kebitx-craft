@@ -829,6 +829,10 @@ mod tests {
     /// Compiles the four example mods (C, Zig, Rust, assembly) with the
     /// commands of modding/README.md, loads them, and uses each one.
     #[test]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        ignore = "one of the examples is x86-64 assembly"
+    )]
     fn example_mods_in_four_languages() {
         let _blocks = crate::addon::blocks_lock();
         let modding = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modding");

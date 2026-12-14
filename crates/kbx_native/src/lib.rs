@@ -2,10 +2,74 @@
 //! wrappers. Each lives here because it beat the Rust version clearly in a
 //! head-to-head benchmark with bit-identical output (see README, "Language
 //! competition"); the losing implementations were deleted.
+//!
+//! On x86-64 most kernels come in two builds, for CPUs with AVX2 and with
+//! SSE4.1. Those the game needs on any CPU have a third, `_port` (ARM64; on
+//! x86-64 the tests check it gives the same). Those that are x86-64 only
+//! (assembly, and the AVX2 parts of Vivid) have, elsewhere, stand-ins that
+//! are never called: their wrappers ask the CPU first.
+
+/// Whether the CPU has an x86-64 feature (never, on other CPUs).
+#[macro_export]
+macro_rules! has {
+    ($f:tt) => {{
+        #[cfg(target_arch = "x86_64")]
+        let yes = std::arch::is_x86_feature_detected!($f);
+        #[cfg(not(target_arch = "x86_64"))]
+        let yes = false;
+        yes
+    }};
+}
+
+/// Kernels that exist on x86-64 only; elsewhere, stand-ins never called.
+macro_rules! x86_only {
+    ($( $(#[$m:meta])* fn $f:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)?; )*) => {
+        #[cfg(target_arch = "x86_64")]
+        unsafe extern "C" { $( $(#[$m])* fn $f($($a: $t),*) $(-> $r)?; )* }
+        $(
+            #[cfg(not(target_arch = "x86_64"))]
+            #[allow(unused_variables, clippy::too_many_arguments)]
+            unsafe extern "C" fn $f($($a: $t),*) $(-> $r)? {
+                unreachable!(concat!(stringify!($f), " is for x86-64 only"))
+            }
+        )*
+    };
+}
+
+/// Of the three builds of a kernel, the one for `build`.
+macro_rules! pick {
+    ($build:expr, $avx2:ident, $sse41:ident, $port:ident) => {
+        match $build {
+            $crate::Build::Avx2 => $avx2,
+            $crate::Build::Sse41 => $sse41,
+            $crate::Build::Port => $port,
+        }
+    };
+}
+
+/// The build of a kernel that this CPU runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    Avx2,
+    Sse41,
+    Port,
+}
+
+impl Build {
+    pub fn of_this_cpu() -> Build {
+        if has!("avx2") {
+            Build::Avx2
+        } else if has!("sse4.1") {
+            Build::Sse41
+        } else {
+            Build::Port
+        }
+    }
+}
 
 /// 2D fBm and 3D gradient noise (Zig, `@Vector` SIMD).
 pub mod noise {
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_fbm_avx2(
             x0: i32,
             z0: i32,
@@ -29,6 +93,19 @@ pub mod noise {
         fn kbx_caves_avx2(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
         fn kbx_caves_sse41(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
     }
+    unsafe extern "C" {
+        fn kbx_fbm_port(
+            x0: i32,
+            z0: i32,
+            nx: i32,
+            nz: i32,
+            div: f32,
+            seed: u32,
+            octaves: i32,
+            out: *mut f32,
+        );
+        fn kbx_caves_port(x0: i32, z0: i32, seed: u32, top: i32, mask: *mut u8);
+    }
 
     /// Fractal noise of `octaves` at the `nx * nz` points (x0 + i, z0 + j) /
     /// `div`, x fastest. A point has the same value whatever grid it is in.
@@ -47,11 +124,12 @@ pub mod noise {
                 && div >= 8.0
                 && octaves <= 4
         );
-        let f = if std::arch::is_x86_feature_detected!("avx2") {
-            kbx_fbm_avx2
-        } else {
-            kbx_fbm_sse41
-        };
+        let f = pick!(
+            crate::Build::of_this_cpu(),
+            kbx_fbm_avx2,
+            kbx_fbm_sse41,
+            kbx_fbm_port
+        );
         // SAFETY: `out` has all the points; 256 of them at least 1 / 8 of a
         // cell apart, 8 times finer in the last octave, fit in its tables.
         unsafe {
@@ -72,11 +150,12 @@ pub mod noise {
     /// for y = 4 ..= `top`; x fastest, then z, then y.
     pub fn caves((x0, z0): (i32, i32), seed: u32, top: i32, mask: &mut [u8]) {
         assert!((0..128).contains(&top) && mask.len() == 16 * 16 * 128);
-        let f = if std::arch::is_x86_feature_detected!("avx2") {
-            kbx_caves_avx2
-        } else {
-            kbx_caves_sse41
-        };
+        let f = pick!(
+            crate::Build::of_this_cpu(),
+            kbx_caves_avx2,
+            kbx_caves_sse41,
+            kbx_caves_port
+        );
         // SAFETY: `mask` has the 128 layers.
         unsafe { f(x0, z0, seed, top, mask.as_mut_ptr()) }
     }
@@ -87,7 +166,7 @@ pub mod noise {
 
         #[test]
         fn noise_is_the_same_in_any_grid_and_on_any_cpu() {
-            if !std::arch::is_x86_feature_detected!("avx2") {
+            if !has!("avx2") {
                 return;
             }
             let (x0, z0) = (-300, 77);
@@ -117,6 +196,25 @@ pub mod noise {
             unsafe { kbx_caves_sse41(160, -32, 5, 110, b.as_mut_ptr()) };
             assert!(a == b && (100..8000).contains(&a.iter().map(|&v| v as u32).sum::<u32>()));
         }
+
+        /// The build for other CPUs (ARM64) gives the same bits.
+        #[test]
+        fn the_portable_noise_is_the_same() {
+            for (div, octaves) in [(420.0, 4), (40.0, 2), (22.0, 4), (9.0, 1)] {
+                let (mut a, mut b) = (vec![0f32; 48 * 20], vec![0f32; 48 * 20]);
+                fbm((-300, 77), (48, 20), div, 9, octaves, &mut a);
+                // SAFETY: `b` has every point.
+                unsafe { kbx_fbm_port(-300, 77, 48, 20, div, 9, octaves as i32, b.as_mut_ptr()) };
+                assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()));
+            }
+            for (x, z, seed, top) in [(160, -32, 5, 110), (-4096, 800, 77, 127), (0, 0, 1, 40)] {
+                let (mut a, mut b) = (vec![0u8; 32768], vec![0u8; 32768]);
+                caves((x, z), seed, top, &mut a);
+                // SAFETY: `b` has the 128 layers.
+                unsafe { kbx_caves_port(x, z, seed, top, b.as_mut_ptr()) };
+                assert!(a == b);
+            }
+        }
     }
 }
 
@@ -142,8 +240,21 @@ pub mod lod {
     pub const REGION: usize = 48 * 48 * 128;
     pub const GRID: usize = 24 * 24 * 64;
 
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_lod_build(
+            blocks: *const u8,
+            sky: *const u8,
+            blk: *const u8,
+            out_blocks: *mut u8,
+            out_cover: *mut u8,
+            out_sky: *mut u8,
+            out_blk: *mut u8,
+            ids: *const LodIds,
+        );
+    }
+    unsafe extern "C" {
+        /// Other CPUs: `zig/lod.zig`, the runner-up of round 27.
+        fn kbx_lod_port(
             blocks: *const u8,
             sky: *const u8,
             blk: *const u8,
@@ -157,12 +268,25 @@ pub mod lod {
 
     /// `out` = (blocks, cover, sky, block light) of the grid.
     pub fn build(blocks: &[u8], sky: &[u8], blk: &[u8], out: [&mut [u8]; 4], ids: &LodIds) {
+        build_with(cfg!(target_arch = "x86_64"), blocks, sky, blk, out, ids)
+    }
+
+    fn build_with(
+        asm: bool,
+        blocks: &[u8],
+        sky: &[u8],
+        blk: &[u8],
+        out: [&mut [u8]; 4],
+        ids: &LodIds,
+    ) {
         assert!(blocks.len() == REGION && sky.len() == REGION && blk.len() == REGION);
         let [ob, oc, os, ol] = out;
         assert!(ob.len() == GRID && oc.len() == GRID && os.len() == GRID && ol.len() == GRID);
-        // SAFETY: sizes checked above.
+        let f = if asm { kbx_lod_build } else { kbx_lod_port };
+        // SAFETY: sizes checked above; the assembly only on x86-64 (SSE4.1,
+        // which the game asks for there).
         unsafe {
-            kbx_lod_build(
+            f(
                 blocks.as_ptr(),
                 sky.as_ptr(),
                 blk.as_ptr(),
@@ -172,6 +296,64 @@ pub mod lod {
                 ol.as_mut_ptr(),
                 ids,
             )
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    mod tests {
+        use super::*;
+
+        /// The build for other CPUs gives the cells the mesher reads as the
+        /// assembly does.
+        #[test]
+        fn the_portable_lod_is_the_same() {
+            let ids = LodIds {
+                water: 9,
+                flow_lo: 20,
+                flow_hi: 27,
+                glass: 18,
+                clear_lo: 192,
+                clear_hi: 207,
+                leaves: 5,
+                leaf_lo: 36,
+                leaf_hi: 39,
+            };
+            let pool = [0u8, 0, 0, 1, 2, 3, 5, 9, 9, 18, 20, 24, 36, 39, 64, 195, 7];
+            let mut r = kbx_math::Rng::new(5);
+            for case in 0..4 {
+                let mut pick = |n: usize| (r.unit() * n as f32) as usize % n;
+                let blocks: Vec<u8> = (0..REGION)
+                    .map(|i| {
+                        if i / 2304 > 30 + case * 25 {
+                            0
+                        } else {
+                            pool[pick(pool.len())]
+                        }
+                    })
+                    .collect();
+                let sky: Vec<u8> = (0..REGION).map(|_| pick(16) as u8).collect();
+                let blk: Vec<u8> = (0..REGION).map(|_| pick(16) as u8).collect();
+                let mut out: Vec<Vec<u8>> = (0..8).map(|_| vec![0u8; GRID]).collect();
+                let (a, b) = out.split_at_mut(4);
+                let [a0, a1, a2, a3] = a else { unreachable!() };
+                let [b0, b1, b2, b3] = b else { unreachable!() };
+                build_with(true, &blocks, &sky, &blk, [a0, a1, a2, a3], &ids);
+                build_with(false, &blocks, &sky, &blk, [b0, b1, b2, b3], &ids);
+                for k in 0..4 {
+                    for y in 0..64 {
+                        for z in 7..17 {
+                            for x in 7..17 {
+                                let i = (y * 24 + z) * 24 + x;
+                                assert_eq!(
+                                    out[k][i],
+                                    out[k + 4][i],
+                                    "case {case}, grid {k}, {x} {y} {z}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -193,15 +375,17 @@ pub mod light {
     const STRIDE: usize = RW + 2;
     const PLANE: usize = STRIDE * (H + 2);
 
-    macro_rules! both {
-        ($($f:ident $g:ident ($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
-            unsafe extern "C" { $(fn $f($($a: $t),*) $(-> $r)?; fn $g($($a: $t),*) $(-> $r)?;)* }
+    // The three builds of each step (see `Build`).
+    macro_rules! three {
+        ($($f:ident $g:ident $p:ident ($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
+            x86_only! { $(fn $f($($a: $t),*) $(-> $r)?; fn $g($($a: $t),*) $(-> $r)?;)* }
+            unsafe extern "C" { $(fn $p($($a: $t),*) $(-> $r)?;)* }
         };
     }
-    both! {
-        kbx_bits_rows_avx2 kbx_bits_rows_sse41 (blocks: *const u8, layers: i32, sets: *const u8, out: *mut u64) -> i32;
-        kbx_bits_bytes_avx2 kbx_bits_bytes_sse41 (planes: *const u64, layers: i32, out: *mut u8);
-        kbx_flood_avx2 kbx_flood_sse41 (absorbs: *const u64, top: i32, sun: i32, lamps: *const u32, n: i32, level: *mut u64, work: *mut u64);
+    three! {
+        kbx_bits_rows_avx2 kbx_bits_rows_sse41 kbx_bits_rows_port (blocks: *const u8, layers: i32, sets: *const u8, out: *mut u64) -> i32;
+        kbx_bits_bytes_avx2 kbx_bits_bytes_sse41 kbx_bits_bytes_port (planes: *const u64, layers: i32, out: *mut u8);
+        kbx_flood_avx2 kbx_flood_sse41 kbx_flood_port (absorbs: *const u64, top: i32, sun: i32, lamps: *const u32, n: i32, level: *mut u64, work: *mut u64);
     }
 
     /// Kinds of blocks light gets into, and how much of it they absorb.
@@ -294,18 +478,11 @@ pub mod light {
     /// Sky and lamp light (0..=15) of the cells of rows `ROWS`; x fastest,
     /// then z, then y.
     pub fn compute(blocks: &[u8], sky: &mut [u8], blk: &mut [u8], of: &Blocks, s: &mut Scratch) {
-        compute_with(
-            std::arch::is_x86_feature_detected!("avx2"),
-            blocks,
-            sky,
-            blk,
-            of,
-            s,
-        );
+        compute_with(crate::Build::of_this_cpu(), blocks, sky, blk, of, s);
     }
 
     fn compute_with(
-        avx2: bool,
+        build: crate::Build,
         blocks: &[u8],
         sky: &mut [u8],
         blk: &mut [u8],
@@ -314,8 +491,8 @@ pub mod light {
     ) {
         assert!(blocks.len() == RVOL && sky.len() == RVOL && blk.len() == RVOL);
         assert!(
-            avx2 || std::arch::is_x86_feature_detected!("sse4.1"),
-            "Kebitx needs a CPU with SSE4.1"
+            build != crate::Build::Avx2 || has!("avx2"),
+            "this CPU has no AVX2"
         );
         // One layer of sky over the highest block: all is lit from there on.
         let layers = blocks
@@ -327,11 +504,12 @@ pub mod light {
         // SAFETY: `open`, `level` and `work` have the planes the kernels
         // use, `layers` is at most `H`, and the CPU has the instructions.
         unsafe {
-            let rows = if avx2 {
-                kbx_bits_rows_avx2
-            } else {
-                kbx_bits_rows_sse41
-            };
+            let rows = pick!(
+                build,
+                kbx_bits_rows_avx2,
+                kbx_bits_rows_sse41,
+                kbx_bits_rows_port
+            );
             let shines = rows(
                 blocks.as_ptr(),
                 sunny as i32,
@@ -339,16 +517,13 @@ pub mod light {
                 s.open.as_mut_ptr(),
             ) != 0;
             let light = |layers: usize, sun: bool, s: &mut Scratch, out: &mut [u8]| {
-                let flood = if avx2 {
-                    kbx_flood_avx2
-                } else {
-                    kbx_flood_sse41
-                };
-                let bytes = if avx2 {
-                    kbx_bits_bytes_avx2
-                } else {
-                    kbx_bits_bytes_sse41
-                };
+                let flood = pick!(build, kbx_flood_avx2, kbx_flood_sse41, kbx_flood_port);
+                let bytes = pick!(
+                    build,
+                    kbx_bits_bytes_avx2,
+                    kbx_bits_bytes_sse41,
+                    kbx_bits_bytes_port
+                );
                 let n = if sun { 0 } else { s.lamps.len() };
                 flood(
                     s.open.as_ptr(),
@@ -463,11 +638,17 @@ pub mod light {
                 spread(&blocks, &opacity, &mut want_sky, all.clone());
                 (0..RVOL).for_each(|i| want_blk[i] = emission[blocks[i] as usize]);
                 spread(&blocks, &opacity, &mut want_blk, all);
-                for avx2 in [false, true] {
-                    if avx2 && !std::arch::is_x86_feature_detected!("avx2") {
+                use crate::Build::*;
+                for build in [Port, Sse41, Avx2] {
+                    let here = match build {
+                        Port => true,
+                        Sse41 => has!("sse4.1"),
+                        Avx2 => has!("avx2"),
+                    };
+                    if !here {
                         continue;
                     }
-                    compute_with(avx2, &blocks, &mut sky, &mut blk, &of, &mut s);
+                    compute_with(build, &blocks, &mut sky, &mut blk, &of, &mut s);
                     let wrong = |a: &[u8], b: &[u8]| {
                         (a.iter().zip(b).enumerate())
                             .position(|(i, (x, y))| ROWS.contains(&(i / RW % RW)) && x != y)
@@ -475,7 +656,7 @@ pub mod light {
                     assert_eq!(
                         (wrong(&sky, &want_sky), wrong(&blk, &want_blk)),
                         (None, None),
-                        "case {case}, AVX2 {avx2}"
+                        "case {case}, {build:?}"
                     );
                 }
             }
@@ -606,7 +787,7 @@ pub mod post {
 /// CRC-32 by carry-less multiplication folding (x86-64 assembly, round 5
 /// winner: x50 over the byte-table Rust version, x11.6 over C slicing-by-8).
 pub mod crc {
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_asm_crc32_fold(state: u32, p: *const u8, n: usize) -> u32;
     }
 
@@ -615,10 +796,7 @@ pub mod crc {
     pub fn available() -> bool {
         use std::sync::OnceLock;
         static OK: OnceLock<bool> = OnceLock::new();
-        *OK.get_or_init(|| {
-            std::arch::is_x86_feature_detected!("pclmulqdq")
-                && std::arch::is_x86_feature_detected!("avx")
-        })
+        *OK.get_or_init(|| has!("pclmulqdq") && has!("avx"))
     }
 
     /// Standard CRC-32 (IEEE, init / final inversion). The 16-byte multiple
@@ -688,7 +866,7 @@ pub mod vlight {
 /// Nearest-neighbour scaling of pixel rows (x86-64 assembly, round 8 winner:
 /// x1.17 over C and Rust intrinsics, x4.6 over scalar Rust).
 pub mod blit {
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_asm_scale_row(dst: *mut u32, n: usize, src: *const u32, src_w: usize, step: u32);
         fn kbx_asm_pack_row(dst: *mut u8, src: *const u32, n: usize, p: *const Pack);
     }
@@ -702,7 +880,7 @@ pub mod blit {
         }
         assert!(dst.len() < 32768 && src.len() < 32768);
         let step = ((src.len() << 16) / dst.len()) as u32;
-        if dst.len() >= src.len() && std::arch::is_x86_feature_detected!("avx2") {
+        if dst.len() >= src.len() && has!("avx2") {
             // SAFETY: AVX2 is present; every index is below `src.len()`
             // and the kernel checks that its 8-pixel loads fit in `src`.
             unsafe { kbx_asm_scale_row(dst.as_mut_ptr(), dst.len(), src.as_ptr(), src.len(), step) }
@@ -729,7 +907,7 @@ pub mod blit {
     pub fn pack_row(dst: &mut [u8], src: &[u32], p: &Pack) {
         assert!((1..=4).contains(&p.bytes) && dst.len() >= src.len() * p.bytes as usize);
         assert!(p.right.iter().chain(&p.left).all(|&s| s < 32));
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has!("avx2") {
             // SAFETY: AVX2 is present and the lengths are checked.
             unsafe { kbx_asm_pack_row(dst.as_mut_ptr(), src.as_ptr(), src.len(), p) }
         } else {
@@ -978,14 +1156,13 @@ pub mod walk {
         count: u32,
     }
 
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_asm_walk(w: *const Raw) -> usize;
     }
 
     /// Walks from `seeds` (already marked in `visited`) and returns the
     /// filled sections reached, in the order they were.
     pub fn walk(g: &mut Grid, seeds: &[Node]) -> Vec<Node> {
-        use std::arch::is_x86_feature_detected as has;
         let simd = has!("avx") && has!("bmi1") && has!("bmi2");
         walk_with(g, seeds, simd)
     }
@@ -1229,7 +1406,7 @@ pub mod vivid {
     unsafe impl Sync for Light {}
     unsafe impl Sync for Frame {}
 
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_vivid_row(
             c: *const Frame,
             color: *mut u32,
@@ -1401,7 +1578,7 @@ pub mod lightvol {
     pub const CENTRE: usize = 15;
     pub const CELLS: usize = SIDE * SIDE * SIDE;
 
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_asm_light_sweep(vis: *mut u8, air: *const u8, frac: *const f32, reach: i32);
         fn kbx_asm_light_merge(
             out: *mut u16,
@@ -1560,7 +1737,7 @@ pub mod lightvol {
 
         #[test]
         fn light_follows_the_formula_and_stops_at_walls() {
-            if !std::arch::is_x86_feature_detected!("avx2") {
+            if !has!("avx2") {
                 return;
             }
             let mut cells = Cells::default();
@@ -1674,7 +1851,7 @@ pub mod fall {
         }
     }
 
-    unsafe extern "C" {
+    x86_only! {
         fn kbx_fall_avx2(
             q: *const Fall,
             color: *mut u32,
@@ -1683,6 +1860,15 @@ pub mod fall {
             n: i32,
         );
         fn kbx_fall_sse41(
+            q: *const Fall,
+            color: *mut u32,
+            depth: *const f32,
+            seed: *const f32,
+            n: i32,
+        );
+    }
+    unsafe extern "C" {
+        fn kbx_fall_port(
             q: *const Fall,
             color: *mut u32,
             depth: *const f32,
@@ -1710,13 +1896,12 @@ pub mod fall {
         // SAFETY: sizes checked; pixels are clipped to the image and columns
         // to the grid; the CPU has what each version needs.
         unsafe {
-            let f = if std::arch::is_x86_feature_detected!("avx2") {
-                kbx_fall_avx2
-            } else if std::arch::is_x86_feature_detected!("sse4.1") {
-                kbx_fall_sse41
-            } else {
-                return;
-            };
+            let f = pick!(
+                crate::Build::of_this_cpu(),
+                kbx_fall_avx2,
+                kbx_fall_sse41,
+                kbx_fall_port
+            );
             f(&q, color, depth, seed.as_ptr(), n as i32);
         }
     }
@@ -1724,6 +1909,52 @@ pub mod fall {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn the_portable_drops_are_the_same() {
+            if !has!("sse4.1") {
+                return;
+            }
+            let (w, h) = (256usize, 160usize);
+            let mut r = kbx_math::Rng::new(3);
+            let seed: Vec<f32> = (0..3 * 4096).map(|_| r.unit()).collect();
+            let top: Vec<f32> = (0..GRID * GRID)
+                .map(|i| (i % 7) as f32 * 3.0 - 6.0)
+                .collect();
+            let depth: Vec<f32> = (0..w * h).map(|i| (i % 13) as f32 * 0.02).collect();
+            for (sway, step) in [(0.0, [0.05, -0.8, 0.0]), (0.4, [0.01, -0.1, 0.02])] {
+                let q = Fall {
+                    r: [0.8, 0.0, -0.6],
+                    u: [0.0, 1.0, 0.0],
+                    f: [0.6, 0.0, 0.8],
+                    fpx: 128.0,
+                    cx: 128.0,
+                    cy: 80.0,
+                    shift: [0.3, 0.7, 0.1],
+                    size: [30.0, 20.0, 30.0],
+                    step,
+                    sway,
+                    phase: 0.25,
+                    width: 0.03,
+                    org: [-16.0, -16.0],
+                    w: w as i32,
+                    h: h as i32,
+                    y0: 0,
+                    y1: h as i32,
+                    color: 0xC8D8FF,
+                    alpha: 180.0,
+                    top: top.as_ptr(),
+                };
+                let n = (seed.len() / 3) as i32;
+                let (mut a, mut b) = (vec![0x30_4050u32; w * h], vec![0x30_4050u32; w * h]);
+                // SAFETY: the image, its depths and the heights are whole.
+                unsafe {
+                    kbx_fall_sse41(&q, a.as_mut_ptr(), depth.as_ptr(), seed.as_ptr(), n);
+                    kbx_fall_port(&q, b.as_mut_ptr(), depth.as_ptr(), seed.as_ptr(), n);
+                }
+                assert!(a == b && a.iter().any(|&p| p != 0x30_4050));
+            }
+        }
 
         #[test]
         fn drops_fall_in_front_of_what_is_far_and_not_under_roofs() {

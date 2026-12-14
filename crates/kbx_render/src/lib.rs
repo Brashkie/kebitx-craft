@@ -2,12 +2,14 @@
 //!
 //! No GPU API of any kind: triangles are transformed, clipped and rasterized
 //! on the CPU across all cores, into a framebuffer the platform layer blits.
+// Vivid and the AVX2 rasterizer are x86-64 only: elsewhere parts of them are
+// never reached.
+#![cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 
 #[cfg(target_arch = "x86_64")]
 mod band;
 mod cull;
 pub mod raster;
-#[cfg(target_arch = "x86_64")]
 mod shadow;
 pub mod span;
 pub mod texture;

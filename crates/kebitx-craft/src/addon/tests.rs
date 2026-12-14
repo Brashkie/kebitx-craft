@@ -1,11 +1,14 @@
-//! The compiled code against an interpreter of the same programs, on random
-//! programs and a fake game that records every call; then the example
-//! add-ons in a real world.
+//! The compiled code against the interpreter (`interp`, what other CPUs
+//! run), on random programs and a fake game that records every call; then
+//! the example add-ons in a real world, with whichever this CPU uses.
+// Off x86-64 there is no machine code to hold the interpreter against: the
+// fake game and the random programs wait for it.
+#![cfg_attr(not(target_arch = "x86_64"), allow(dead_code, unused_imports))]
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 
-use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, Structure, apply};
+use super::ir::{Entry, Expr, Func, Op, Piece, Stmt, Structure};
 use super::run::{Env, FUEL};
 use super::*;
 use crate::inventory::Inventory;
@@ -131,135 +134,6 @@ fn fake_api(f: &mut Fake) -> Api {
         biome,
         get_rain,
         set_rain,
-    }
-}
-
-// ---- the reference --------------------------------------------------------------
-
-/// Runs a program directly. `Err` = out of fuel.
-struct Interpreter<'a> {
-    env: &'a mut Env,
-    vars: &'a mut [i32],
-    locals: Vec<i32>,
-}
-
-impl Interpreter<'_> {
-    fn eval(&mut self, e: &Expr) -> i32 {
-        let api = self.env.api;
-        let env: *mut Env = self.env;
-        match e {
-            Expr::Const(v) => *v,
-            Expr::Var(k) => self.vars[*k],
-            Expr::Local(k) => self.locals[*k],
-            Expr::Not(a) => (self.eval(a) == 0) as i32,
-            Expr::Neg(a) => self.eval(a).wrapping_neg(),
-            Expr::Bin(Op::And, a, b) => (self.eval(a) != 0 && self.eval(b) != 0) as i32,
-            Expr::Bin(Op::Or, a, b) => (self.eval(a) != 0 || self.eval(b) != 0) as i32,
-            Expr::Bin(op, a, b) => {
-                let a = self.eval(a);
-                apply(*op, a, self.eval(b))
-            }
-            Expr::Call(f, args) => {
-                let v: Vec<i32> = args.iter().map(|a| self.eval(a)).collect();
-                let (mut pos, mut target) = ([0f32; 3], [0i32; 3]);
-                unsafe {
-                    let ctx = (*api).ctx;
-                    match f {
-                        Func::Block => ((*api).get_block)(ctx, v[0], v[1], v[2]),
-                        Func::Surface => ((*api).surface_y)(ctx, v[0], v[1]),
-                        Func::Biome => ((*api).biome)(ctx, v[0], v[1]),
-                        Func::Raining => ((*api).get_rain)(ctx),
-                        Func::Random => ((*env).random)(env, v[0]),
-                        Func::Min => v[0].min(v[1]),
-                        Func::Max => v[0].max(v[1]),
-                        Func::Abs => v[0].wrapping_abs(),
-                        Func::Player(a) => {
-                            ((*api).player_pos)(ctx, pos.as_mut_ptr());
-                            pos[*a as usize].floor() as i32
-                        }
-                        Func::Hour => (((*api).get_time)(ctx) * 24.0 + 6.0) as i32 % 24,
-                        Func::Target => ((*api).player_target)(ctx, target.as_mut_ptr()),
-                        Func::TargetAt(a) => {
-                            ((*api).player_target)(ctx, target.as_mut_ptr());
-                            target[*a as usize]
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn run(&mut self, body: &[Stmt]) -> Result<(), ()> {
-        for s in body {
-            let (api, env): (_, *mut Env) = (self.env.api, self.env);
-            unsafe {
-                let ctx = (*api).ctx;
-                match s {
-                    Stmt::Set(k, e) => self.vars[*k] = self.eval(e),
-                    Stmt::Say(pieces) => {
-                        for p in pieces {
-                            match p {
-                                Piece::Text(t) => ((*env).text)(env, t.as_ptr(), t.len() as u32),
-                                Piece::Number(e) => {
-                                    let n = self.eval(e);
-                                    ((*env).number)(env, n);
-                                }
-                            }
-                        }
-                        ((*env).say)(env);
-                    }
-                    Stmt::Place {
-                        block,
-                        at: [x, y, z],
-                    } => {
-                        let (x, y, z) = (self.eval(x), self.eval(y), self.eval(z));
-                        ((*api).set_block)(ctx, x, y, z, self.eval(block));
-                    }
-                    Stmt::Give { block, count } => {
-                        let b = self.eval(block);
-                        ((*api).give)(ctx, b, self.eval(count));
-                    }
-                    Stmt::Spawn { kind, at: [x, z] } => {
-                        let x = self.eval(x);
-                        ((*api).spawn_creature)(ctx, *kind, x, self.eval(z));
-                    }
-                    Stmt::Sound(n) => ((*api).play_sound)(ctx, *n),
-                    Stmt::Weather(r) => ((*api).set_rain)(ctx, *r as i32),
-                    Stmt::Build {
-                        what,
-                        at: [x, y, z],
-                    } => {
-                        let (w, x, y) = (self.eval(what), self.eval(x), self.eval(y));
-                        let z = self.eval(z);
-                        ((*env).build)(env, w, x, y, z);
-                    }
-                    Stmt::Hour(e) => {
-                        ((*api).set_time)(ctx, self.eval(e).wrapping_sub(6) as f32 / 24.0)
-                    }
-                    Stmt::If(t, yes, no) => {
-                        let body = if self.eval(t) != 0 { yes } else { no };
-                        self.run(body)?;
-                    }
-                    Stmt::Repeat {
-                        times,
-                        counter,
-                        body,
-                    } => {
-                        let n = self.eval(times);
-                        self.locals[*counter] = 0;
-                        while self.locals[*counter] < n {
-                            self.env.fuel -= 1;
-                            if self.env.fuel < 0 {
-                                return Err(());
-                            }
-                            self.run(body)?;
-                            self.locals[*counter] += 1;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -397,6 +271,7 @@ fn body(r: &mut Rng, depth: u64, locals: usize, most: &mut usize) -> Vec<Stmt> {
 }
 
 #[test]
+#[cfg(target_arch = "x86_64")]
 fn compiled_code_matches_the_interpreter() {
     let mut r = Rng(kbx_math::Rng::new(0xD00D_F00D));
     let structures = some_structures();
@@ -434,17 +309,10 @@ fn compiled_code_matches_the_interpreter() {
         unsafe {
             std::mem::transmute::<*const c_void, EntryFn>(code.at(at))(&mut e1, args.as_ptr())
         };
-        let mut e2 = Env::new(&api2, std::ptr::null_mut(), 77, &structures);
+        let mut e2 = Env::new(&api2, v2.as_mut_ptr(), 77, &structures);
         e2.fuel = fuel;
-        let mut locals = args.to_vec();
-        locals.resize(most, 0);
-        let stopped = Interpreter {
-            env: &mut e2,
-            vars: &mut v2,
-            locals,
-        }
-        .run(&program.body)
-        .is_err();
+        interp::run(&program, &mut e2, &args);
+        let stopped = e2.stopped != 0;
         // A line left half written does not count.
         assert_eq!(f1.calls, f2.calls, "program {k}: {program:?}");
         assert_eq!(
@@ -465,6 +333,7 @@ fn compiled_code_matches_the_interpreter() {
 /// `cargo test --release -p kebitx-craft addon_speed -- --ignored --nocapture`
 #[test]
 #[ignore]
+#[cfg(target_arch = "x86_64")]
 fn addon_speed() {
     let source = r#"{ "format": 1, "name": "t", "vars": { "s": 0 }, "on": [ { "event": "start", "do":
         { "repeat": 99999, "as": "i", "do": { "if": "i % 3 == 0 && s < 1000000 || i * 7 > s", "then": "s += i / 2", "else": "s -= i + 1" } } } ] }"#;
@@ -478,21 +347,15 @@ fn addon_speed() {
         let t = std::time::Instant::now();
         let mut env = Env::new(&api, v1.as_mut_ptr(), 1, &[]);
         unsafe {
-            std::mem::transmute::<*const c_void, EntryFn>(addon.code.at(addon.on[0].1))(
-                &mut env,
-                [0; 4].as_ptr(),
-            )
+            std::mem::transmute::<*const c_void, EntryFn>(match &addon.engine {
+                Engine::Machine(code, _) => code.at(addon.on[0].1),
+                Engine::Walk(_) => return,
+            })(&mut env, [0; 4].as_ptr())
         };
         best[0] = best[0].min(t.elapsed().as_secs_f64());
         let t = std::time::Instant::now();
-        let mut env = Env::new(&api, std::ptr::null_mut(), 1, &[]);
-        Interpreter {
-            env: &mut env,
-            vars: &mut v2,
-            locals: vec![0; 1],
-        }
-        .run(&p.on[0].1.body)
-        .unwrap();
+        let mut env = Env::new(&api, v2.as_mut_ptr(), 1, &[]);
+        interp::run(&p.on[0].1, &mut env, &[]);
         best[1] = best[1].min(t.elapsed().as_secs_f64());
     }
     assert_eq!(v1, v2);
@@ -724,8 +587,13 @@ fn json_yaml_and_toml_say_the_same() {
     let toml = "format = 1\nname = 't'\nvars = { n = 0 }\n[[on]]\nevent = 'broken'\nif = 'y < 40'\ndo = ['n += 1', { say = '{n}' }]\n";
     let code = |s: &str, l| {
         let a = Addon::compile(s, l).unwrap();
-        // SAFETY: inside the mapping.
-        unsafe { std::slice::from_raw_parts(a.code.at(0) as *const u8, a.size).to_vec() }
+        match &a.engine {
+            // SAFETY: inside the mapping.
+            super::Engine::Machine(code, size) => unsafe {
+                std::slice::from_raw_parts(code.at(0) as *const u8, *size).to_vec()
+            },
+            super::Engine::Walk(entries) => format!("{entries:?}").into_bytes(),
+        }
     };
     let j = code(json, Language::Yaml);
     assert_eq!(j, code(yaml, Language::Yaml));

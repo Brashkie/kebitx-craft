@@ -5,9 +5,49 @@
  * Fortran): the masks of each step kept apart and joined at the end made C
  * x1.3 faster, with and without AVX2, level with Zig, ASM and Rust; looking
  * a class byte up per block instead lost (x2.2 slower). This file is built
- * twice: WIDE says with which width. */
-#include <immintrin.h>
+ * twice on x86-64 (WIDE says with which width), and once with PORT for any
+ * CPU: plain C, the same results (ARM64; on x86-64, for the tests). */
 #include <stdint.h>
+
+enum { STRIDE = 50, PLANE = 50 * 130, SIDE = 48, LAYER = SIDE * SIDE };
+
+#ifdef PORT
+int32_t kbx_bits_rows_port(const uint8_t *blocks, int32_t layers, const uint8_t *sets, uint64_t *out) {
+    uint8_t cls[256];
+    for (int b = 0; b < 256; b++) {
+        cls[b] = 0;
+        for (int k = 0; k < 5; k++)
+            cls[b] |= (uint8_t)((sets[k * 64 + (b >> 7) * 32 + (b & 15)] >> (b >> 4 & 7) & 1) << k);
+    }
+    uint8_t any = 0;
+    for (int y = 0; y < layers; y++)
+        for (int z = 0; z < SIDE; z++) {
+            const uint8_t *row = blocks + (y * SIDE + z) * SIDE;
+            uint64_t w[4] = {0, 0, 0, 0};
+            for (int x = 0; x < SIDE; x++) {
+                const uint8_t c = cls[row[x]];
+                any |= c;
+                for (int k = 0; k < 4; k++) w[k] |= (uint64_t)(c >> k & 1) << x;
+            }
+            for (int k = 0; k < 4; k++) out[k * PLANE + (y + 1) * STRIDE + z + 1] = w[k];
+        }
+    return (any & 16) != 0;
+}
+
+void kbx_bits_bytes_port(const uint64_t *planes, int32_t layers, uint8_t *out) {
+    for (int y = 0; y < layers; y++)
+        for (int z = 14; z < 34; z++) {
+            const uint64_t *p = planes + (y + 1) * STRIDE + z + 1;
+            uint8_t *o = out + (y * SIDE + z) * SIDE;
+            for (int x = 0; x < SIDE; x++) {
+                uint8_t v = 0;
+                for (int k = 0; k < 4; k++) v |= (uint8_t)((p[k * PLANE] >> x & 1) << k);
+                o[x] = v;
+            }
+        }
+}
+#else
+#include <immintrin.h>
 
 #ifdef WIDE
 #define NAME(n) n##_avx2
@@ -39,7 +79,6 @@ typedef __m128i V;
 #define NONE(v) _mm_testz_si128(v, v)
 #endif
 
-enum { STRIDE = 50, PLANE = 50 * 130, SIDE = 48, LAYER = SIDE * SIDE };
 #define BIT_OF_BYTE 0x8040201008040201ull
 
 /* Which cells of the first `layers` layers belong to each of 4 sets of
@@ -95,3 +134,4 @@ void NAME(kbx_bits_bytes)(const uint64_t *planes, int32_t layers, uint8_t *out) 
         }
     }
 }
+#endif

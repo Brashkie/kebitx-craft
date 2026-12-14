@@ -1,5 +1,5 @@
 # Kebitx Craft CI: builds and tests on every push to main and every pull
-# request, on Windows and Linux. Linux also plays the game on a virtual X
+# request, on Windows, Linux and Linux on ARM64. Linux also plays the game on a virtual X
 # server and a virtual sound card: the window, the keyboard, the sound and a
 # clean exit are checked for real.
 name: CI
@@ -90,6 +90,11 @@ jobs:
       - name: Test
         run: cargo test --release --workspace
 
+      # The interpreter ARM64 uses for add-ons, on the same tests: what the
+      # machine code does, it must do.
+      - name: Test add-ons with the interpreter
+        run: KBX_ADDON_ENGINE=interpreter cargo test --release -p kebitx-craft
+
       # Test tools only: the game itself links nothing but libc.
       - name: Install a virtual X server and sound server
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick pulseaudio pulseaudio-utils
@@ -102,5 +107,51 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-screenshots
+          path: smoke/
+          if-no-files-found: ignore
+
+  linux-arm64:
+    name: Linux ARM64 (build, test, draw frames)
+    runs-on: ubuntu-24.04-arm
+    env:
+      RUSTFLAGS: "-C target-cpu=native -D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        run: |
+          name="zig-aarch64-linux-$ZIG_VERSION"
+          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$name.tar.xz"
+          echo "f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Fortran compiler (gfortran)
+        run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y --no-install-recommends gfortran); gfortran --version
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build (whole workspace, no warnings allowed)
+        run: cargo build --release --workspace
+
+      # The portable kernels, the golden fingerprints of the world and the
+      # meshes, the server under attack and multiplayer over TCP, on ARM.
+      - name: Test
+        run: cargo test --release --workspace
+
+      # Test tool only: the game itself links nothing but libc.
+      - name: Draw frames on a virtual X server (benchmark mode)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+          mkdir -p smoke
+          xvfb-run -a -s "-screen 0 1280x720x24" ./target/release/kebitx-craft --bench 60 --no-save --mute --shot smoke/arm64.png
+          test -s smoke/arm64.png
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-screenshot
           path: smoke/
           if-no-files-found: ignore

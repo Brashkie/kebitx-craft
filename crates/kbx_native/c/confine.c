@@ -34,24 +34,38 @@
         BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND, 0, 1),    \
         FAIL(EPERM), RET(SECCOMP_RET_ALLOW)
 
+#if defined(__x86_64__)
+#define ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define ARCH AUDIT_ARCH_AARCH64
+#else
+#error "kbx_confine: which AUDIT_ARCH is this CPU?"
+#endif
+
 int kbx_confine(void) {
     const pid_t me = getpid();
     struct sock_filter code[] = {
         LOAD(arch),
-        IF_NOT(AUDIT_ARCH_X86_64, 1),
+        IF_NOT(ARCH, 1),
         BPF_JUMP(BPF_JMP | BPF_JA, 1, 0, 0),
         RET(SECCOMP_RET_KILL_PROCESS),
         LOAD(nr),
+#if defined(__x86_64__)
         /* The x32 numbers would be a way around all that follows. */
         BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
         RET(SECCOMP_RET_KILL_PROCESS),
+        /* The old calls, that newer CPUs (ARM64) never had: there only
+         * their `...at` forms exist, and those are below. */
+        NO(fork), NO(vfork), READ_ONLY(open, 1), NO(creat), NO(unlink), NO(rename), NO(mkdir), NO(rmdir),
+        NO(link), NO(symlink), NO(mknod), NO(chmod), NO(chown), NO(lchown), NO(utime), NO(utimes), NO(futimesat),
+#endif
         MISSING(435 /* clone3 */),
         MISSING(437 /* openat2 */),
         MISSING(425 /* io_uring_setup */),
         MISSING(426 /* io_uring_enter */),
         MISSING(427 /* io_uring_register */),
         /* Programs and other processes. */
-        NO(execve), NO(execveat), NO(fork), NO(vfork), NO(ptrace), NO(process_vm_readv), NO(process_vm_writev),
+        NO(execve), NO(execveat), NO(ptrace), NO(process_vm_readv), NO(process_vm_writev),
         NO(kill), NO(tkill), NO(setpgid), NO(setsid), NO(bpf), NO(perf_event_open), NO(userfaultfd),
         IF_NOT(__NR_tgkill, 4), ARG(0), IF_NOT((unsigned)me, 1), RET(SECCOMP_RET_ALLOW), FAIL(EPERM),
         IF_NOT(__NR_clone, 4), ARG(0), BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_THREAD, 0, 1), RET(SECCOMP_RET_ALLOW), FAIL(EPERM),
@@ -59,12 +73,13 @@ int kbx_confine(void) {
         NO(socket), NO(socketpair), NO(connect), NO(bind), NO(listen), NO(accept), NO(accept4),
         NO(shmget), NO(shmat), NO(msgget), NO(semget), NO(mq_open),
         /* Files. */
-        READ_ONLY(open, 1),
         READ_ONLY(openat, 2),
-        NO(creat), NO(unlink), NO(unlinkat), NO(rename), NO(renameat), NO(renameat2), NO(mkdir), NO(mkdirat), NO(rmdir),
-        NO(link), NO(linkat), NO(symlink), NO(symlinkat), NO(mknod), NO(mknodat), NO(truncate), NO(ftruncate),
-        NO(chmod), NO(fchmod), NO(fchmodat), NO(chown), NO(fchown), NO(lchown), NO(fchownat),
-        NO(utime), NO(utimes), NO(utimensat), NO(futimesat), NO(setxattr), NO(lsetxattr), NO(fsetxattr),
+#ifdef __NR_renameat
+        NO(renameat),
+#endif
+        NO(unlinkat), NO(renameat2), NO(mkdirat), NO(linkat), NO(symlinkat), NO(mknodat), NO(truncate), NO(ftruncate),
+        NO(fchmod), NO(fchmodat), NO(fchown), NO(fchownat),
+        NO(utimensat), NO(setxattr), NO(lsetxattr), NO(fsetxattr),
         NO(mount), NO(umount2), NO(pivot_root), NO(chroot), NO(unshare), NO(setns), NO(open_by_handle_at), NO(name_to_handle_at),
         /* Typing into the terminal the game was started from. */
         IF_NOT(__NR_ioctl, 4), ARG(1), IF_NOT(TIOCSTI, 1), FAIL(EPERM), RET(SECCOMP_RET_ALLOW),

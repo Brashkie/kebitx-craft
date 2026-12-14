@@ -214,8 +214,17 @@ fn caves(x0: i32, z0: i32, seed: u32, top: i32, mask: [*]u8) callconv(.C) void {
     }
 }
 
+// Named after the CPU it is built for: x86-64 with AVX2, with SSE4.1, or
+// any other (ARM64, or x86-64 at its baseline for the tests).
 comptime {
-    const wide = std.Target.x86.featureSetHas(@import("builtin").cpu.features, .avx2);
-    @export(&fbm, .{ .name = if (wide) "kbx_fbm_avx2" else "kbx_fbm_sse41" });
-    @export(&caves, .{ .name = if (wide) "kbx_caves_avx2" else "kbx_caves_sse41" });
+    const cpu = @import("builtin").cpu;
+    const x86 = cpu.arch == .x86_64;
+    const suffix = if (x86 and std.Target.x86.featureSetHas(cpu.features, .avx2))
+        "_avx2"
+    else if (x86 and std.Target.x86.featureSetHas(cpu.features, .sse4_1))
+        "_sse41"
+    else
+        "_port";
+    @export(&fbm, .{ .name = "kbx_fbm" ++ suffix });
+    @export(&caves, .{ .name = "kbx_caves" ++ suffix });
 }

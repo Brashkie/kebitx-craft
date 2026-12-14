@@ -15,9 +15,12 @@
 !
 ! Fortran won language-competition round 23: x20 over the flood with a queue
 ! in C it replaced. With this same formula Zig and C are within 1 %, ASM
-! within 5 %, and Rust takes x1.6. Built twice: WIDE is with AVX2.
+! within 5 %, and Rust takes x1.6. Built twice on x86-64 (WIDE is with
+! AVX2), and once more for any CPU (PORT: ARM64, and the tests).
 #ifdef WIDE
 #define SYMBOL "kbx_flood_avx2"
+#elif defined(PORT)
+#define SYMBOL "kbx_flood_port"
 #else
 #define SYMBOL "kbx_flood_sse41"
 #endif

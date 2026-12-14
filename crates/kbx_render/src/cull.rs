@@ -13,6 +13,7 @@ use std::arch::x86_64::*;
 
 use kbx_math::Vec3;
 
+#[cfg(target_arch = "x86_64")]
 use crate::raster::{NEAR, TILE, View};
 
 /// A box on the screen: the 8x8 tiles it may cover (inclusive) and a bound
@@ -156,7 +157,7 @@ impl HiddenSet {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
     use crate::raster::{Camera, Renderer};

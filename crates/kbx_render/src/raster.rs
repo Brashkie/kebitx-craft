@@ -642,6 +642,7 @@ impl Renderer {
         } else {
             (visible.clone(), Vec::new())
         };
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut rects: Vec<BoxRect> = Vec::new();
         #[cfg(target_arch = "x86_64")]
         if self.simd {

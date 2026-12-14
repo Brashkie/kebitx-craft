@@ -4,6 +4,7 @@
 //!
 //! Rust won language-competition round 14 (C was 6-7% behind, Zig 37-55%).
 
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
 use kbx_voxel::Quad;
@@ -34,6 +35,7 @@ pub struct Caster<'a> {
 ///
 /// # Safety
 /// AVX2 and SSE4.1; rows `y0..y1` of the map valid and only ours.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub unsafe fn cast(c: &Caster, quads: &[Quad]) {
     for q in quads {
@@ -77,6 +79,7 @@ pub fn bounds(c: &Caster, corners: impl Iterator<Item = [f32; 3]>) -> Option<[us
 ///
 /// # Safety
 /// As `cast`.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub unsafe fn cast_free(c: &Caster, p: &[[f32; 3]; 4]) {
     let edge = |k: usize| -> [f32; 3] { std::array::from_fn(|a| p[k][a] - p[0][a]) };
@@ -94,6 +97,17 @@ pub unsafe fn cast_free(c: &Caster, p: &[[f32; 3]; 4]) {
     unsafe { parallelogram(c, c.place(p[0]), [u1, v1], [u2, v2], grad) };
 }
 
+/// Other CPUs: Vivid, which casts the shadows, needs AVX2 and never runs
+/// there.
+#[cfg(not(target_arch = "x86_64"))]
+pub unsafe fn cast(_: &Caster, _: &[Quad]) {
+    unreachable!("shadows need AVX2")
+}
+#[cfg(not(target_arch = "x86_64"))]
+pub unsafe fn cast_free(_: &Caster, _: &[[f32; 3]; 4]) {
+    unreachable!("shadows need AVX2")
+}
+
 impl Caster<'_> {
     /// Texel column, row and height of a point.
     fn place(&self, p: [f32; 3]) -> [f32; 3] {
@@ -107,6 +121,7 @@ impl Caster<'_> {
 ///
 /// # Safety
 /// As `cast`.
+#[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn parallelogram(

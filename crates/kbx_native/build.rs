@@ -7,12 +7,19 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Sources; those of the `_TWICE` lists twice, for CPUs with and without AVX2.
-const C: [&str; 5] = ["post", "geom", "vivid", "fall", "confine"];
+/// Sources. On x86-64 those of the `_TWICE` lists are built twice, for CPUs
+/// with and without AVX2, and once more as on any other CPU (`_port`, for
+/// the tests that check it gives the same); elsewhere only that one.
+const C: [&str; 4] = ["post", "geom", "fall", "confine"];
 const C_TWICE: [&str; 1] = ["bits"];
+/// x86-64 only (with AVX2): Vivid, and the light of lamps that move.
+const C_X86: [&str; 1] = ["vivid"];
 const ZIG_TWICE: [&str; 1] = ["noise"];
+/// On every CPU (the LOD of the CPUs that are not x86-64).
+const ZIG_PORT: [&str; 1] = ["lod"];
 const FORTRAN: [&str; 1] = ["vlight"];
 const FORTRAN_TWICE: [&str; 1] = ["flood"];
+/// x86-64 only; the Rust side does without them elsewhere.
 const ASM: [&str; 6] = ["crc32", "scale", "walk", "lightvol", "pack", "lod"];
 
 fn run(cmd: &mut Command, missing: &str) {
@@ -77,15 +84,29 @@ fn main() {
         "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
         "x86_64-pc-windows-gnu" => "x86_64-windows-gnu",
         "x86_64-unknown-linux-gnu" => "x86_64-linux-gnu",
+        "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
         t => panic!("kbx_native: unsupported target {t}"),
     };
     let linux = zig_target.contains("linux");
+    let x86 = zig_target.starts_with("x86_64");
     // Same CPU baseline as the Rust code: `target-cpu=native` if rustc uses it.
     let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    // "native" is the CPU of this machine: only when building for it.
+    let flags = if env::var("HOST").ok().as_deref() == Some(&target) {
+        flags
+    } else {
+        flags.replace("target-cpu=native", "")
+    };
     // (zig cc spells the portable levels `-mcpu=...`, not `-march=x86-64`.
     // Without "slow_unaligned_mem_32" the AVX2 parts do not read in halves,
     // for the sake of CPUs that have no AVX2: up to 25 % faster.)
-    let (zig_cpu, cc_arch) = if flags.contains("target-cpu=native") {
+    let (zig_cpu, cc_arch) = if !x86 {
+        if flags.contains("target-cpu=native") {
+            ("native", "-mcpu=native")
+        } else {
+            ("baseline", "-mcpu=baseline")
+        }
+    } else if flags.contains("target-cpu=native") {
         // (The compiler likes AVX2 gathers; with the fixes for "Downfall" they
         // are several times slower than plain loads.)
         ("native-fast_gather", "-mcpu=native-fast_gather")
@@ -137,11 +158,22 @@ fn main() {
         ))
         .arg(src("zig", "kbx", "zig")));
 
-    for n in ZIG_TWICE {
-        for (suffix, cpu) in [
+    // (Each build names its symbols after the CPU it is for.)
+    let zig_builds: Vec<(&str, String)> = if x86 {
+        vec![
             ("_avx2", format!("{zig_cpu}+avx2")),
             ("_sse41", "x86_64_v2".to_string()),
-        ] {
+            ("_port", "baseline".to_string()),
+        ]
+    } else {
+        vec![("_port", zig_cpu.to_string())]
+    };
+    let zig_jobs = ZIG_TWICE
+        .iter()
+        .flat_map(|n| zig_builds.iter().map(move |b| (*n, b.0, b.1.clone())))
+        .chain(ZIG_PORT.iter().map(|n| (*n, "_port", zig_cpu.to_string())));
+    for (n, suffix, cpu) in zig_jobs {
+        {
             zig(zig_command()
                 .args([
                     "build-obj",
@@ -186,19 +218,32 @@ fn main() {
         .filter(|&&n| linux || n != "confine")
         .for_each(|n| c(n, "", &[]));
     for n in C_TWICE {
-        c(n, "_avx2", &["-DWIDE", "-mavx2"]);
-        c(n, "_sse41", &["-msse4.1"]);
+        if x86 {
+            c(n, "_avx2", &["-DWIDE", "-mavx2"]);
+            c(n, "_sse41", &["-msse4.1"]);
+        }
+        c(n, "_port", &["-DPORT"]);
+    }
+    for n in C_X86.iter().filter(|_| x86) {
+        c(n, "", &[]);
     }
 
     // Fortran, only arithmetic on arrays: nothing of its run-time library.
-    let once = FORTRAN.map(|n| (n, vec![("", &["-msse4.1"][..])]));
+    let base: &[&str] = if x86 { &["-msse4.1"] } else { &[] };
+    let once = FORTRAN.map(|n| (n, vec![("", base)]));
     let twice = FORTRAN_TWICE.map(|n| {
+        let port = ("_port", &["-DPORT"][..]);
         (
             n,
-            vec![
-                ("_avx2", &["-DWIDE", "-mavx2", "-mtune=haswell"][..]),
-                ("_sse41", &["-msse4.1"]),
-            ],
+            if x86 {
+                vec![
+                    ("_avx2", &["-DWIDE", "-mavx2", "-mtune=haswell"][..]),
+                    ("_sse41", &["-msse4.1"]),
+                    port,
+                ]
+            } else {
+                vec![port]
+            },
         )
     });
     for (n, builds) in once.into_iter().chain(twice) {
@@ -233,7 +278,7 @@ fn main() {
     }
 
     // Assembly (.S, preprocessed for the Win64 / System V prologues).
-    for name in ASM {
+    for name in ASM.iter().filter(|_| x86) {
         zig(zig_command()
             .args(["cc", "-target", zig_target, "-c", "-I"])
             .arg(manifest.join("asm"))

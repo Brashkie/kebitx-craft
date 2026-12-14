@@ -1,6 +1,6 @@
 # 📄 Add-ons en YAML y TOML
 
-Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura, **criaturas nuevas** con su cuerpo, **construcciones** y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada.
+Un add-on cambia el juego **sin saber programar en C ni instalar un compilador**: es un archivo de texto con reglas del tipo "cuando pase esto, haz aquello", **bloques nuevos** con su textura, **criaturas nuevas** con su cuerpo, **construcciones** y recetas. Al abrir el mundo, Kebitx lo **compila a código máquina x86-64**. Mientras juegas no se interpreta nada. En otras CPUs (ARM64) lo ejecuta un intérprete que hace exactamente lo mismo, unas 11 veces más lento, y aun así de sobra para un evento.
 
 Se escribe en **YAML** (`.yaml`, `.yml`) o en **TOML** (`.toml`), lo que te resulte más cómodo. Los dos dan exactamente el mismo código máquina. Los add-ons en JSON de las versiones 1.7 y 1.8 (`.json`) siguen funcionando: todo JSON es YAML válido.
 

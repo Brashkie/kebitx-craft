@@ -190,7 +190,7 @@ on:
     do: {give: moonstone}
 ```
 
-Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×14,5 más rápido que interpretados** y a ×1,5 de C optimizado.
+Un compilador propio los convierte en **x86-64** al abrir el mundo, en menos de 0,2 ms: van **×11 más rápido que interpretados** y a ×1,5 de C optimizado. En otras CPUs (ARM64) los ejecuta un intérprete que hace exactamente lo mismo: una prueba compara los dos en 4.000 programas aleatorios.
 - Añaden reglas, comandos del chat, recetas, **bloques nuevos** con su textura (que pueden brillar, ser transparentes o caer), **criaturas nuevas** con su propio cuerpo y **construcciones** que aparecen en el mundo.
 - **En un servidor funcionan para todos:** cada jugador recibe los bloques y las recetas al entrar, sin instalar nada.
 - Sus variables **se guardan con el mundo**.
@@ -472,10 +472,12 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 
 **Compilar desde el código:**
 
-**Requisitos (Windows o Linux x86-64)**
+**Requisitos (Windows o Linux, x86-64; Linux ARM64 en pruebas)**
 - [Rust](https://rustup.rs) estable ≥ 1.85.
 - [Zig 0.14](https://ziglang.org/download/) en el `PATH`. Compila las partes en Zig y en C; no hace falta Visual C++ ni MinGW para eso.
 - `gfortran` 9 o posterior, para la parte en Fortran. En Linux es el paquete `gfortran`; en Windows viene con [MSYS2](https://www.msys2.org): `pacman -S mingw-w64-ucrt-x86_64-gcc-fortran`. Se busca en el `PATH` y en las carpetas habituales, o donde diga `KBX_GFORTRAN`. Para jugar no hace falta: las [releases](https://github.com/Brashkie/kebitx-craft/releases/latest) ya vienen compiladas.
+
+> **Linux ARM64** (Raspberry Pi 4/5, servidores ARM): se compila igual, con los mismos requisitos, y el CI lo prueba en una máquina ARM real. De momento, en ARM se dibuja con el rasterizador escalar y sin el modo Vivid, y los add-ons van con un intérprete en vez de compilarse. El resto (mundo, luz, criaturas, add-ons, mods nativos y multijugador) es el mismo, y las huellas *golden* del CI comprueban que sale igual bit a bit.
 
 ```sh
 cargo run --release                       # juega (el mundo se guarda en saves/world)
@@ -483,7 +485,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 101 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 104 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -572,7 +574,12 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.16**: La luz de cada región, más barata: copia ×1,8 y propagación solo donde se lee (rondas 29 y 30)
 - [x] **1.17**: Ronda 31, bloques a bits con Zig y Fortran: C reescrito ×1,3
 - [x] **1.18**: Servidores públicos más seguros (límites, baneos, guía); búho, liebre de nieve y escarabajo
-- [ ] **Más plataformas:** ARM64 (Raspberry Pi, Apple Silicon, Windows ARM), que necesita una versión sin x86 de cada ruta en C, Zig, ASM y Fortran; macOS, con su ventana nativa sin dependencias; Wayland sin XWayland
+- [ ] **Más plataformas:**
+  - [x] Linux ARM64: compila y se prueba en el CI, con versiones portables de cada núcleo nativo que dan los mismos bits que las de x86;
+  - [x] en ARM64: add-ons, con un intérprete que hace lo mismo que el código máquina;
+  - [ ] en ARM64: generador de código ARM64 para los add-ons, rasterizador NEON, Vivid, y una ronda de la competición en ARM;
+  - [ ] Windows ARM y macOS (Apple Silicon), con su ventana nativa sin dependencias;
+  - [ ] Wayland sin XWayland.
 - [ ] **Cuentas y cifrado** en el multijugador
 - [ ] **Rondas pendientes:** el rasterizado contra ASM y Fortran
 

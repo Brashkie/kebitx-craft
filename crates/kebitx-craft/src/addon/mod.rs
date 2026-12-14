@@ -1,10 +1,11 @@
 //! Add-ons: YAML or TOML files in `addons/`, compiled to x86-64 when the
-//! world opens. They are the high-level way to change the game; native mods
+//! world opens (`x64`); on other CPUs their program is walked (`interp`). They are the high-level way to change the game; native mods
 //! (`mods`) are the low-level one, and both end up in the same `KbxApi`.
 //!
 //! Unlike a native mod, an add-on can only do what its language allows: it
 //! never touches memory that is not its own, and it cannot hang the game.
 
+mod interp;
 mod ir;
 mod run;
 #[cfg(test)]
@@ -45,9 +46,7 @@ pub struct Addon {
     structures: Vec<Structure>,
     /// Whether it was day, and raining, the last time it was looked.
     sky: Option<[bool; 2]>,
-    code: Code,
-    /// Machine code and texts, in bytes.
-    pub size: usize,
+    engine: Engine,
     seed: u32,
     /// Whether the player was told that an event was cut short.
     warned: bool,
@@ -73,6 +72,23 @@ impl Language {
 
 type EntryFn = unsafe extern "C" fn(*mut Env, *const i32);
 
+/// How an add-on runs; an entry (of `on` and `commands`) is an offset in
+/// the machine code, or an index in the list of the walker.
+enum Engine {
+    /// x86-64 code and texts, and its size in bytes.
+    Machine(Code, usize),
+    /// Each entry and how many values it is given.
+    Walk(Vec<(ir::Entry, usize)>),
+}
+
+/// Whether add-ons become machine code here: on x86-64 (with SSE4.1), unless
+/// `KBX_ADDON_ENGINE=interpreter` asks for the walker.
+fn machine_code() -> bool {
+    cfg!(target_arch = "x86_64")
+        && kbx_native::has!("sse4.1")
+        && std::env::var_os("KBX_ADDON_ENGINE").is_none_or(|v| v != "interpreter")
+}
+
 impl Addon {
     #[cfg(test)]
     /// Compiles one add-on on its own (no blocks of other add-ons, ids
@@ -89,26 +105,41 @@ impl Addon {
     }
 
     fn build(p: Program) -> Result<Addon, String> {
+        let machine = machine_code();
         let mut a = x64::Assembler::new();
+        let mut walk = Vec::new();
+        let mut entry = |e: ir::Entry, args: usize| -> Result<usize, String> {
+            if machine {
+                a.entry(&e, args)
+            } else {
+                walk.push((e, args));
+                Ok(walk.len() - 1)
+            }
+        };
         let (mut on, mut commands) = (Vec::new(), Vec::new());
-        for (t, e) in &p.on {
+        for (t, e) in p.on {
             let args = if matches!(t, Trigger::Broken | Trigger::Placed) {
                 4
             } else {
                 0
             };
-            on.push((*t, a.entry(e, args)?, 0.0));
+            on.push((t, entry(e, args)?, 0.0));
         }
         for c in p.commands {
             commands.push(Command {
-                entry: a.entry(&c.entry, c.args.len())?,
+                entry: entry(c.entry, c.args.len())?,
                 name: c.name,
                 args: c.args,
             });
         }
-        let mut bytes = a.finish();
-        let size = bytes.len();
-        bytes.push(0xCC); // never empty, even with nothing but recipes
+        let engine = if machine {
+            let mut bytes = a.finish();
+            let size = bytes.len();
+            bytes.push(0xCC); // never empty, even with nothing but recipes
+            Engine::Machine(Code::new(&bytes)?, size)
+        } else {
+            Engine::Walk(walk)
+        };
         let (var_names, vars) = p.vars.into_iter().unzip();
         Ok(Addon {
             name: p.name,
@@ -127,28 +158,33 @@ impl Addon {
             commands,
             structures: p.structures,
             sky: None,
-            code: Code::new(&bytes)?,
-            size,
+            engine,
             seed: 0x9E37_79B9,
             warned: false,
         })
     }
 
     fn run(&mut self, h: &mut Host, entry: usize, args: [i32; MAX_ARGS]) {
-        let (vars, seed, code, structures) = (
+        let (vars, seed, engine, structures) = (
             self.vars.as_mut_ptr(),
             self.seed,
-            self.code.at(entry),
+            &self.engine,
             &self.structures[..],
         );
         let stopped;
         (stopped, self.seed) = with_api(h, |api| {
             let mut env = Env::new(api, vars, seed, structures);
-            // SAFETY: `x64` made this entry with this signature; `env`, the
-            // variables, the API table and the host outlive the call.
-            unsafe {
-                let f: EntryFn = std::mem::transmute(code);
-                f(&mut env, args.as_ptr());
+            match engine {
+                // SAFETY: `x64` made this entry with this signature; `env`,
+                // the variables, the API table and the host outlive the call.
+                Engine::Machine(code, _) => unsafe {
+                    let f: EntryFn = std::mem::transmute(code.at(entry));
+                    f(&mut env, args.as_ptr());
+                },
+                Engine::Walk(entries) => {
+                    let (e, n) = &entries[entry];
+                    interp::run(e, &mut env, &args[..*n]);
+                }
             }
             (env.stopped != 0, env.seed)
         });
@@ -158,6 +194,14 @@ impl Addon {
                 "add-on {}: too much work in one event, it was cut short",
                 self.name
             ));
+        }
+    }
+
+    /// What it became: so many bytes of x86-64, or entries to walk.
+    pub fn what(&self) -> String {
+        match &self.engine {
+            Engine::Machine(_, size) => format!("{size} bytes of x86-64"),
+            Engine::Walk(e) => format!("{} entries for the interpreter", e.len()),
         }
     }
 
@@ -331,12 +375,6 @@ pub fn compile_all(
     files: Vec<(String, String, Language)>,
     palette: &mut Palette,
 ) -> Vec<(String, Result<Addon, String>)> {
-    if !std::arch::is_x86_feature_detected!("sse4.1") {
-        return files
-            .into_iter()
-            .map(|f| (f.0, Err(" add-ons need a CPU with SSE4.1".into())))
-            .collect();
-    }
     let at = |name: &str, text: &str, e: value::Error| {
         let (line, column) = value::position(text, e.at);
         format!("{name}:{line}:{column}: {}", e.what)
@@ -533,10 +571,7 @@ pub fn load(dir: &Path, palette: &mut Palette, lines: &mut Vec<String>) -> Vec<A
     for (name, r) in compile_all(sources, palette) {
         match r {
             Ok(a) => {
-                println!(
-                    "add-on compiled: {} ({name}): {} bytes of x86-64",
-                    a.name, a.size
-                );
+                println!("add-on compiled: {} ({name}): {}", a.name, a.what());
                 out.push(a);
             }
             Err(e) => {
@@ -567,9 +602,9 @@ pub fn check(path: &Path) -> Result<Addon, String> {
     .1?;
     let blocks = kbx_voxel::custom::all().len();
     println!(
-        "add-on compiled: {} ({name}): {} bytes of x86-64, {blocks} blocks, in {} us",
+        "add-on compiled: {} ({name}): {}, {blocks} blocks, in {} us",
         a.name,
-        a.size,
+        a.what(),
         start.elapsed().as_micros()
     );
     Ok(a)

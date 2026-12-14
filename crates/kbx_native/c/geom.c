@@ -28,7 +28,12 @@ typedef struct { uint8_t p[3], w, h, face, block, flags, sky[4], blk[4]; } Quad;
 typedef struct { float x, y, iw, uw, vw, sw, bw; } Vert;
 typedef struct { Vert v[3]; float lod_k; uint16_t tex, shade; int16_t y0, y1; } Tri;
 
+#if defined(__x86_64__)
 static inline int mask(I4 m) { return __builtin_ia32_movmskps((F4)m); }
+#else
+/* The sign of each lane, as on x86-64. */
+static inline int mask(I4 m) { return (m[0] < 0) | (m[1] < 0) << 1 | (m[2] < 0) << 2 | (m[3] < 0) << 3; }
+#endif
 static inline float minf(float a, float b) { return a < b ? a : b; }
 static inline float maxf(float a, float b) { return a > b ? a : b; }
 
