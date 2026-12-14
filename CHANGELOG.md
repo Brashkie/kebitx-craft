@@ -6,12 +6,13 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
-## [Sin publicar]
+## [1.19.0] - 2026-12-14
 
-**Primeros pasos hacia ARM64.**
+**Kebitx Craft en Linux ARM64:** Raspberry Pi y servidores ARM. Probado en el CI en una máquina ARM real, con las mismas huellas *golden* que en x86, y con su binario en cada release.
 
 ### Añadido
-- **Linux ARM64:** todo el motor compila para `aarch64-unknown-linux-gnu`, y el CI añade un job en una máquina ARM real (`ubuntu-24.04-arm`). Compila sin avisos, pasa todas las pruebas y dibuja frames en un servidor X virtual.
+- **Linux ARM64:** todo el motor compila para `aarch64-unknown-linux-gnu`, y el CI añade un job en una máquina ARM real (`ubuntu-24.04-arm`). Compila sin avisos, pasa todas las pruebas y dibuja frames en un servidor X virtual. Las pruebas incluyen las huellas *golden* del mundo y de las mallas, el servidor atacado, el multijugador y los add-ons.
+- **Descarga para ARM64:** cada release trae `kebitx-craft-vX.Y.Z-linux-arm64.tar.gz`, para cualquier CPU ARMv8 (Raspberry Pi 3 o posterior).
 - **Versiones portables (`_port`) de los núcleos nativos** que el juego necesita en cualquier CPU:
   - el ruido del terreno y las cuevas (Zig, `@Vector`);
   - bloques a bits y bits a bytes (C escalar);

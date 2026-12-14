@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.18.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.19.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -457,6 +457,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.16 | = 1.15 | = 1.15 | Cargar el mundo un **5–7%** más rápido (mallar, −23%); rondas 29 (Rust) y 30 (Fortran, fórmula nueva) |
 | 1.17 | = 1.16 | = 1.16 | Ronda 31 con los cinco lenguajes: bloques a bits ×1,3 (C reescrito) |
 | 1.18 | = 1.17 | = 1.17 | Servidor preparado para Internet (límites, baneos, `NaN` y teletransportes), tres criaturas nuevas |
+| 1.19 | = 1.18 | = 1.18 | Linux ARM64: versiones portables de cada núcleo nativo y add-ons con intérprete |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -469,15 +470,16 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 **Descargar:** la última versión está en [Releases → Latest](https://github.com/Brashkie/kebitx-craft/releases/latest), con su suma SHA-256. No hay que instalar nada.
 - **Windows:** `.zip` con `kebitx-craft.exe`.
 - **Linux (x86-64):** `.tar.gz` con `kebitx-craft`. Necesita una sesión X11 (local o remota), o Wayland con XWayland. El servidor dedicado (`--server`) funciona sin pantalla.
+- **Linux ARM64** (Raspberry Pi 3 o posterior, servidores ARM): `.tar.gz` con `kebitx-craft`, igual que el de x86-64.
 
 **Compilar desde el código:**
 
-**Requisitos (Windows o Linux, x86-64; Linux ARM64 en pruebas)**
+**Requisitos (Windows o Linux, x86-64 o ARM64)**
 - [Rust](https://rustup.rs) estable ≥ 1.85.
 - [Zig 0.14](https://ziglang.org/download/) en el `PATH`. Compila las partes en Zig y en C; no hace falta Visual C++ ni MinGW para eso.
 - `gfortran` 9 o posterior, para la parte en Fortran. En Linux es el paquete `gfortran`; en Windows viene con [MSYS2](https://www.msys2.org): `pacman -S mingw-w64-ucrt-x86_64-gcc-fortran`. Se busca en el `PATH` y en las carpetas habituales, o donde diga `KBX_GFORTRAN`. Para jugar no hace falta: las [releases](https://github.com/Brashkie/kebitx-craft/releases/latest) ya vienen compiladas.
 
-> **Linux ARM64** (Raspberry Pi 4/5, servidores ARM): se compila igual, con los mismos requisitos, y el CI lo prueba en una máquina ARM real. De momento, en ARM se dibuja con el rasterizador escalar y sin el modo Vivid, y los add-ons van con un intérprete en vez de compilarse. El resto (mundo, luz, criaturas, add-ons, mods nativos y multijugador) es el mismo, y las huellas *golden* del CI comprueban que sale igual bit a bit.
+> **Linux ARM64** (Raspberry Pi, servidores ARM): se compila igual, con los mismos requisitos, y el CI lo prueba en una máquina ARM real. De momento, en ARM se dibuja con el rasterizador escalar y sin el modo Vivid, y los add-ons van con un intérprete en vez de compilarse. El resto (mundo, luz, criaturas, add-ons, mods nativos y multijugador) es el mismo, y las huellas *golden* del CI comprueban que sale igual bit a bit.
 
 ```sh
 cargo run --release                       # juega (el mundo se guarda en saves/world)
@@ -574,6 +576,7 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.16**: La luz de cada región, más barata: copia ×1,8 y propagación solo donde se lee (rondas 29 y 30)
 - [x] **1.17**: Ronda 31, bloques a bits con Zig y Fortran: C reescrito ×1,3
 - [x] **1.18**: Servidores públicos más seguros (límites, baneos, guía); búho, liebre de nieve y escarabajo
+- [x] **1.19**: Linux ARM64, probado en una máquina ARM real y con binario en cada release
 - [ ] **Más plataformas:**
   - [x] Linux ARM64: compila y se prueba en el CI, con versiones portables de cada núcleo nativo que dan los mismos bits que las de x86;
   - [x] en ARM64: add-ons, con un intérprete que hace lo mismo que el código máquina;

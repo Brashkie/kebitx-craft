@@ -1,5 +1,5 @@
 # Kebitx Craft release: pushing a tag `vX.Y.Z` tests the code, builds
-# portable Windows and Linux binaries and publishes a GitHub release marked
+# portable Windows, Linux and Linux ARM64 binaries and publishes a GitHub release marked
 # "Latest", with the notes of that version taken from CHANGELOG.md.
 name: Release
 
@@ -123,9 +123,54 @@ jobs:
           path: kebitx-craft-*-linux-x64.tar.gz*
           if-no-files-found: error
 
+  linux-arm64:
+    name: Linux ARM64 binary
+    # The oldest supported image: its glibc decides where the binary runs.
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig (official build, SHA-256 verified)
+        run: |
+          name="zig-aarch64-linux-$ZIG_VERSION"
+          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$name.tar.xz"
+          echo "f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Fortran compiler (gfortran)
+        run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y --no-install-recommends gfortran); gfortran --version
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      # Portable binary: any ARMv8-A CPU (Raspberry Pi 3 and later, ARM
+      # servers), not just the one of this machine.
+      - name: Build the game (portable)
+        env:
+          RUSTFLAGS: "-C target-cpu=generic"
+        run: cargo build --release -p kebitx-craft
+
+      - name: Package
+        run: |
+          dir="kebitx-craft-$GITHUB_REF_NAME-linux-arm64"
+          mkdir "$dir"
+          cp -r target/release/kebitx-craft README.md CHANGELOG.md LICENSE modding "$dir"
+          tar -czf "$dir.tar.gz" "$dir"
+          sha256sum "$dir.tar.gz" > "$dir.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: kebitx-craft-*-linux-arm64.tar.gz*
+          if-no-files-found: error
+
   publish:
     name: Publish
-    needs: [windows, linux]
+    needs: [windows, linux, linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
