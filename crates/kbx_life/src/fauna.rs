@@ -864,7 +864,7 @@ mod tests {
             .map(|m| m.kind)
             .collect();
         assert!(
-            here.contains(&Kind(id)) && here.contains(&Kind::FROSTHORN),
+            here.contains(&Kind(id)) && here.iter().any(|k| (k.0 as usize) < species::GAME),
             "{here:?}"
         );
         assert!(here.iter().all(|k| k.species().lives_on.contains(&SNOW)));

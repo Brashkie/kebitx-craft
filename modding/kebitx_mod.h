@@ -40,7 +40,9 @@ enum { KBX_SOUND_PICKUP = 0, KBX_SOUND_CLICK = 1, KBX_SOUND_SPLASH = 2, KBX_SOUN
     /* The calls of the creatures; 5 to 7 are silent before 1.6. */
     KBX_SOUND_CRITTER = 4, KBX_SOUND_YIP = 5, KBX_SOUND_HORN = 6, KBX_SOUND_CHIME = 7,
     /* Since 1.13. */
-    KBX_SOUND_CHIRP = 8, KBX_SOUND_BARK = 9 };
+    KBX_SOUND_CHIRP = 8, KBX_SOUND_BARK = 9,
+    /* Since 1.18. */
+    KBX_SOUND_HOOT = 10 };
 
 /* Creatures for spawn_creature. */
 enum { KBX_MOSSLING = 0, KBX_DUNEHOPPER = 1, KBX_FROSTHORN = 2, KBX_GLIMMER = 3,

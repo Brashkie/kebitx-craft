@@ -20,7 +20,7 @@
 ![Fortran](https://img.shields.io/badge/Fortran-2018-734F96?style=for-the-badge&logo=fortran&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencias-0-2EA043?style=for-the-badge)
 ![GPU](https://img.shields.io/badge/GPU-no%20necesaria-6E40C9?style=for-the-badge)
-![Version](https://img.shields.io/badge/versión-1.17.0-1F6FEB?style=for-the-badge)
+![Version](https://img.shields.io/badge/versión-1.18.0-1F6FEB?style=for-the-badge)
 ![License](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?style=for-the-badge)
 
 <br>
@@ -120,9 +120,9 @@ Cada árbol **crece con su propia forma**: altura, inclinación, ramas y copa sa
 
 ## 🌿 Vida y sonido
 
-<img src="docs/images/creatures.png" alt="Musguitos, galápagos, un ciervo helecho, zorros del ocaso y guijarros vivos" width="100%">
+<img src="docs/images/creatures.png" alt="Musguitos, galápagos, liebres de nieve, un ciervo helecho, zorros del ocaso, guijarros vivos, escarabajos y dos búhos" width="100%">
 
-**Diez criaturas originales**, todas pacíficas, y las que traigan los add-ons ([ejemplo](modding/addons/critters.yaml)). Cada una vive en su terreno y tiene su carácter:
+**Trece criaturas originales**, todas pacíficas, y las que traigan los add-ons ([ejemplo](modding/addons/critters.yaml)). Cada una vive en su terreno y tiene su carácter:
 
 | | Criatura | Dónde | Cómo es |
 |:-:|---|---|---|
@@ -136,6 +136,9 @@ Cada árbol **crece con su propia forma**: altura, inclinación, ramas y copa sa
 | 🐟 | **Aletín** (*finling*) | Agua, de día | Nada en banco y no sale del agua. |
 | 🐢 | **Galápago** (*shellback*) | Arena, de día | Lento y tranquilo. |
 | 🦊 | **Zorro del ocaso** (*duskfox*) | Hierba y nieve, de noche | Curioso y rápido; ladra a lo lejos. |
+| 🦉 | **Alasilente** (*hushwing*) | Sobre los bosques, de noche | Un búho de disco pálido y ojos ámbar; ulula dos veces. |
+| 🐇 | **Copo** (*snowpuff*) | Nieve, de día | Una liebre blanca de orejas largas: escapa a saltos. |
+| 🪲 | **Escarabajo zarza** (*bramblebeetle*) | Musgo y hierba, de día | Diminuto y curioso, con un caparazón que pasa del verde al violeta. |
 
 No hay dos iguales: cada una tiene su tamaño, y una de cada seis es una cría.
 
@@ -239,7 +242,14 @@ cargo run --release -- --connect 192.168.1.50 --name Brashkie
 - **Servidor dedicado y autoritativo, sin ventana:**
   - Valida cada edición (alcance, bloque permitido, objetivo). Si una no es válida, corrige al cliente.
   - Simula el agua para todos.
-  - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `weather`, `save` y `stop`).
+  - Carga el mundo alrededor de **todos** los jugadores a la vez y lo guarda (autoguardado y comandos de consola `list`, `say`, `kick`, `ban`, `unban`, `bans`, `weather`, `save` y `stop`).
+- **Preparado para abrirse a Internet** ([guía del servidor](docs/SERVER.md)):
+  - límite de jugadores (`--max-players`, 32 por defecto) y de 4 conexiones por dirección;
+  - 10 segundos para saludar, o fuera;
+  - un presupuesto de bytes leídos, de ediciones (20 por segundo) y de golpes (10 por segundo);
+  - las posiciones que no son números desconectan, y nadie se mueve más rápido que volando: el servidor le sigue a esa velocidad, así que teletransportarse no sirve para editar lejos ni para obligarle a generar mundo;
+  - baneos por dirección, guardados en `bans.txt`.
+  - Cada caso está probado con sockets reales en `crates/kbx_net/tests/security.rs`.
 - **Solo viaja lo necesario:** el terreno es determinista a partir de la semilla, así que el servidor envía **únicamente las columnas modificadas**, comprimidas con el formato `.kbxc` (~1–3 KB cada una). Todo lo demás lo genera cada cliente.
 - **Jugadores visibles:** cada uno con el aspecto que eligió en el menú. Movimiento interpolado, nombre flotante, la cabeza mira donde mira el jugador, y hora del día y clima sincronizados.
 - **Chat:** **Enter** para escribir. Acepta tildes, `ñ`, `¡` y `¿`, con la fuente bitmap propia. El servidor limpia cada línea (sin caracteres de control, máximo 120) y frena el spam (5 líneas seguidas y luego 1 por segundo). Hay comandos locales: `/help`, `/seed`, `/pos`, `/time`, `/weather` y `/mods`.
@@ -446,6 +456,7 @@ Intel i5-10400 (6 núcleos / 12 hilos) · **sin usar la GPU** · `--bench 600`, 
 | 1.15 | = 1.14 | = 1.14 | Avatar propio que cada jugador viste a su gusto, cámara en tercera persona, menú nuevo |
 | 1.16 | = 1.15 | = 1.15 | Cargar el mundo un **5–7%** más rápido (mallar, −23%); rondas 29 (Rust) y 30 (Fortran, fórmula nueva) |
 | 1.17 | = 1.16 | = 1.16 | Ronda 31 con los cinco lenguajes: bloques a bits ×1,3 (C reescrito) |
+| 1.18 | = 1.17 | = 1.17 | Servidor preparado para Internet (límites, baneos, `NaN` y teletransportes), tres criaturas nuevas |
 
 <sub>Formato: FPS medio / 1% low. Detalle completo en el <a href="CHANGELOG.md">CHANGELOG</a>.</sub>
 
@@ -472,7 +483,7 @@ cargo run --release -- --world isla       # otro mundo
 cargo run --release -- --creative         # modo creativo
 cargo run --release -- --server           # servidor dedicado (puerto 25599)
 cargo run --release -- --connect HOST --name NOMBRE   # unirse a un servidor
-cargo test --release                      # 96 tests: huellas golden, render exacto, audio y multijugador por TCP
+cargo test --release                      # 101 tests: huellas golden, render exacto, audio y multijugador por TCP
 cargo run --release -p kbx_bench          # perfil de subsistemas
 cargo run --release -- --bench 600        # benchmark reproducible
 ```
@@ -499,7 +510,9 @@ cargo run --release -- --bench 600        # benchmark reproducible
 | Opción | Descripción |
 |---|---|
 | `--world NAME` | Mundo a cargar o crear en `saves/NAME` (por defecto `world`; en servidor, `server`) |
-| `--server` | Servidor dedicado, sin ventana (consola: `list`, `say <texto>`, `weather rain\|clear`, `save`, `stop`) |
+| `--server` | Servidor dedicado, sin ventana (consola: `list`, `say <texto>`, `kick <nombre>`, `ban <nombre>`, `unban <dirección>`, `bans`, `weather rain\|clear`, `save`, `stop`) |
+| `--max-players N` | Jugadores a la vez en el servidor (por defecto 32) |
+| `--max-view N` | Distancia (chunks, 3–32) que el servidor mantiene cargada por jugador (por defecto 16) |
 | `--port N` | Puerto del servidor (por defecto 25599) |
 | `--connect HOST[:PUERTO]` | Unirse a un servidor |
 | `--name NOMBRE` | Nombre en línea (1–16 letras, dígitos, `_` o `-`) |
@@ -558,6 +571,10 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - [x] **1.15**: Avatar nuevo con colores a elegir, también en línea; cámara en tercera persona; menú con pestañas, vista previa y ajustes nuevos
 - [x] **1.16**: La luz de cada región, más barata: copia ×1,8 y propagación solo donde se lee (rondas 29 y 30)
 - [x] **1.17**: Ronda 31, bloques a bits con Zig y Fortran: C reescrito ×1,3
+- [x] **1.18**: Servidores públicos más seguros (límites, baneos, guía); búho, liebre de nieve y escarabajo
+- [ ] **Más plataformas:** ARM64 (Raspberry Pi, Apple Silicon, Windows ARM), que necesita una versión sin x86 de cada ruta en C, Zig, ASM y Fortran; macOS, con su ventana nativa sin dependencias; Wayland sin XWayland
+- [ ] **Cuentas y cifrado** en el multijugador
+- [ ] **Rondas pendientes:** el rasterizado contra ASM y Fortran
 
 ---
 
@@ -570,8 +587,8 @@ cargo run --release -- --bench 600        # benchmark reproducible
 - **Linux:** en las pantallas antiguas de paleta, solo las de 256 colores. Las conexiones X11 remotas van sin cifrar, como siempre en X11: usa `ssh -X`.
 - **Bosques:** son más bonitos, pero también cuestan más: entre un 9% y un 15% de FPS en modo clásico frente a la 1.12.
 - **Multijugador:**
-  - El cliente y el servidor deben ser de la misma versión cuando cambia el protocolo (la 1.15 no se conecta con las anteriores).
-  - Sin autenticación ni cifrado: pensado para red local o gente de confianza. No abras el puerto a Internet sin saberlo.
+  - El cliente y el servidor deben ser de la misma versión cuando cambia el protocolo (la 1.18, protocolo 11, no se conecta con las anteriores).
+  - Sin cuentas ni cifrado: cualquiera puede usar un nombre libre, y el tráfico viaja en claro. El servidor aguanta abusos (ver la [guía](docs/SERVER.md)), pero no sabe quién es quién: no uses contraseñas de verdad en el chat.
   - El inventario y los objetos caídos son de cada jugador.
   - El chat no tiene moderación más allá del límite de spam.
 

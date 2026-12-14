@@ -9,6 +9,9 @@ use crate::protocol::split_frames;
 /// A peer that sends faster than this is dropped instead of buffering
 /// without bound.
 const MAX_OUTBOX: usize = 16 << 20;
+/// Bytes taken from the socket per `receive`: what a peer sends beyond this
+/// waits in the kernel, and TCP slows the peer down.
+const READ_BUDGET: usize = 256 << 10;
 
 pub struct Conn {
     stream: TcpStream,
@@ -66,10 +69,14 @@ impl Conn {
     /// Everything received so far, as complete (type, payload) frames.
     pub fn receive(&mut self) -> Vec<(u8, Vec<u8>)> {
         let mut buf = [0u8; 16 * 1024];
-        while !self.closed {
+        let mut read = 0;
+        while !self.closed && read < READ_BUDGET {
             match self.stream.read(&mut buf) {
                 Ok(0) => self.closed = true, // orderly shutdown by the peer
-                Ok(n) => self.inbox.extend_from_slice(&buf[..n]),
+                Ok(n) => {
+                    self.inbox.extend_from_slice(&buf[..n]);
+                    read += n;
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => self.closed = true,

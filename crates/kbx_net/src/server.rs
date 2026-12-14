@@ -5,12 +5,17 @@
 //! - Validates every edit (reach, allowed block, target) and broadcasts the
 //!   authoritative result; a rejected edit is answered with a correction so
 //!   the client's optimistic change is undone.
+//! - Holds up on a public address: a cap on players and on connections per
+//!   address, a deadline to say hello, a budget of bytes read and of edits
+//!   and hits per second, no position that is not a number or that moves
+//!   faster than flying, and bans by address (see `Server::ban`).
 //! - Terrain is deterministic from the seed, so only columns that differ
 //!   from it ("custom": edited or loaded from a save) are sent, compressed
 //!   with the `.kbxc` format. Clients generate everything else themselves.
 
 use std::collections::HashSet;
 use std::io::{self, ErrorKind};
+use std::net::IpAddr;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 
 use kbx_voxel::block::{self, AIR, BEDROCK, Block};
@@ -37,6 +42,22 @@ const CHAT_BURST: f32 = 5.0;
 const MOB_RANGE: f32 = 96.0;
 /// Max distance from a player's eyes to a creature they hit.
 const HIT_REACH: f32 = 6.0;
+/// Seconds a new connection has to say hello.
+const HELLO_DEADLINE: f32 = 10.0;
+/// Connections at once from one address (players and those still greeting).
+const PER_ADDRESS: usize = 4;
+/// Connections still greeting, beyond the players.
+const GREETING: usize = 8;
+/// Edits (break or place) per second, and the burst allowed.
+const EDITS_PER_SECOND: f32 = 20.0;
+const EDIT_BURST: f32 = 40.0;
+/// Hits per second, and the burst allowed.
+const HITS_PER_SECOND: f32 = 10.0;
+const HIT_BURST: f32 = 20.0;
+/// Fastest a player moves along the ground, blocks per second (flying and
+/// sprinting is ~31), and the slack of one update.
+const MAX_SPEED: f32 = 40.0;
+const MOVE_SLACK: f32 = 4.0;
 
 struct Peer {
     id: u32,
@@ -52,6 +73,13 @@ struct Peer {
     sent: HashSet<(i32, i32)>,
     /// Chat lines this peer may still send right now (refills 1/s).
     chat_tokens: f32,
+    /// Edits and hits it may still make right now.
+    edit_tokens: f32,
+    hit_tokens: f32,
+    /// Server clock when it connected, and when its position last came.
+    since: f32,
+    moved: f32,
+    ip: Option<IpAddr>,
 }
 
 impl Peer {
@@ -88,6 +116,14 @@ pub struct Server {
     pub content: Option<ServerMsg>,
     /// Creatures that called since the last `Mobs` update.
     calls: HashSet<u32>,
+    /// Players allowed at once.
+    pub max_players: usize,
+    /// Farthest view (chunks) the world is kept loaded for around a player.
+    pub max_view: i32,
+    /// Addresses that may not connect.
+    pub banned: HashSet<IpAddr>,
+    /// Seconds since the server started.
+    clock: f32,
 }
 
 /// Blocks a client may place (never water, bedrock or ids nobody knows).
@@ -148,6 +184,10 @@ impl Server {
             calls: HashSet::new(),
             events: Vec::new(),
             content: None,
+            max_players: 32,
+            max_view: 16,
+            banned: HashSet::new(),
+            clock: 0.0,
         })
     }
 
@@ -167,9 +207,18 @@ impl Server {
     pub fn tick(&mut self, dt: f32) {
         self.time = (self.time + dt / self.day_seconds).rem_euclid(1.0);
         self.weather.update(dt);
+        self.clock += dt;
         self.accept();
+        let clock = self.clock;
         for p in &mut self.peers {
             p.chat_tokens = (p.chat_tokens + dt).min(CHAT_BURST);
+            p.edit_tokens = (p.edit_tokens + dt * EDITS_PER_SECOND).min(EDIT_BURST);
+            p.hit_tokens = (p.hit_tokens + dt * HITS_PER_SECOND).min(HIT_BURST);
+            if p.name.is_none() && clock - p.since > HELLO_DEADLINE && !p.conn.is_closed() {
+                self.log
+                    .push(format!("player #{}: no hello in time, disconnected", p.id));
+                p.conn.close();
+            }
         }
         self.read_all();
         self.drop_closed();
@@ -184,7 +233,8 @@ impl Server {
         if centres.is_empty() {
             centres.push((0, 0));
         }
-        let radius = self.peers.iter().map(|p| p.view).max().unwrap_or(3).max(3);
+        let radius =
+            (self.peers.iter().map(|p| p.view).max().unwrap_or(3)).clamp(3, self.max_view.max(3));
         self.world.stream_around(&centres, radius);
 
         self.fluid_timer += dt;
@@ -324,8 +374,30 @@ impl Server {
     fn accept(&mut self) {
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => match Conn::new(stream) {
-                    Ok(conn) => {
+                Ok((stream, addr)) => match Conn::new(stream) {
+                    Ok(mut conn) => {
+                        let ip = addr.ip();
+                        let from_here = self.peers.iter().filter(|p| p.ip == Some(ip)).count();
+                        let reason = if self.banned.contains(&ip) {
+                            Some("you are banned from this server")
+                        } else if from_here >= PER_ADDRESS {
+                            Some("too many connections from your address")
+                        } else if self.peers.len() >= self.max_players + GREETING {
+                            Some("the server is full")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = reason {
+                            self.log.push(format!("refused {ip}: {reason}"));
+                            conn.send(
+                                &ServerMsg::Reject {
+                                    reason: reason.into(),
+                                }
+                                .encode(),
+                            );
+                            conn.close();
+                            continue;
+                        }
                         let id = self.next_id;
                         self.next_id += 1;
                         self.peers.push(Peer {
@@ -339,6 +411,11 @@ impl Server {
                             pitch: 0.0,
                             sent: HashSet::new(),
                             chat_tokens: CHAT_BURST,
+                            edit_tokens: EDIT_BURST,
+                            hit_tokens: HIT_BURST,
+                            since: self.clock,
+                            moved: self.clock,
+                            ip: Some(ip),
                         });
                     }
                     Err(_) => continue,
@@ -347,6 +424,36 @@ impl Server {
                 Err(_) => break,
             }
         }
+    }
+
+    /// Disconnects a player. Returns whether there was one of that name.
+    pub fn kick(&mut self, name: &str, reason: &str) -> bool {
+        let Some(p) = (self.peers.iter_mut()).find(|p| p.name.as_deref() == Some(name)) else {
+            return false;
+        };
+        p.send(&ServerMsg::Reject {
+            reason: reason.into(),
+        });
+        p.conn.close();
+        self.log.push(format!("{name} was kicked: {reason}"));
+        true
+    }
+
+    /// Bans the address of a player and disconnects everyone from it.
+    /// Returns the address, if there was a player of that name.
+    pub fn ban(&mut self, name: &str) -> Option<IpAddr> {
+        let ip = (self.peers.iter())
+            .find(|p| p.name.as_deref() == Some(name))?
+            .ip?;
+        self.banned.insert(ip);
+        for p in self.peers.iter_mut().filter(|p| p.ip == Some(ip)) {
+            p.send(&ServerMsg::Reject {
+                reason: "you are banned from this server".into(),
+            });
+            p.conn.close();
+        }
+        self.log.push(format!("{name} was banned ({ip})"));
+        Some(ip)
     }
 
     fn read_all(&mut self) {
@@ -382,6 +489,9 @@ impl Server {
                     Some(format!(
                         "protocol {protocol} not supported (server: {PROTOCOL})"
                     ))
+                } else if self.peers.iter().filter(|p| p.name.is_some()).count() >= self.max_players
+                {
+                    Some("the server is full".to_string())
                 } else if !valid_name(&name) {
                     Some("invalid name (1-16 letters, digits, _ or -)".to_string())
                 } else if self
@@ -446,14 +556,31 @@ impl Server {
                 self.log.push(format!("{name} joined (#{id})"));
             }
             ClientMsg::State { pos, yaw, pitch } if joined => {
+                if !pos.iter().chain([&yaw, &pitch]).all(|v| v.is_finite()) {
+                    return self.violation(i, "a position that is not a number");
+                }
+                let clock = self.clock;
                 let p = &mut self.peers[i];
-                p.pos = [pos[0], pos[1].clamp(-64.0, 512.0), pos[2]];
-                p.yaw = yaw;
+                // Never faster than flying: the server follows at that speed
+                // (it decides what is loaded, and the reach of edits).
+                let (dx, dz) = (pos[0] - p.pos[0], pos[2] - p.pos[2]);
+                let (far, most) = (dx.hypot(dz), MAX_SPEED * (clock - p.moved) + MOVE_SLACK);
+                let k = if far > most { most / far } else { 1.0 };
+                p.pos = [
+                    p.pos[0] + dx * k,
+                    pos[1].clamp(-64.0, 512.0),
+                    p.pos[2] + dz * k,
+                ];
+                p.moved = clock;
+                p.yaw = yaw.rem_euclid(std::f32::consts::TAU);
                 p.pitch = pitch.clamp(-1.6, 1.6);
             }
             ClientMsg::Edit { pos, block } if joined => {
                 let before = self.world.get_block(pos[0], pos[1], pos[2]);
-                if self.edit_allowed(i, pos, block)
+                let fast = self.peers[i].edit_tokens < 1.0;
+                self.peers[i].edit_tokens = (self.peers[i].edit_tokens - 1.0).max(0.0);
+                if !fast
+                    && self.edit_allowed(i, pos, block)
                     && self.world.set_block(pos[0], pos[1], pos[2], block)
                 {
                     let player = self.peers[i].id;
@@ -493,6 +620,13 @@ impl Server {
                 }
             }
             ClientMsg::Hit { mob, dir } if joined => {
+                if !dir.iter().all(|v| v.is_finite()) {
+                    return self.violation(i, "a direction that is not a number");
+                }
+                if self.peers[i].hit_tokens < 1.0 {
+                    return;
+                }
+                self.peers[i].hit_tokens -= 1.0;
                 // Accepted only within reach of the hitter's eyes.
                 let p = &self.peers[i];
                 let eye = Vec3::new(p.pos[0], p.pos[1] + EYE, p.pos[2]);
@@ -507,16 +641,18 @@ impl Server {
                 }
             }
             ClientMsg::Bye => self.peers[i].conn.close(),
-            _ => {
-                // Hello twice, or anything before Hello: protocol violation.
-                let p = &mut self.peers[i];
-                self.log.push(format!(
-                    "player #{}: protocol violation, disconnected",
-                    p.id
-                ));
-                p.conn.close();
-            }
+            // Hello twice, or anything before Hello.
+            _ => self.violation(i, "a message out of order"),
         }
+    }
+
+    fn violation(&mut self, i: usize, what: &str) {
+        let p = &mut self.peers[i];
+        self.log.push(format!(
+            "player #{}: protocol violation ({what}), disconnected",
+            p.id
+        ));
+        p.conn.close();
     }
 
     fn edit_allowed(&self, i: usize, pos: [i32; 3], b: Block) -> bool {

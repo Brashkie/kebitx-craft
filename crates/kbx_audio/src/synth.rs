@@ -52,6 +52,8 @@ pub enum Sound {
     /// A bird, and a fox or a stag.
     Chirp,
     Bark,
+    /// An owl at night: two soft hoots, the second longer.
+    Hoot,
 }
 
 impl Sound {
@@ -73,6 +75,7 @@ impl Sound {
             Sound::Rain,
             Sound::Chirp,
             Sound::Bark,
+            Sound::Hoot,
         ]);
         v
     }
@@ -145,6 +148,7 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
         Sound::Chime => (secs(0.6), 0.3),
         Sound::Chirp => (secs(0.55), 0.22),
         Sound::Bark => (secs(0.26), 0.4),
+        Sound::Hoot => (secs(0.9), 0.45),
     };
     let mut buf = vec![0.0f32; len];
     let b = &mut buf[..];
@@ -250,6 +254,13 @@ pub fn render(sound: Sound, variant: u32) -> Vec<i16> {
             noise_burst(b, &mut rng, 350.0, 1700.0 * pitch, 0.05, 1.0, 1.0);
             tone(b, 520.0 * pitch, 250.0 * pitch, 0.045, 0.9);
             tone(b, 1040.0 * pitch, 480.0 * pitch, 0.04, 0.35);
+        }
+        Sound::Hoot => {
+            let (one, gap) = (secs(0.24), secs(0.34));
+            tone(&mut b[..one], 430.0 * pitch, 395.0 * pitch, 0.16, 0.9);
+            tone(&mut b[gap..], 415.0 * pitch, 350.0 * pitch, 0.3, 1.0);
+            tone(&mut b[gap..], 830.0 * pitch, 700.0 * pitch, 0.2, 0.12);
+            noise_burst(&mut b[gap..], &mut rng, 200.0, 900.0, 0.12, 1.0, 0.25);
         }
         Sound::Rain => {
             // Two layers of noise, the far hiss and the near patter, under a

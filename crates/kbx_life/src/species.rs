@@ -106,7 +106,7 @@ pub struct Species {
 /// Most kinds there may be: the game's and those of add-ons.
 pub const MAX: usize = 64;
 /// How many are the game's own.
-pub const GAME: usize = 10;
+pub const GAME: usize = 13;
 const FINLING: u8 = 7;
 
 fn builtin() -> Vec<Species> {
@@ -254,6 +254,47 @@ fn builtin() -> Vec<Species> {
                 &[GRASS, SNOW],
                 true,
                 5,
+            )
+        },
+        // [walk, run, jump, knock, flee, stride]
+        Species {
+            parts: hushwing(),
+            glows: false,
+            ..s(
+                "hushwing",
+                Behaviour::Flying,
+                (0.2, 0.5),
+                [2.2, 5.5, 0.0, 0.7, 3.0, 4.0],
+                [12.0, 22.0],
+                &[LEAVES, NEEDLES, FROST_NEEDLES, BIRCH_LEAVES, AUTUMN_LEAVES],
+                true,
+                6,
+            )
+        },
+        Species {
+            parts: snowpuff(),
+            ..s(
+                "snowpuff",
+                Behaviour::Shy,
+                (0.22, 0.6),
+                [2.2, 7.2, 7.8, 1.3, 4.5, 3.4],
+                [16.0, 30.0],
+                &[SNOW],
+                false,
+                1,
+            )
+        },
+        Species {
+            parts: bramblebeetle(),
+            ..s(
+                "bramblebeetle",
+                Behaviour::Curious,
+                (0.2, 0.26),
+                [0.5, 1.4, 6.4, 0.5, 2.0, 14.0],
+                SILENT,
+                &[MOSSY, GRASS],
+                false,
+                0,
             )
         },
     ]
@@ -565,6 +606,145 @@ fn duskfox() -> Vec<Part> {
         FOX_FUR,
         Motion::Tail,
     );
+    b
+}
+
+/// A night owl of the woods, all ears and eyes.
+fn hushwing() -> Vec<Part> {
+    let mut b = Vec::new();
+    part(
+        &mut b,
+        [0.0, 0.2, 0.0],
+        [0.3, 0.32, 0.26],
+        OWL_FEATHER,
+        Motion::Still,
+    );
+    head(
+        &mut b,
+        [0.0, 0.46, 0.02],
+        [0.32, 0.24, 0.26],
+        OWL_FEATHER,
+        OWL_FACE,
+    );
+    part(
+        &mut b,
+        [0.1, 0.61, 0.0],
+        [0.06, 0.07, 0.06],
+        OWL_FEATHER,
+        Motion::Head,
+    ); // tufts
+    part(
+        &mut b,
+        [0.18, 0.24, -0.02],
+        [0.06, 0.26, 0.22],
+        OWL_FEATHER,
+        Motion::Wing,
+    );
+    part(
+        &mut b,
+        [0.0, 0.1, -0.17],
+        [0.14, 0.06, 0.12],
+        OWL_FEATHER,
+        Motion::Tail,
+    );
+    part(
+        &mut b,
+        [0.07, 0.02, 0.05],
+        [0.06, 0.05, 0.08],
+        BEETLE_LEG,
+        Motion::Still,
+    ); // talons
+    b
+}
+
+/// A hare of the snow: long hind legs, longer ears.
+fn snowpuff() -> Vec<Part> {
+    let mut b = Vec::new();
+    part(
+        &mut b,
+        [0.1, 0.09, -0.12],
+        [0.09, 0.18, 0.2],
+        HARE_FUR,
+        Motion::Leg,
+    );
+    part(
+        &mut b,
+        [0.07, 0.08, 0.13],
+        [0.06, 0.16, 0.06],
+        HARE_FUR,
+        Motion::Leg,
+    );
+    part(
+        &mut b,
+        [0.0, 0.27, -0.02],
+        [0.26, 0.24, 0.4],
+        HARE_FUR,
+        Motion::Still,
+    );
+    head(
+        &mut b,
+        [0.0, 0.39, 0.22],
+        [0.2, 0.19, 0.2],
+        HARE_FUR,
+        HARE_FACE,
+    );
+    part(
+        &mut b,
+        [0.05, 0.57, 0.18],
+        [0.05, 0.2, 0.04],
+        HARE_FUR,
+        Motion::Head,
+    ); // ears
+    part(
+        &mut b,
+        [0.0, 0.3, -0.25],
+        [0.1, 0.1, 0.06],
+        HORN_WOOL,
+        Motion::Tail,
+    );
+    b
+}
+
+/// A beetle of the moss with a shell like oil on water.
+fn bramblebeetle() -> Vec<Part> {
+    let mut b = Vec::new();
+    for z in [0.1, -0.02, -0.13] {
+        part(
+            &mut b,
+            [0.15, 0.05, z],
+            [0.05, 0.1, 0.04],
+            BEETLE_LEG,
+            Motion::Leg,
+        );
+    }
+    part(
+        &mut b,
+        [0.0, 0.14, -0.03],
+        [0.3, 0.15, 0.36],
+        BEETLE_SHELL,
+        Motion::Still,
+    );
+    head(
+        &mut b,
+        [0.0, 0.11, 0.2],
+        [0.17, 0.11, 0.1],
+        BEETLE_LEG,
+        BEETLE_FACE,
+    );
+    part(
+        &mut b,
+        [0.0, 0.19, 0.28],
+        [0.04, 0.05, 0.1],
+        BEETLE_LEG,
+        Motion::Head,
+    ); // horn
+    part(
+        &mut b,
+        [0.05, 0.16, 0.29],
+        [0.02, 0.02, 0.09],
+        BEETLE_LEG,
+        Motion::Head,
+    ); // feelers
     b
 }
 

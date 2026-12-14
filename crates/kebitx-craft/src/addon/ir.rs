@@ -164,7 +164,8 @@ pub const MAX_ARGS: usize = 4;
 const MAX_VARS: usize = 256;
 /// Most levels of nesting in an expression or of actions inside actions.
 const MAX_DEPTH: usize = 40;
-const SOUNDS: [&str; 10] = [
+/// By index, the sounds of the mod API (`mods::SOUNDS`).
+const SOUNDS: [&str; 11] = [
     "pickup",
     "click",
     "splash",
@@ -175,7 +176,9 @@ const SOUNDS: [&str; 10] = [
     "glimmer",
     "skylark",
     "duskfox",
+    "hushwing",
 ];
+const _: () = assert!(SOUNDS.len() == crate::mods::SOUNDS.len());
 const FUNCTIONS: [(&str, Func, usize); 7] = [
     ("biome", Func::Biome, 2),
     ("block", Func::Block, 3),
@@ -410,13 +413,14 @@ pub struct CreatureDef {
 }
 
 const BEHAVIOURS: [&str; 5] = ["curious", "shy", "herd", "flying", "swimming"];
-const VOICES: [&str; 6] = [
+const VOICES: [&str; 7] = [
     "mossling",
     "dunehopper",
     "frosthorn",
     "glimmer",
     "skylark",
     "duskfox",
+    "hushwing",
 ];
 const MOTIONS: [&str; 5] = ["still", "leg", "wing", "head", "tail"];
 

@@ -36,7 +36,7 @@ const HOST_ARGS: [&str; 4] = [
 ];
 
 /// The sounds of the mod API, by number.
-pub const SOUNDS: [Sound; 10] = [
+pub const SOUNDS: [Sound; 11] = [
     Sound::Pickup,
     Sound::Click,
     Sound::Splash,
@@ -47,6 +47,7 @@ pub const SOUNDS: [Sound; 10] = [
     Sound::Chime,
     Sound::Chirp,
     Sound::Bark,
+    Sound::Hoot,
 ];
 
 /// What a callback can see and change, borrowed from the game for one call.

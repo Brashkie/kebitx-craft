@@ -82,6 +82,8 @@ struct Config {
     /// Run a dedicated server instead of the game.
     server: bool,
     port: u16,
+    max_players: usize,
+    max_view: i32,
     /// Join a server: `host` or `host:port`.
     connect: Option<String>,
     name: String,
@@ -117,6 +119,8 @@ fn parse_args() -> Config {
         demo: None,
         server: false,
         port: kbx_net::DEFAULT_PORT,
+        max_players: 32,
+        max_view: 16,
         connect: None,
         name: "Player".into(),
     };
@@ -126,7 +130,7 @@ fn parse_args() -> Config {
         eprintln!(
             "usage: kebitx-craft [--world NAME] [--no-save] [--creative] [--seed N] [--res WxH] [--dist CHUNKS] [--lod CHUNKS]\n\
              \x20             [--connect HOST[:PORT]] [--name NAME]      join a server\n\
-             \x20             [--server] [--port N] [--world NAME]        run a dedicated server\n\
+             \x20             [--server] [--port N] [--world NAME] [--max-players N] [--max-view CHUNKS]   run a dedicated server\n\
              \x20             [--threads N] [--time T] [--rain] [--no-simd] [--no-mips] [--no-clouds] [--no-grading] [--vivid] [--camera first|behind|front] [--mute] [--no-mods]\n\
              \x20             [--bench FRAMES] [--shot FILE.png] [--view X,Y,Z,YAW,PITCH] [--demo world|ui|chat|menu|creatures] [--sound-test FILE.wav] [--check-addon FILE.json]\n\
              defaults: --world world --res 960x540 --dist 8 --seed 1337 (new worlds) --time 0.18"
@@ -160,6 +164,20 @@ fn parse_args() -> Config {
             "--connect" => c.connect = Some(val),
             "--name" => c.name = val,
             "--port" => c.port = val.parse().unwrap_or_else(|_| usage()),
+            "--max-players" => {
+                c.max_players = val
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .unwrap_or_else(|| usage())
+            }
+            "--max-view" => {
+                c.max_view = val
+                    .parse()
+                    .ok()
+                    .filter(|n| (3..=32).contains(n))
+                    .unwrap_or_else(|| usage())
+            }
             "--demo" if ["world", "ui", "chat", "menu", "creatures"].contains(&val.as_str()) => {
                 c.demo = Some(val)
             }
@@ -363,6 +381,8 @@ fn main() {
             no_save: cfg.no_save,
             seed: cfg.seed,
             port: cfg.port,
+            max_players: cfg.max_players,
+            max_view: cfg.max_view,
             threads: (pool.threads() / 2).max(2),
             day_seconds: daycycle::DAY_SECONDS,
         });
@@ -586,6 +606,9 @@ fn main() {
             (0.0, 0.0),
             (4.4, -2.2),
             (6.6, 1.6),
+            (3.4, 3.4),
+            (7.8, -0.9),
+            (2.6, -0.4),
         ];
         for (kind, (a, b)) in Kind::game().zip(spots).filter(|(k, _)| !k.swims()) {
             for (da, db) in [(0.0, 0.0), (1.1, 0.9)] {

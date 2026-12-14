@@ -16,13 +16,14 @@ use kbx_voxel::block::{
 use crate::entity::{Body, light_at};
 
 /// The calls: every kind has one of these.
-const VOICES: [Sound; 6] = [
+const VOICES: [Sound; 7] = [
     Sound::Critter,
     Sound::Yip,
     Sound::Horn,
     Sound::Chime,
     Sound::Chirp,
     Sound::Bark,
+    Sound::Hoot,
 ];
 
 pub fn call_of(kind: Kind) -> Sound {

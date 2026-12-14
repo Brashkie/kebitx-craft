@@ -68,7 +68,15 @@ pub const TURTLE_SKIN: Block = 52;
 pub const TURTLE_FACE: Block = 53;
 pub const FOX_FUR: Block = 54;
 pub const FOX_FACE: Block = 55;
-pub const BLOCK_COUNT: usize = 56;
+pub const OWL_FEATHER: Block = 56;
+pub const OWL_FACE: Block = 57;
+pub const HARE_FUR: Block = 58;
+pub const HARE_FACE: Block = 59;
+pub const BEETLE_SHELL: Block = 60;
+pub const BEETLE_FACE: Block = 61;
+pub const BEETLE_LEG: Block = 62;
+pub const BLOCK_COUNT: usize = 63;
+const _: () = assert!(BLOCK_COUNT <= CUSTOM_SOLID.start as usize);
 
 /// Whether this is a block of the game (not an add-on's, nor only a texture).
 #[inline]

@@ -7,7 +7,7 @@
 //! peer cannot crash the other side.
 
 /// Bumped on any incompatible change; client and server must match.
-pub const PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 25599;
 /// Largest frame accepted (a compressed column is ~1-3 KB; generous margin).

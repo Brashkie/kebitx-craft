@@ -6,6 +6,33 @@ Las cifras de rendimiento son de un Intel i5-10400 (6 núcleos / 12 hilos), **si
 
 ---
 
+## [1.18.0] - 2026-12-13
+
+**Servidores públicos más seguros, y tres criaturas nuevas.**
+
+### Añadido
+- **Tres criaturas originales**, ahora son trece:
+  - **Alasilente** (*hushwing*): un búho nocturno que vuela sobre los bosques. Tiene disco facial pálido, ojos ámbar y una voz nueva sintetizada, que ulula dos veces.
+  - **Copo** (*snowpuff*): una liebre blanca de la nieve que huye a saltos.
+  - **Escarabajo zarza** (*bramblebeetle*): diminuto y curioso, con un caparazón que pasa del verde al violeta.
+- **Los add-ons** pueden usar la voz `hushwing` en sus criaturas y en `sound`; los mods nativos, `KBX_SOUND_HOOT`.
+- **Moderación en el servidor:** comandos de consola `kick`, `ban`, `unban` y `bans`. Los baneos van por dirección IP y se guardan en `bans.txt`.
+- **Opciones del servidor:** `--max-players` (32 por defecto) y `--max-view` (16 chunks por jugador).
+- **Guía para montar un servidor** ([docs/SERVER.md](docs/SERVER.md)): cómo arrancarlo, cómo moderarlo, de qué se protege y de qué no.
+
+### Seguridad
+- **Arreglado:** una posición `NaN` hacía que la comprobación de alcance diera siempre falso, así que un cliente modificado podía editar cualquier bloque cargado. Ahora, un número que no es finito desconecta.
+- **Teletransportes:** el servidor nunca mueve a un jugador más rápido que volando con sprint (40 bloques/s). Así no se puede editar lejos ni obligar al servidor a generar mundo en otra parte.
+- **Conexiones:** como mucho 4 por dirección, un tope de jugadores, y 10 segundos para saludar.
+- **Presupuestos por segundo:** 256 KB leídos por tick y conexión, 20 ediciones por segundo (ráfagas de 40) y 10 golpes por segundo.
+- Cinco pruebas nuevas atacan un servidor real por TCP: `NaN`, teletransporte, ediciones en masa, conexiones de más y baneos. **101 tests.**
+
+### Cambiado
+- **Protocolo 11:** hay criaturas nuevas, así que la 1.18 no se conecta con versiones anteriores.
+- El rendimiento y las mallas no cambian.
+
+---
+
 ## [1.17.0] - 2026-12-12
 
 **Ronda 31: bloques a bits, con los cinco lenguajes.**

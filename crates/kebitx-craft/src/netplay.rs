@@ -1,7 +1,7 @@
 //! Multiplayer glue for the game: the dedicated server loop and the
 //! client-side view of other players.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -39,6 +39,8 @@ pub struct ServerConfig {
     pub no_save: bool,
     pub seed: u32,
     pub port: u16,
+    pub max_players: usize,
+    pub max_view: i32,
     pub threads: usize,
     pub day_seconds: f32,
 }
@@ -62,6 +64,20 @@ pub fn run_server(cfg: ServerConfig) {
         }
     };
     server.day_seconds = cfg.day_seconds;
+    server.max_players = cfg.max_players;
+    server.max_view = cfg.max_view;
+    // Banned addresses, one per line; kept next to the world (or here).
+    let bans_file = save_dir
+        .as_ref()
+        .map_or(PathBuf::from("bans.txt"), |d| d.join("bans.txt"));
+    server.banned = load_bans(&bans_file);
+    let save_bans = |server: &Server| {
+        let mut list: Vec<String> = server.banned.iter().map(|ip| ip.to_string()).collect();
+        list.sort();
+        if let Err(e) = std::fs::write(&bans_file, list.join("\n") + "\n") {
+            eprintln!("error: cannot save {}: {e}", bans_file.display());
+        }
+    };
     level.iter().for_each(|l| server.weather.resume(&l.weather));
     let mut mods = start_mods(&mut server, save_dir.as_deref(), Path::new("."));
 
@@ -117,6 +133,31 @@ pub fn run_server(cfg: ServerConfig) {
             let (word, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
             match word.to_lowercase().as_str() {
                 "say" => server.say(rest),
+                "kick" if !rest.is_empty() => {
+                    let (name, why) = rest
+                        .split_once(' ')
+                        .unwrap_or((rest, "kicked by the server"));
+                    if !server.kick(name, why) {
+                        println!("no player called {name}");
+                    }
+                }
+                "ban" if !rest.is_empty() => match server.ban(rest) {
+                    Some(_) => save_bans(&server),
+                    None => println!("no player called {rest}"),
+                },
+                "unban" => match rest.parse::<std::net::IpAddr>() {
+                    Ok(ip) if server.banned.remove(&ip) => {
+                        println!("{ip} may connect again");
+                        save_bans(&server);
+                    }
+                    _ => println!("not a banned address: {rest} (see bans)"),
+                },
+                "bans" => {
+                    println!("{} banned address(es)", server.banned.len());
+                    for ip in &server.banned {
+                        println!("  {ip}");
+                    }
+                }
                 "stop" => break 'run,
                 "weather" if matches!(rest, "rain" | "clear") => server.weather.set(rest == "rain"),
                 "save" => save(&mut server, &mods),
@@ -129,7 +170,7 @@ pub fn run_server(cfg: ServerConfig) {
                 }
                 "" => {}
                 other => println!(
-                    "unknown command: {other} (list | say <text> | weather rain|clear | save | stop)"
+                    "unknown command: {other} (list | say <text> | kick <name> [why] | ban <name> | unban <address> | bans | weather rain|clear | save | stop)"
                 ),
             }
         }
@@ -167,6 +208,14 @@ pub fn run_server(cfg: ServerConfig) {
     }
     server.shutdown();
     save(&mut server, &mods);
+}
+
+/// The banned addresses in `file`, one per line (`#` starts a comment).
+fn load_bans(file: &Path) -> HashSet<std::net::IpAddr> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    (text.lines())
+        .filter_map(|l| l.split('#').next()?.trim().parse().ok())
+        .collect()
 }
 
 /// Loads the mods and add-ons of `root` (its `mods` and `addons`) into a

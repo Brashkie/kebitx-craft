@@ -979,6 +979,67 @@ fn creature_texel(block: Block, slot: Slot, x: usize, y: usize, s: i32) -> u32 {
                 1.5,
             )
         }
+        // Hushwing: tawny, barred, pale below.
+        OWL_FEATHER => {
+            let bar = (y + x / 4) % 4 == 0;
+            let c = match slot {
+                Slot::Top => mix((124, 90, 58), (96, 68, 44), vnoise(x, y, 4, s)),
+                Slot::Side => mix((160, 122, 80), (206, 178, 132), fy / 15.0),
+                Slot::Bottom => (226, 210, 180),
+            };
+            col(add(c, if bar && slot != Slot::Bottom { -30 } else { g }))
+        }
+        OWL_FACE => {
+            // A pale disc, amber rings round big eyes, a small hooked beak.
+            let eye = d(4.6, 7.0).min(d(11.4, 7.0));
+            let beak = (9..12).contains(&y) && (x as f32 - 7.5).abs() < (12 - y) as f32 * 0.55;
+            face(
+                if beak {
+                    (200, 150, 64)
+                } else if eye < 3.1 {
+                    (236, 172, 58)
+                } else if d(8.0, 8.0) < 7.6 {
+                    add((236, 222, 196), g / 2)
+                } else {
+                    add((150, 112, 72), g)
+                },
+                3.4,
+                7.0,
+                2.1,
+            )
+        }
+        // Snowpuff: white with a blue-grey breath, whiter below.
+        HARE_FUR => col(match slot {
+            Slot::Bottom => (246, 248, 250),
+            _ => add(
+                mix((238, 242, 248), (206, 214, 228), vnoise(x, y, 4, s)),
+                g / 2,
+            ),
+        }),
+        HARE_FACE => face(
+            if d(8.0, 10.6) < 1.3 {
+                (230, 150, 162)
+            } else {
+                add((240, 243, 248), g / 2)
+            },
+            4.0,
+            6.6,
+            1.4,
+        ),
+        // Bramblebeetle: a shell that turns from green to violet, split
+        // down the middle, with a shine.
+        BEETLE_SHELL => {
+            let c = mix((38, 150, 96), (88, 70, 178), vnoise(x, y, 3, s));
+            col(match slot {
+                Slot::Bottom => (34, 30, 36),
+                _ if slot == Slot::Top && (x == 7 || x == 8) => (22, 34, 36),
+                _ if slot == Slot::Top && d(5.0, 4.5) < 2.0 => add(c, 70),
+                Slot::Side => add(c, g - 30),
+                _ => add(c, g),
+            })
+        }
+        BEETLE_FACE => face(add((62, 56, 70), g / 2), 3.6, 6.8, 1.4),
+        BEETLE_LEG => col(add((36, 32, 40), g / 2)),
         _ => rgb(255, 0, 255),
     }
 }

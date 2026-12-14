@@ -221,8 +221,8 @@ structures:
 | Decidir | `if: n > 3`, `then: [...]`, `else: [...]` |
 | Repetir | `repeat: 10`, `as: i`, `do: [...]` (`i` va de 0 a 9) |
 
-- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `fernstag`, `pebblet`, `skylark`, `finling` (solo en el agua), `shellback`, `duskfox`, y las de cualquier add-on.
-- **Sonidos:** `pickup`, `click`, `splash`, `chat`, y las voces `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `skylark` y `duskfox`.
+- **Criaturas:** `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `fernstag`, `pebblet`, `skylark`, `finling` (solo en el agua), `shellback`, `duskfox`, `hushwing`, `snowpuff`, `bramblebeetle`, y las de cualquier add-on.
+- **Sonidos:** `pickup`, `click`, `splash`, `chat`, y las voces `mossling`, `dunehopper`, `frosthorn`, `glimmer`, `skylark`, `duskfox` y `hushwing` (desde la 1.18).
 
 ## Expresiones
 
